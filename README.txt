@@ -27,7 +27,9 @@ WHAT IS IN THE GAME
   and scarf keep the player colour. After a round everyone goes back into the
   same lobby to play the next one. The host can pick a mod map; its .pck is
   sent to every player automatically when the round starts (web players
-  cannot use mod maps).
+  cannot use mod maps). A player who already has a mod with the same name
+  but different files is told to update or remove it instead of playing on
+  different maps.
 - Throws: tap B for a normal throw, double-tap B for a homing snowball, hold
   B to aim over the shoulder (left/right looks, up/down tilts the throw).
   Hold A too to sidestep while aiming; up/down then changes how far the lob
@@ -108,9 +110,9 @@ Replays live in the user folder under replays/:
   Linux:   ~/.local/share/snowball_street/replays
   Windows: %APPDATA%\snowball_street\replays
 Rendered highlight clips (default) go to highlights/ beside it. Replays older
-than 30 days are deleted when the Replays menu opens. Save Replay Copy writes
-a copy where you choose; that copy does not expire and can be shared (put a
-shared .res file in replays/ to watch it).
+than 30 days are deleted when the game starts (main menu) and when the Replays
+menu opens. Save Replay Copy writes a copy where you choose; that copy does not
+expire and can be shared (put a shared .res file in replays/ to watch it).
 
 MORE
 ----

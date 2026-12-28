@@ -34,6 +34,7 @@ class MpDriver extends Node:
 	var _orig_username := "Snow Kid"
 	var _orig_map := "street"
 	var _lost_signal := false
+	var _start_failed_reason := ""
 	var _ready_flag := ""
 	var _mods_dir := ""
 
@@ -264,6 +265,7 @@ class MpDriver extends Node:
 	# -- Host ------------------------------------------------------------------
 
 	func _run_host() -> void:
+		Net.start_failed.connect(func(reason: String) -> void: _start_failed_reason = reason)
 		print("== host: lobby ==")
 		var mp: Node = await _set_scene(MP_MENU_SCENE)
 		check(mp != null and mp.name == "MultiplayerMenu", "host: multiplayer menu opens")
@@ -526,11 +528,27 @@ class MpDriver extends Node:
 		check(start2 != null and start2.visible and not start2.disabled, "host: Start Match is enabled for the next round")
 		if start2 == null:
 				return
-		# Host picks its own modded map; the client does not have it yet.
+		# Host first picks mp_fort_bad: the client has a different version of
+		# that same-id mod, so the start must be refused with a clear message
+		# and both peers stay in the lobby.
 		var next_map2 := mp2.find_child("NextMapButton", true, false) as Button
 		check(next_map2 != null, "host: lobby map controls are back after returning")
 		var steps := 0
-		while Net.map_id != "mp_fort" and steps < 14 and next_map2 != null:
+		while Net.map_id != "mp_fort_bad" and steps < 16 and next_map2 != null:
+				next_map2.pressed.emit()
+				steps += 1
+				await wait(0.25)
+		check_eq(Net.map_id, "mp_fort_bad", "host: lobby map picker includes the mismatch test mod")
+		await wait(0.5)
+		_start_failed_reason = ""
+		start2.pressed.emit()
+		var mismatch_seen := await wait_until(func() -> bool: return _start_failed_reason.contains("different version"), 8.0)
+		check(mismatch_seen, "host: a different same-id mod on a client stops the start (%s)" % _start_failed_reason)
+		check(Net.in_lobby and not Net.in_match and not Net.is_start_busy(), "host: the mod mismatch leaves the host in the lobby")
+		check(hint2 != null and hint2.text.contains("different version"), "host: lobby shows the mod mismatch message (%s)" % (hint2.text if hint2 != null else ""))
+		# Now the host picks mp_fort; the client does not have it yet.
+		steps = 0
+		while Net.map_id != "mp_fort" and steps < 16 and next_map2 != null:
 				next_map2.pressed.emit()
 				steps += 1
 				await wait(0.25)
@@ -577,6 +595,7 @@ class MpDriver extends Node:
 	# -- Client ----------------------------------------------------------------
 
 	func _run_client() -> void:
+		Net.start_failed.connect(func(reason: String) -> void: _start_failed_reason = reason)
 		print("== client: join lobby ==")
 		Net.connection_lost.connect(func(_reason: String) -> void: _lost_signal = true)
 		var mp: Node = await _set_scene(MP_MENU_SCENE)
@@ -800,6 +819,15 @@ class MpDriver extends Node:
 		if _shots_dir != "":
 				await wait(0.2)
 				await _shot("22_mp_lobby_return.png")
+		# Same-id mod mismatch: the client has an old mp_fort_bad folder while
+		# the host has a different version. The start must be refused with a
+		# clear message and the client must stay in the lobby.
+		var bad_meta := await wait_until(func() -> bool: return Net.map_id == "mp_fort_bad", 10.0)
+		check(bad_meta, "client: host's mismatch test map choice arrives in the lobby (map=%s)" % Net.map_id)
+		check(GameMaps.has_map("mp_fort_bad") and GameMaps.is_mod("mp_fort_bad"), "client: local different version of the mod is installed")
+		var mismatch_seen := await wait_until(func() -> bool: return _start_failed_reason.contains("different version"), 10.0)
+		check(mismatch_seen, "client: a different same-id mod is refused with a clear message (%s)" % _start_failed_reason)
+		check(not Net.in_match and Net.in_lobby, "client: the refused start keeps the client in the lobby")
 		var mod_meta := await wait_until(func() -> bool: return Net.map_id == "mp_fort", 10.0)
 		check(mod_meta, "client: host's mod map choice arrives in the lobby (map=%s)" % Net.map_id)
 		check_eq(Net.map_title(), "MP Fort", "client: lobby shows the mod map name from the host")

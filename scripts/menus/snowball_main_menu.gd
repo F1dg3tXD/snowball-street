@@ -34,6 +34,9 @@ var _shown_blue := -1
 
 
 func _ready() -> void:
+	# Replays older than 30 days are deleted when the game starts (the main
+	# menu is the first scene after the opening) and when Replays opens.
+	ReplayStore.purge_expired()
 	options_packed_scene = load(OPTIONS_SCENE) as PackedScene
 	credits_packed_scene = load(CREDITS_SCENE) as PackedScene
 	super._ready()

@@ -988,7 +988,8 @@ The sixth request had these parts:
 - Commit `b5517af` ("Round 6 baseline: ignore build folder, save export presets
   and input bindings") was made on `main` before any round 6 code.
 - The second commit (after this document was updated) holds all of round 6 on
-  `main`. Nothing was pushed.
+  `main`. A follow-up commit holds the round 6 audit fixes (also on `main`).
+  Nothing was pushed.
 
 ### Back to the lobby after a multiplayer round
 
@@ -1040,18 +1041,23 @@ The sixth request had these parts:
   - built-in maps and unknown ids are refused.
 - The host then sends the pack to every client over the existing host relay
   with five reliable RPCs on `Net`:
-  - `client_mod_begin(mod_id, mode, map_name, map_author, total_bytes)` opens a
-    download on the client;
+  - `client_mod_begin(mod_id, mode, map_name, map_author, total_bytes,
+    pack_hash)` opens a download on the client (or checks the client's own
+    copy against the host's mod fingerprint when it already has the mod);
   - `client_mod_request(offset)` asks for the next piece;
   - `client_mod_chunk(offset, chunk)` sends up to `MOD_CHUNK_SIZE` = 8192 bytes
     per message (the client asks for the next chunk when one arrives);
   - `client_mod_ready(has_mod, error_text)` tells the host the result;
   - `client_mod_abort(reason)` cancels the transfer on every client.
-  The client assembles the bytes and calls `GameMaps.install_received_pck(id,
-  bytes)` (new), which refuses built-in ids and empty data, writes
-  `<user mods>/<id>.pck` in the client's user mods folder and calls
-  `reload_mods()`, so the map is playable without a restart. The client's own
-  user mods folder is never touched on the web build (see web notes).
+  The client appends the chunks with `PackedByteArray.append_array` (no
+  per-byte loop), checks that the assembled size equals `total_bytes` (a short
+  file is reported as a failure instead of being installed), and calls
+  `GameMaps.install_received_pck(id, bytes)` (new), which refuses built-in ids
+  and empty data, writes `<user mods>/<id>.pck` in the client's user mods
+  folder and calls `reload_mods()`, so the map is playable without a restart.
+  The client's own user mods folder is never touched on the web build (see web
+  notes). A host on the web build cannot start a mod map at all
+  (`start_match()` checks `OS.has_feature("web")` and emits `start_failed`).
 - The host tracks `_mod_ready_peers` and only broadcasts the match start when
   every client is ready with the map (or has reported a failure, or
   disconnected; `_check_mod_start_complete()`). A transfer that takes longer
@@ -1072,16 +1078,32 @@ The sixth request had these parts:
   disabled with a hint), and a web client is refused (`register_player`) when
   it tries to join a lobby whose selected map is a mod. Web clients still
   play all built-in maps.
+- Same-id mod check: the host also sends `pack_hash`, the SHA-256 from
+  `GameMaps.mod_content_fingerprint(id)` over the sorted file names and bytes
+  of its mod folder (works for project, user folder and mounted `.pck` mods).
+  A client that already has a mod with the same id compares its own
+  fingerprint. When the files match it answers ready; when they differ it
+  answers `client_mod_ready(false, ...)` with a message to update or remove
+  its local copy and restart, so the round never starts on different files.
+  After `install_received_pck` the client checks the installed pack against
+  `pack_hash` too; a pack whose files do not match is removed again and the
+  start fails. Godot cannot unload or replace a mounted pack while the game
+  runs, so to update a shared mod the player replaces the `.pck` in the mods
+  folder and restarts the game.
 - Checked in `tests/mp_test.gd`: the host copies the example arena into a
   temp `mp_fort` mod folder with the name "MP Fort" (the client has never seen
-  it). In the second round the host selects it and starts: the client
-  downloads the `.pck` through the chunk RPCs, `GameMaps.install_received_pck`
-  writes `mp_fort.pck` into the client's temp user mods folder, the client
-  reloads the mods, `GameMaps.has_map("mp_fort")` is true with title "MP
-  Fort", and both processes load the match on the mod map (HUD shows "MP
-  FORT", throws sync). `Net.in_match` is true on the client after the
-  transfer. `mods/ModHelp.txt` now mentions that hosts share mods with the
-  lobby automatically.
+  it). The host and the client also each have an `mp_fort_bad` folder with
+  different `map.gd` files: when the host picks `mp_fort_bad` and starts, the
+  client refuses its local copy (`client_mod_ready(false, ...)`), the host's
+  start fails and shows the "different version" message, and both stay in the
+  lobby. The host then picks `mp_fort`: the client downloads the `.pck`
+  through the chunk RPCs, `GameMaps.install_received_pck` writes `mp_fort.pck`
+  into the client's temp user mods folder, the client reloads the mods,
+  `GameMaps.has_map("mp_fort")` is true with title "MP Fort", the installed
+  pack's fingerprint matches the host's, and both processes load the match on
+  the mod map (HUD shows "MP FORT", throws sync). `Net.in_match` is true on
+  the client after the transfer. `mods/ModHelp.txt` now mentions that hosts
+  share mods with the lobby automatically.
 
 ### Replay recording and replay files
 
@@ -1132,16 +1154,22 @@ The sixth request had these parts:
   `ReplayStore.dir_override` and `highlights_dir_override` to temp folders.
 - 30-day expiry: `ReplayStore.DAYS_KEPT = 30`, `SECONDS_KEPT = 30 * 24 * 60 *
   60`. Every replay gets `expires_unix = created_unix + SECONDS_KEPT`. The
-  Replays menu calls `ReplayStore.purge_expired()` every time its list opens,
-  which deletes every `.res` in the replays folder whose `expires_unix` is in
-  the past. Saved copies outside the replays folder never expire.
+  main menu calls `ReplayStore.purge_expired()` when it starts (so replays
+  older than 30 days are deleted at game launch, without opening the Replays
+  menu), and the Replays menu calls it every time its list opens. It deletes
+  every `.res` in the replays folder whose `expires_unix` is in the past.
+  Saved copies outside the replays folder never expire.
 - Acceptance checks cover: recording two players with inputs, hearts, scores
   and an AI enemy; payload magic and duration; round-trip of ticks, player
   names, local peer, input masks at a time, and all four event kinds (throw
   direction, hit victim/knockout flag, heart, capture with id -1); auto
   highlights (length <= 30 s, short replay = whole clip); save/load/list;
   byte-identical shared copy; expiry (a replay recorded 31 days ago is purged
-  and the fresh one stays).
+  and the fresh one stays; an expired replay left on disk is deleted when the
+  main menu starts); negative yaw values (-0.4 rad player, -0.5 rad enemy) and
+  yaw values above 2*PI wrap and round-trip instead of clamping to 0; mod
+  fingerprints (a copied mod folder has the same SHA-256 as the project mod,
+  an edited copy has a different one, built-in and unknown ids have none).
 
 ### Play of the Game recap
 
@@ -1203,7 +1231,9 @@ The sixth request had these parts:
 - Highlights: the auto-generated clips are listed (Play of the Game first)
   with prev/next clip and Play Clip. Mark In / Mark Out set a custom clip
   start/end (minimum 0.4 s, maximum 30 s); the clip bar shows the range and
-  length.
+  length. Play Clip stops at the clip out point (the viewer seeks to the clip
+  end and pauses with a "Clip finished" note) instead of running on to the end
+  of the replay; manual Play / scrubbing / stepping clear the clip mode.
 - Render Clip opens the render dialog with four presets: 720p 30 fps, 720p
   60 fps, 1080p 30 fps, 1080p 60 fps. `HighlightRenderer.validate_clip()`
   rejects anything that is not a highlight: clips shorter than 0.4 s, clips
@@ -1214,7 +1244,9 @@ The sixth request had these parts:
   `cancel_requested`.
 - Save Replay in the viewer (and Save Replay Copy in the Replays menu) is the
   same share/keep action as described below. Back (or B / Esc) returns to the
-  main menu.
+  main menu. While the Save Replay file dialog is open, pad B or Esc close
+  the dialog (handled on the dialog window itself, `window_input`) and keep
+  the viewer open, with the viewer's controller ring re-enabled.
 - The viewer is fully usable with a controller (MenuInput ring over all
   controls, B backs out of the render dialog first, then to the menu).
 
@@ -1232,23 +1264,36 @@ The sixth request had these parts:
   broken partial file is deleted. Default output folder:
   `user://highlights` (`~/.local/share/snowball_street/highlights`).
 - `AviWriter` (`scripts/replay/avi_writer.gd`, `class_name AviWriter`) writes a
-  plain RIFF AVI file with one Motion-JPEG video stream: `avih` main header,
-  `strl` stream list with `strh`/`strf` (BITMAPINFOHEADER, MJPG), a `movi`
-  list of `00dc` chunks and an `idx1` keyframe index, with the RIFF size
-  patched on `close()`. No ffmpeg or other external tool is needed; the file
-  plays in common video players.
+  plain RIFF AVI file with one Motion-JPEG video stream: `avih` main header
+  (56 bytes), `strl` stream list with `strh` (56 bytes) and `strf` (a 40-byte
+  BITMAPINFOHEADER that starts with `biSize = 40`, then the clip width and
+  height, planes 1, 24 bpp and compression MJPG), a `movi` list of `00dc` chunks
+  (odd-sized frames padded to even) and an `idx1` keyframe index whose
+  offsets are relative to the `movi` fourcc. Every LIST size is the byte count
+  after its size field (fourcc plus sub-chunks), and on `close()` the writer
+  patches the RIFF size, `avih` `dwMaxBytesPerSec` / `dwTotalFrames` /
+  `dwSuggestedBufferSize`, `strh` `dwLength` / `dwSuggestedBufferSize` and the
+  `movi` size. No ffmpeg or other external tool is needed.
 - `tools/compile_check` and the acceptance suite check the renderer and the
-  container without a display: `AviWriter` writes two fake JPEG frames, the
-  RIFF size matches the file size, and `avih`, `strh`, `strf`, `movi`, `idx1`
-  chunks are present with a 32-byte index. `validate_clip` allows 720p30 and
-  1080p60 30 s clips and rejects >30 s, >1080p, >60 fps, web and <0.4 s.
+  container without a display: `AviWriter` writes two fake JPEG frames and the
+  test walks the whole RIFF tree, checking the RIFF size, the `hdrl` / `strl`
+  LIST sizes against the real chunk ends, the 56-byte `avih` (dwTotalFrames,
+  width, height, indexed flag, dwMaxBytesPerSec), the 56-byte `strh` (vids,
+  MJPG, scale 1, rate 30, dwLength), the 40-byte `strf` with `biSize = 40`,
+  width 64, height 36, planes 1, 24 bpp, MJPG, the exact `movi` LIST size and
+  `00dc` frame bytes, and the 32-byte `idx1` (both entries' offsets and sizes,
+  keyframe flags) ending exactly at the end of the file. `validate_clip`
+  allows 720p30 and 1080p60 30 s clips and rejects >30 s, >1080p, >60 fps, web
+  and <0.4 s.
 - A real windowed render is checked by `tests/visual_tour.gd`: it renders a
   1.5 s clip from the tour replay at 640x360 30 fps through the real
-  SubViewport pipeline and checks the AVI header and size (`1,116,660`
+  SubViewport pipeline and checks the AVI header and size (`1,117,078`
   bytes, 45 frames). A separate windowed probe rendered a 0.5 s clip at the
-  top preset, 1920x1080 60 fps: ok, 30 frames, 3,307,762-byte AVI, RIFF size
-  matching the file size, with `avih`, `strh`, `movi`, `idx1` and `MJPG`
-  chunks present.
+  top preset, 1920x1080 60 fps: ok, 30 frames, 3,307,732-byte AVI. `ffprobe`
+  reads the tour clip as `mjpeg` 640x360 30/1 fps 45 frames 1.500 s and the
+  probe as `mjpeg` 1920x1080 60/1 fps 30 frames 0.5 s; `ffmpeg` decodes both
+  files with exit code 0 and no errors (the tour clip yields 31,104,000 raw
+  RGB bytes = 45 * 640 * 360 * 3).
 - Web builds cannot render video: `HighlightRenderer.is_web()` is true and
   `validate_clip(..., is_web=true)` returns the reason "Video rendering is not
   available in the web version. Use Save Replay to download the replay file
@@ -1304,11 +1349,16 @@ The sixth request had these parts:
   template Options/Credits window), the map picker (cards, mode buttons,
   Back), the Mods menu (rows, Play, Export .pck, Open Mods Folder, Back), the
   Replays menu (rows, Watch, Save Copy, Delete, Open Folder, Back), the
-  multiplayer setup and lobby (name Type button, session Type button, text
-  fields' Type buttons, Create Session / Join, Back, lobby map/mode/Start/
-  Leave), the pause menu (Resume, Restart when shown, Options, Main Menu,
+  multiplayer setup and lobby (name field, name Type button, turn toggle,
+  Create Session, session field, session Type button, Join, Back, lobby
+  map/mode/Start/Leave), the pause menu (Resume, Restart when shown, Options, Main Menu,
   Quit Game) and its options window, the replay viewer (and its render
   dialog), and the on-screen keyboard.
+- Save Replay (Copy) dialogs (`DialogBack`, `scripts/menus/dialog_back.gd`):
+  the replay viewer and the Replays menu share one helper that catches pad B
+  and Esc on the embedded FileDialog window and closes only the dialog, so
+  the screen stays open, `MenuInput` is re-enabled and focus returns to the
+  Save button. Z and J stay typing keys in the file name field.
 - The pause menu had a regression during integration: Godot's `start` action
   includes the keyboard Enter, so `_unhandled_input` closed the menu when
   Enter tried to confirm the focused button. Fixed: only joypad Start/B close
@@ -1317,23 +1367,34 @@ The sixth request had these parts:
   • B / Esc: back".
 - On-screen keyboard (`scripts/menus/onscreen_keyboard.gd`,
   `class_name OnscreenKeyboard`): the multiplayer setup name and session ID
-  fields are click-only (`FOCUS_CLICK`) so a controller never gets trapped in
-  a LineEdit. Each field has a **Type** button; A on it opens a full-screen
-  on-screen keyboard: A-Z, digits and SPACE _ - . for names, or A-Z and 1-9
-  (upper-cased, so typed lower-case letters become upper-case) for session
-  IDs, plus DEL, CLEAR and DONE. D-pad/stick moves over the 8-column key
-  grid, A picks, B closes; it writes straight into the LineEdit and emits
-  `text_changed`; closing it re-enables the lobby's MenuInput and puts focus
-  back on the Type button.
+  fields are in the controller ring (`FOCUS_ALL`), so keyboard players can
+  reach them with Tab or the D-pad and type normally, including letters that
+  are also game actions (Z, J, X, K, W, A, S, D): `MultiplayerMenu` leaves all
+  keyboard keys to a focused LineEdit and calls Godot 4.7's `LineEdit.edit()`
+  on `focus_entered` (focus from the ring does not start editing by itself),
+  so typing works as soon as the ring lands on the field. Each field still
+  has a **Type** button, and pad A on the focused field opens the same
+  full-screen on-screen keyboard: A-Z, digits and SPACE _ - . for names, or
+  A-Z and 1-9 (upper-cased, so typed lower-case letters become upper-case)
+  for session IDs, plus DEL, CLEAR and DONE. The keys are a real 2D grid via
+  `MenuInput.custom_move`: D-pad/stick left/right stay in the key row and
+  up/down move one row (8 columns), A picks, B closes; it writes straight
+  into the LineEdit and emits `text_changed`; closing it re-enables the
+  lobby's MenuInput and puts focus back on the Type button. Pad B or Esc in
+  a focused field steps back to the Type button instead of leaving the menu.
 - Checked by acceptance: D-pad ring on the main menu (Play Solo -> Multiplayer
   -> Mods -> Replays, up to Mods), A opens Replays, B closes and restores
   focus to ReplaysButton, B opens the exit confirmation and B again cancels
   it; a standalone ring (two buttons + HSlider) moves with the D-pad, adjusts
   the slider with left/right, presses with A, and still confirms through a
   synthesized `ui_accept` when `ui_accept` was reduced to the Enter key;
-  multiplayer setup starts focus on NameTypeButton, A opens the keyboard, A
-  types a key, B closes it and returns focus, and the session keyboard turns
-  "ab0c" into "ABC".
+  multiplayer setup starts focus on NameTypeButton; D-pad up focuses the name
+  field and typing Z (also a game action key) appends to it; B and Esc in the
+  field return focus to the Type button without leaving the menu; pad A on
+  the focused field opens the on-screen keyboard on key A; the grid moves
+  A -> I (down) -> J (right) -> B (up) and A types "B"; B closes it and
+  returns focus to the Type button; the session keyboard turns "ab0c" into
+  "ABC".
 
 ### Xbox vs Nintendo A/B layout
 
@@ -1407,8 +1468,9 @@ The sixth request had these parts:
 
 - No mods from user folders: `GameMaps.is_web()` is true on the web build,
   Mods menu hides Export .pck / Open Mods Folder, the host cannot start a mod
-  map while a web player is in the lobby, and a web client is refused by a
-  lobby whose map is a mod. Built-in maps work as usual.
+  map while a web player is in the lobby (and a web host cannot start a mod
+  map at all), and a web client is refused by a lobby whose map is a mod.
+  Built-in maps work as usual.
 - No video rendering: `HighlightRenderer.is_web()` makes `validate_clip`
   refuse every render and the viewer shows the reason.
 - Replays still record and save in the browser's storage (`user://replays`
@@ -1419,15 +1481,31 @@ The sixth request had these parts:
 
 ### How it was checked
 
-- `tools/compile_check.tscn`: 51 scripts, 0 failed (also loads every scene,
+- `tools/compile_check.tscn`: 52 scripts, 0 failed (also loads every scene,
   including the new Replays menu, replay viewer, controller options tab and
   the earlier ones).
-- `tests/acceptance_test.gd` grew from 836 to 1016 checks, 0 failed
+- `tests/acceptance_test.gd` grew from 836 to 1095 checks, 0 failed
   (headless, 0 script errors). New round 6 checks cover: everything listed
   under replays, highlights, viewer, controller layout, menu rings, on-screen
   keyboard, mobile controls and solo recap above, plus `AviWriter` structure,
   `validate_clip` rules, replays menu rows/save copy/delete/bounds and replay
-  viewer load/cameras/scrub/fly/spectate/Mark In-Out/render validation.
+  viewer load/cameras/scrub/fly/spectate/Mark In-Out/render validation. The
+  round 6 audit fixes are covered too: a real RIFF walker over the AVI chunks
+  (LIST sizes, 40-byte `strf` with `biSize = 40`, exact `movi` size, `idx1`
+  offsets); negative and large yaw round trips; Play Clip stopping at the
+  clip out point (0.2-0.8 s clip on a 4 s replay ends paused at 0.8 s);
+  an expired replay deleted when the main menu starts; the name field
+  reachable with the D-pad, typing Z in it (also a game-action key), B and
+  Esc returning to the Type button without leaving the menu, pad A opening
+  the keyboard, the 8-column key grid moving A -> I -> J -> B and typing "B";
+  pad B closing the Save Replay file dialog while keeping the viewer open;
+  pad B and Esc closing the Replays menu Save Copy dialog with the menu still
+  open, navigation re-enabled and focus back on the Save button; mod
+  fingerprint equality for a copied mod folder, a mismatch after an edit, an
+  export round-trip through a mounted `.pck` and cleanup back to the project
+  mod; and the client mod mismatch check (the host's fingerprint passes, a
+  different one is refused with the "different version" message, built-in
+  maps skip the check).
   Round-6 expectations for older checks were updated where the UI changed
   (7 main menu buttons, 5 options tabs with the Controller tab at index 2,
   hidden template tab 1, audio/video tab indices 3/4, pause options tabs).
@@ -1436,38 +1514,54 @@ The sixth request had these parts:
   (checked saved/loaded/events/highlights/30-day expiry) -> Play of the Game
   overlay on both peers (host broadcast and client) -> skip -> "RETURNING TO
   LOBBY" -> both land in `MultiplayerMenu` in the same session with the same
-  roster and the "Back in the lobby!" notice -> host picks `mp_fort` ->
-  `.pck` transfer to the client -> second round starts on the mod map and
+  roster and the "Back in the lobby!" notice -> host picks `mp_fort_bad`
+  (both peers have a different version of that mod) -> start refused, both
+  stay in the lobby with the "different version" message -> host picks
+  `mp_fort` -> `.pck` transfer to the client (the installed pack's
+  fingerprint matches the host's) -> second round starts on the mod map and
   syncs -> host leaves through the pause menu -> client gets the main menu
-  and the lost signal. Results: host 145, client 130, late joiner 5 checks
-  (280 total), 0 failed.
+  and the lost signal. Results: host 149, client 134, late joiner 5 checks
+  (288 total), 0 failed.
 - `tests/visual_tour.gd` (windowed, 1280x720): 71 checks, 0
   failed, 31 PNGs plus one rendered highlight clip
-  (`tour_highlight_clip.avi`, 1,116,660 bytes, 45 frames, 640x360
-  30 fps). New screenshots: main menu with the 7 buttons, Replays menu,
+  (`tour_highlight_clip.avi`, 1,117,078 bytes, 45 frames, 640x360 30 fps,
+  1.5 s). New screenshots: main menu with the 7 buttons, Replays menu,
   Replays menu with a selected replay, replay viewer (Player camera, playing
   a highlight, Fly camera), mobile touch controls on the park match, solo
   game over with "Replay saved", and the Play of the Game overlay.
-  A separate windowed 1080p 60 fps render probe produced a 30-frame,
-  3,307,762-byte MJPEG AVI with a valid RIFF size and index (structure only,
-  not played in an external player).
+  The rendered AVI files are now checked with real video tools as well:
+  `ffprobe` reads the tour clip as `mjpeg`, 640x360, 30/1 fps, 45 frames,
+  1.500 s, and `ffmpeg -i clip.avi -f null -` decodes every frame with exit
+  code 0 and no errors (the decoded raw RGB stream is 31,104,000 bytes =
+  45 * 640 * 360 * 3). A separate windowed 1080p 60 fps render probe (0.5 s
+  clip of the tour replay) produced a 30-frame, 3,307,732-byte MJPEG AVI;
+  `ffprobe` reads 1920x1080, 60/1 fps, 30 frames, 0.5 s and `ffmpeg` decodes
+  it with exit code 0. A small headless `AviWriter` probe (320x180, 30
+  frames, 66,598 bytes) was also checked with `ffprobe` / `ffmpeg` the same
+  way (30 * 320 * 180 * 3 = 5,184,000 decoded bytes).
   The screenshots were inspected: the first pass showed two layout problems,
   both fixed and re-checked: the Replays menu footer (Open Replays Folder) was
   cut off at 720 px and the replay viewer's subtitle/hint line overlapped
-  the top bar, and the mobile B button overlapped the HUD homing gauge.
-- An independent audit ran after the second commit (see section 11).
+  the top bar, and the mobile B button overlapped the HUD homing gauge. After
+  the audit fixes the tour was run again (71 checks, 0 failed, 31 PNGs); the
+  multiplayer setup and replay viewer highlight screenshots were looked at
+  again and are unchanged (the fixes were input behavior, not layout).
+- Two independent audits ran: the first after the round 6 code commit and a
+  second after its fixes (see section 11).
 
 Not checked by a person: real hand play with an Xbox pad, a Nintendo Switch
 pad or a phone (controller layouts, touch controls and the on-screen keyboard
 were exercised with synthetic input events and a forced mobile flag); two
-real PCs transferring a mod map over the internet (the mod transfer ran
-between two processes on this PC through the real WebRTC relay); a mod map
-that the host only has as a `.pck` (the transfer test used a folder mod,
-which the host exports to `.pck` first, and the pack bytes were sent as a
-`.pck`); a browser build running the web paths (checked by code and the
+real PCs transferring a mod map over the internet (the mod transfer and the
+same-id mod mismatch rejection ran between two processes on this PC through
+the real WebRTC relay); a mod map that the host only has
+as a `.pck` (the transfer test used a folder mod, which the host exports to
+`.pck` first, and the pack bytes were sent as a `.pck`); a browser build
+running the web paths (checked by code and the
 `is_web` validation, not in a browser); and playing a rendered highlight AVI
-in an external video player (the container was checked for RIFF/AVI structure
-and the file size, not played back in VLC).
+in a GUI video player such as VLC (the files were checked with `ffprobe` and
+`ffmpeg`, which read the header and decoded every frame without errors, but
+were not opened in VLC or another media player window).
 
 ## 10. How the game works today
 
@@ -1588,10 +1682,13 @@ the result screen or during the Play of the Game.
   pack bytes (`GameMaps.mod_pack_bytes`, exporting a folder mod to
   `<user mods>/<id>.pck` first) and sends the `.pck` to every client in 8192-
   byte chunks over the host relay (`client_mod_begin`, `client_mod_request`,
-  `client_mod_chunk`, `client_mod_ready`, `client_mod_abort`). Clients install
-  it with `GameMaps.install_received_pck` into their own user mods folder,
-  reload the mods, and report ready; the host starts the match when all are
-  ready. The lobby shows transfer progress and disables Start while busy. A
+  `client_mod_chunk`, `client_mod_ready`, `client_mod_abort`) together with a
+  SHA-256 mod fingerprint (`mod_content_fingerprint`). Clients install it with
+  `GameMaps.install_received_pck` into their own user mods folder, check the
+  installed mod against the host's fingerprint, reload the mods, and report
+  ready; a client that already has a same-id mod with different files reports
+  a failure instead of using its own copy. The host starts the match when all
+  are ready. The lobby shows transfer progress and disables Start while busy. A
   web player cannot install mods, so a host cannot start a mod map while a web
   player is in the lobby, and a web client cannot join a lobby with a mod map
   selected.
@@ -1619,8 +1716,9 @@ The map picker has a solo mode row (Infinite Run <-> Arena Survival) and the
 lobby has a multiplayer mode row (FFA, TDM, KOTH, CTF). Cards for maps that
 cannot run the chosen mode are disabled. The Mods menu lists the loaded mods
 with their preview image and has Play, Export .pck, Open Mods Folder and Back
-buttons. The Replays menu lists saved replays (deleting files older than
-30 days when it opens) with the selected replay's details and highlights, and
+buttons. The Replays menu lists saved replays (replays older than 30 days are
+deleted when the main menu starts and when the Replays menu opens) with the
+selected replay's details and highlights, and
 has Watch Replay, Save Replay Copy, Delete, Open Replays Folder (desktop) and
 Back buttons. The replay viewer has Player / Follow / Fly cameras, player
 switching, timeline scrub, speeds 0.25x-4x, highlights, Mark In / Mark Out,
@@ -1643,7 +1741,7 @@ needed.
 | `scenes/menus/map_picker.tscn` | Solo map picker overlay. |
 | `scenes/menus/multiplayer_menu.tscn` | Multiplayer setup + lobby (lobby roster scrolls, 8 players, colour dots). |
 | `scenes/menus/mods_menu.tscn`, `scripts/menus/mods_menu.gd` | Mods menu: mod list, preview image, details, Play, Export .pck, Open Mods Folder, Back. |
-| `scenes/menus/replays_menu.tscn`, `scripts/menus/replays_menu.gd` (`ReplaysMenu`) | Replays library: saved replays, details, auto-generated highlights, Watch Replay, Save Replay Copy (download on web), Delete, Open Replays Folder, 30-day cleanup on open. |
+| `scenes/menus/replays_menu.tscn`, `scripts/menus/replays_menu.gd` (`ReplaysMenu`) | Replays library: saved replays, details, auto-generated highlights, Watch Replay, Save Replay Copy (download on web; its dialog closes with pad B / Esc through `DialogBack`), Delete, Open Replays Folder, 30-day cleanup on open. |
 | `scenes/replay_viewer.tscn`, `scripts/replay/replay_viewer.gd` (`ReplayViewer`) | Overwatch-style replay viewer/editor with the Player / Follow / Fly cameras, scrub, highlights, clip marks, render dialog and Save Replay. |
 | `scripts/replay/replay_data.gd` (`ReplayData`) | Replay Resource metadata, events, highlights and the `"SSRP"` binary tick payload (20 Hz, input masks). |
 | `scripts/replay/replay_recorder.gd` (`ReplayRecorder`), `scripts/replay/replay_store.gd` (`ReplayStore`) | Per-peer match recorder and the `user://replays` store (save, load, list, copy, bytes export, 30-day expiry purge). |
@@ -1654,6 +1752,7 @@ needed.
 | `scripts/menu_input.gd` (`MenuInput`) | Controller focus-ring helper for every menu: D-pad/stick move, A confirm (with synthesized `ui_accept`), B back, slider/option left-right, enable/disable. |
 | `scripts/controller_layout.gd` (`ControllerLayout`) | Xbox / Nintendo face-button layout: auto-detect Nintendo pads, swap joypad buttons 0/1 (and `ui_accept`), saved in `CustomSettings/GamepadLayout`. |
 | `scripts/menus/onscreen_keyboard.gd` (`OnscreenKeyboard`) | Controller-friendly 8-column on-screen keyboard for the multiplayer name and session ID fields. |
+| `scripts/menus/dialog_back.gd` (`DialogBack`) | Shared pad B / Esc close handler for the embedded FileDialogs in the replay viewer and the Replays menu. |
 | `scripts/mobile_controls.gd` (`MobileControls`) | Code-drawn mobile / touch-web controls (joystick, A, B, Select, Start) shown only while playing on a mobile device. |
 | `menuExamples/scenes/menus/options_menu/controller/` | Options "Controller" tab (Auto / Xbox / Nintendo layout, detected pads), added to the options tabs. |
 | `scenes/player_pawn.tscn`, `scripts/player_pawn.gd` (`PlayerPawn`) | Reusable kid model scene used by the player and every remote kid; palette and team paint. |
@@ -1663,7 +1762,7 @@ needed.
 | `scripts/player.gd`, `scripts/input_state_machine.gd` | Player kid (built from `PlayerPawn`), A + B lob arc and aim distance, palette/team paint, and the tap / double-tap / hold detectors. |
 | `scripts/snowball.gd`, `scripts/enemy.gd`, `scripts/cover.gd` | Projectile modes, enemy AI, cover objects and fitted colliders. |
 | `scripts/world.gd` | Endless streamed map lane for solo Infinite Run. |
-| `scripts/game_maps.gd` | Built-in map registry, mod loader (`reload_mods`) for project `mods/` and the user mods folder (folders + `.pck` files), `map.gd` parser, preview textures, `.pck` export (`export_mod_pck`), pack bytes for multiplayer (`mod_pack_bytes`) and install of received packs (`install_received_pck`), `ModHelp.txt` writer, scene analysis (entity counts), `modes_for_map`, `maps_for_mode`, `supports_mode`, web flag. |
+| `scripts/game_maps.gd` | Built-in map registry, mod loader (`reload_mods`) for project `mods/` and the user mods folder (folders + `.pck` files), `map.gd` parser, preview textures, `.pck` export (`export_mod_pck`), pack bytes for multiplayer (`mod_pack_bytes`), install of received packs (`install_received_pck`), mod content fingerprint for the same-id version check (`mod_content_fingerprint`), `ModHelp.txt` writer, scene analysis (entity counts), `modes_for_map`, `maps_for_mode`, `supports_mode`, web flag. |
 | `scripts/game_modes.gd` | The six modes: names, descriptions, targets, required scene features, team helpers, team colors, and the 8 player palettes (`MAX_PLAYERS = 8`). |
 | `scripts/map_props.gd` | Map scene props (houses, trees, lamp posts, pond, fence, ...) built from primitives by the map builder. |
 | `maps/street.tscn`, `maps/park.tscn`, `maps/plaza.tscn` | Built-in arena map scenes (ground, walls, covers, entities, scenery). |
@@ -1683,15 +1782,15 @@ needed.
 | `scripts/menus/map_picker.gd` | Solo map picker: solo mode row, map and mod cards (preview image, thin scrollbar, padding), disabled cards. |
 | `scripts/menus/menu_style.gd` | Shared code-built menu look (colors, buttons, panels). |
 | `scripts/pause_menu.gd` | Pause menu CanvasLayer, controller ring and the options window (with its own MenuInput ring). |
-| `scripts/net/network_manager.gd` (autoload `Net`) | WebRTC/Tube sessions, lobby, roster, map, start, TURN switch, host mod `.pck` transfer RPCs, return-to-lobby, map title/author metadata, web-player mod guard. |
+| `scripts/net/network_manager.gd` (autoload `Net`) | WebRTC/Tube sessions, lobby, roster, map, start, TURN switch, host mod `.pck` transfer RPCs with mod fingerprint passing and checks, return-to-lobby, map title/author metadata, web-player mod guard. |
 | `scripts/net/tube_context.tres` | Tube settings: app id, character set, tracker, STUN. |
 | `scripts/match_sync.gd`, `scripts/remote_player.gd` | Host-relayed match RPCs (state, throws, hits, events, and `broadcast_data` for the Play of the Game choice) and the smoothed remote kid (uses `PlayerPawn`, palette colours, team paint). |
 | `addons/` | `maaacks_menus_template`, `clean_copy_examples`, `plugin_updater`, `godot_mcp`, `tube`, `webrtc_native`. |
 | `menuExamples/` | Copied Maaack template examples and resources (theme, windows, opening, credits, Kenney input prompts). |
 | `tools/setup_project.gd` | Rebuilds the NES InputMap and `main.tscn`; sets the main scene. |
 | `tools/compile_check.tscn` / `.gd` | Loads every script and main scene to catch compile errors. |
-| `tests/acceptance_test.*` | Headless acceptance suite (1016 checks in round 6). |
-| `tests/mp_test.*`, `tests/run_mp_test.sh` | Two-process + late-joiner WebRTC match test (280 checks in round 6: lobby return, host mod map transfer, second round on the mod map). |
+| `tests/acceptance_test.*` | Headless acceptance suite (1095 checks in round 6). |
+| `tests/mp_test.*`, `tests/run_mp_test.sh` | Two-process + late-joiner WebRTC match test (288 checks in round 6: lobby return, same-id mod mismatch rejection, host mod map transfer with fingerprint check, second round on the mod map). |
 | `tests/visual_tour.*` | Windowed screenshot tour (saves PNGs and a rendered highlight AVI to /tmp/snowball_shots or `$SNOWBALL_SHOT_DIR`). |
 
 ## 11. How to run and test it
@@ -1734,11 +1833,12 @@ Results of the last full run:
 
 | Check | Result |
 | :--- | :--- |
-| Compile check | 51 scripts, 0 failed (also loads all entity, map, menu, viewer and options scenes) |
+| Compile check | 52 scripts, 0 failed (also loads all entity, map, menu, viewer and options scenes) |
 | Map builder | 3 arena scenes saved (`street`, `park`, `plaza`), 0 failed (round 4; the maps did not change in rounds 5 and 6) |
-| Acceptance | 1016 checks, 0 failed (headless, 0 script errors) |
-| WebRTC match test | host 145, client 130, late joiner 5 checks (280 total), 0 failed (replays, Play of the Game, lobby return, host mod map transfer, second round on the mod map) |
-| Visual tour | 71 checks, 0 failed, 31 PNGs at 1280x720 + `tour_highlight_clip.avi` (640x360, 30 fps, 45 frames, 1,116,660 bytes) |
+| Acceptance | 1095 checks, 0 failed (headless, 0 script errors) |
+| WebRTC match test | host 149, client 134, late joiner 5 checks (288 total), 0 failed (replays, Play of the Game, lobby return, same-id mod mismatch rejection, host mod map transfer with fingerprint check, second round on the mod map) |
+| Visual tour | 71 checks, 0 failed, 31 PNGs at 1280x720 + `tour_highlight_clip.avi` (640x360, 30 fps, 45 frames, 1,117,078 bytes; `ffprobe` reads it as MJPEG and `ffmpeg` decodes all 45 frames without errors) |
+| 1080p60 render probe | Windowed 0.5 s clip from the tour replay: 30 frames, 1920x1080, 60 fps, 3,307,732 bytes; `ffprobe` / `ffmpeg` exit 0 |
 | UI screenshots | 31 tour PNGs inspected; round 6 added main menu (7 buttons), Replays menu (unselected, selected), replay viewer (Player, playing a highlight, Fly camera), mobile touch controls over park gameplay, solo game over with "Replay saved", and the Play of the Game overlay. First inspection found the Replays footer cut off at 720 px, the replay viewer subtitle/hint overlapping the top bar, and the mobile B button under the homing gauge; all three were fixed (plus the viewer subtitle now shows the full map/mode line) and the tour was run again with 71 checks, 0 failed |
 
 Saved settings (options, username, last map) live in
@@ -1748,8 +1848,8 @@ Saved settings (options, username, last map) live in
 button).
 The replays folder is `~/.local/share/snowball_street/replays` (user://replays;
 on Windows `%APPDATA%\snowball_street\replays`, on the web the browser's
-IndexedDB storage). Replays older than 30 days are deleted when the Replays
-menu opens. Rendered highlight clips go to `~/.local/share/snowball_street/highlights`
+IndexedDB storage). Replays older than 30 days are deleted when the main menu
+starts and when the Replays menu opens. Rendered highlight clips go to `~/.local/share/snowball_street/highlights`
 by default; Save Replay / Save Replay Copy writes a copy wherever the player
 chooses (downloaded on the web), and that copy never expires.
 
@@ -1794,6 +1894,56 @@ Not changed: the audit noted that `scripts/main.gd` and `scripts/game_maps.gd`
 are large single files and suggested splitting them into smaller rule and mod
 store objects. That refactor was not done; it is listed here as a known
 maintainability cost.
+
+Round 6 audit: independent audits ran after the round 6 code commit. The
+first found the issues listed under "How it was checked" above (AVI container
+sizes, yaw wrapping, Play Clip stop, keyboard focus in the multiplayer
+fields, dialog back handling, Play of the Game sender, replay purge at
+launch) and all were fixed. The second audit confirmed those fixes and named
+the remaining gaps below, which were also fixed before the follow-up commit:
+- The Replays menu Save Replay Copy dialog could not be closed with controller
+  B or Esc: `_unhandled_input` returned while the dialog was open and the
+  dialog had no handler of its own, so a controller player was stuck in it.
+  Fixed with a shared `DialogBack` helper (`scripts/menus/dialog_back.gd`)
+  that listens for pad B and Esc on an embedded FileDialog window and calls
+  the screen's close function. The replay viewer and the Replays menu both
+  use it; the screen stays open and `MenuInput` is re-enabled when the dialog
+  closes. Acceptance checks open the Replays menu dialog, close it with pad B
+  and again with Esc, and check that the menu stays open, navigation resumes
+  and focus returns to the Save button.
+- A client with a mod that had the same id as the host's mod map (for example
+  a different version of `example_arena.pck`, or a local user folder copy)
+  was accepted without a check and silently loaded its own files, which could
+  desync the round. Fixed: `GameMaps.mod_content_fingerprint(id)` returns a
+  SHA-256 over the sorted file names and bytes of the mod folder (works for
+  project, user folder and mounted `.pck` mods). The host sends it as the new
+  `client_mod_begin(..., total_bytes, pack_hash)` argument and fails the
+  start if the fingerprint cannot be read; a client that already has the mod
+  compares its own fingerprint and answers `client_mod_ready(false, ...)`
+  with a "different version ... update or remove your local copy and
+  restart" message on a mismatch; after installing a received `.pck` the
+  client checks the installed mod again against the host's fingerprint and
+  removes a pack that does not match. Acceptance checks cover equal
+  fingerprints for a copied mod folder, a different fingerprint after an
+  edit, a mount round-trip through `export_mod_pck`, cleanup, and the
+  mismatch check used by `client_mod_begin`; the match test covers the
+  transfer path, where the exported `.pck` mounted on the client matches the
+  host's folder, and a real same-id mismatch between the two processes (the
+  client refuses its own copy, the host start fails with the "different
+  version" message, and both stay in the lobby).
+- `ReplayStore.load_replay_from_bytes` was only used by a test and was not
+  wired to any player action; it was removed with its acceptance check and
+  doc entry. Also cleaned up: the duplicate LineEdit wiring in
+  `MultiplayerMenu` is one `_wire_line_edit(edit, opener)` helper, the viewer
+  and the Replays menu share `DialogBack` instead of two dialog input
+  handlers (their `_unhandled_input` no longer repeats the dialog close), and
+  the `AviWriter` comment no longer claims the clips were tried in every
+  video player (they were checked with `ffprobe` / `ffmpeg`).
+Not changed: the audit again noted the large single files
+(`scripts/main.gd` 2271 lines, `scripts/replay/replay_viewer.gd` 1132,
+`scripts/game_maps.gd` 984, `scripts/net/network_manager.gd` 971,
+`scripts/menus/multiplayer_menu.gd` 913). They were not split into smaller
+objects in this round; that is a known maintainability cost.
 
 The acceptance suite and the match test use the public tracker
 (`wss://tracker.androodev.com`) and the TURN API

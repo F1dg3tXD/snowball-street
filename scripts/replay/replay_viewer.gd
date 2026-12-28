@@ -35,6 +35,7 @@ var _cam_index := 0
 var _speed_index := 2
 var _clip_start := 0.0
 var _clip_end := 0.0
+var _clip_playing := false
 var _updating_slider := false
 var _rendering := false
 var _toast_time := 0.0
@@ -462,6 +463,10 @@ func _build_file_dialog() -> void:
 	_file_dialog.file_selected.connect(_on_save_path_chosen)
 	_file_dialog.canceled.connect(_on_save_dialog_canceled)
 	add_child(_file_dialog)
+	# While the dialog (an embedded Window) has focus it gets the input itself:
+	# pad B / Esc close the dialog instead of leaving the viewer. Z and J stay
+	# typing keys inside the file name field.
+	DialogBack.attach(_file_dialog, Callable(self, "_on_viewer_b_to_back"))
 
 
 # -- Loading -------------------------------------------------------------------
@@ -543,6 +548,13 @@ func _process(delta: float) -> void:
 		_update_fly(delta)
 	if _playback.playing:
 		_playback.advance(minf(delta, 0.1))
+		# Playing a highlight clip stops at the clip's end, not at the end of
+		# the whole replay.
+		if _clip_playing and _playback.time >= _clip_end - 0.0005:
+			_playback.seek(_clip_end)
+			_playback.playing = false
+			_clip_playing = false
+			_show_toast("Clip finished", 1.2)
 	_playback.update_camera(delta, false)
 	_refresh_time_ui()
 
@@ -632,6 +644,8 @@ func _show_toast(text: String, seconds: float = 3.0) -> void:
 func _set_playing(value: bool) -> void:
 	if _playback == null or _replay == null:
 		return
+	# Manual transport always plays the whole replay, not just the clip.
+	_clip_playing = false
 	if value and _playback.time >= _playback.duration() - 0.02:
 		_playback.seek(0.0)
 	_playback.playing = value
@@ -640,6 +654,7 @@ func _set_playing(value: bool) -> void:
 
 func _on_playback_finished() -> void:
 	_playback.playing = false
+	_clip_playing = false
 	if _play_button != null:
 		_play_button.text = "Play"
 
@@ -653,6 +668,7 @@ func _on_play_pressed() -> void:
 func _seek(t: float) -> void:
 	if _replay == null:
 		return
+	_clip_playing = false
 	_playback.seek(clampf(t, 0.0, _playback.duration()))
 	_refresh_time_ui()
 
@@ -745,6 +761,7 @@ func _apply_highlight(index: int, play_clip: bool) -> void:
 		_playback.set_focus_peer(peer, false)
 	_playback.seek(_clip_start)
 	_playback.playing = false
+	_clip_playing = play_clip
 	if play_clip:
 		_playback.playing = true
 	_refresh_time_ui()
@@ -767,6 +784,7 @@ func _on_play_highlight_pressed() -> void:
 		return
 	if _playback.time < _clip_start - 0.05 or _playback.time >= _clip_end - 0.05:
 		_playback.seek(_clip_start)
+	_clip_playing = true
 	_playback.playing = true
 	_refresh_time_ui()
 
@@ -933,8 +951,17 @@ func _on_save_dialog_canceled() -> void:
 
 # -- Input and navigation ------------------------------------------------------
 
+func _close_save_dialog() -> void:
+	if _file_dialog != null and _file_dialog.visible:
+		_file_dialog.hide()
+	_on_save_dialog_canceled()
+
+
 func _on_viewer_b_to_back() -> void:
 	if _rendering or _modal.visible:
+		return
+	if _file_dialog != null and _file_dialog.visible:
+		_close_save_dialog()
 		return
 	if _playback != null and _playback.camera_mode == ReplayPlayback.CamMode.FLY:
 		_set_cam_mode(0, true)
@@ -963,6 +990,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			if _renderer != null:
 				_renderer.cancel_requested = true
+		return
+	if _file_dialog != null and _file_dialog.visible:
+		# The open dialog gets the input itself; DialogBack closes it on pad
+		# B / Esc. Nothing behind it reacts while it is open.
 		return
 	if _modal.visible:
 		if event is InputEventKey and event.is_action_pressed("ui_cancel"):

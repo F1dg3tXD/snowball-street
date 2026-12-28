@@ -105,15 +105,6 @@ func add_event(kind: String, fields: Dictionary = {}) -> void:
 	events.append(ev)
 
 
-func add_event_at(kind: String, t: float, fields: Dictionary = {}) -> void:
-	if events.size() >= MAX_EVENTS:
-		return
-	var ev := fields.duplicate(true)
-	ev["t"] = maxf(0.0, t)
-	ev["kind"] = kind
-	events.append(ev)
-
-
 ## Build the finished ReplayData Resource (highlights computed and stored).
 func finalize(meta: Dictionary = {}) -> ReplayData:
 	active = false

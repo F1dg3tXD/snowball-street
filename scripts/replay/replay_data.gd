@@ -268,7 +268,9 @@ static func encode_payload(meta: Dictionary, tick_list: Array, event_list: Array
 			buf.put_float(pos.x)
 			buf.put_float(pos.y)
 			buf.put_float(pos.z)
-			buf.put_u16(clampi(int(round(float(p.get("yaw", 0.0)) * 10000.0)), 0, 65535))
+			# Yaw is an angle; store it wrapped into [0, 2*PI) so negative
+			# headings (the whole left / back half-circle) survive the trip.
+			buf.put_u16(clampi(int(round(fposmod(float(p.get("yaw", 0.0)), TAU) * 10000.0)), 0, 65535))
 			buf.put_u8(clampi(int(round(float(p.get("jump_t", 0.0)) * 255.0)), 0, 255))
 			buf.put_u8(clampi(int(p.get("input", 0)), 0, 255))
 			buf.put_u8(clampi(int(p.get("hearts", 0)), 0, 255))
@@ -283,7 +285,7 @@ static func encode_payload(meta: Dictionary, tick_list: Array, event_list: Array
 			buf.put_float(epos.x)
 			buf.put_float(epos.y)
 			buf.put_float(epos.z)
-			buf.put_u16(clampi(int(round(float(e.get("yaw", 0.0)) * 10000.0)), 0, 65535))
+			buf.put_u16(clampi(int(round(fposmod(float(e.get("yaw", 0.0)), TAU) * 10000.0)), 0, 65535))
 	buf.put_u32(event_list.size())
 	for ev_variant: Variant in event_list:
 		var ev: Dictionary = ev_variant

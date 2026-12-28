@@ -1674,6 +1674,64 @@ class AcceptanceDriver extends Node:
 				DirAccess.remove_absolute(abs_dir)
 		GameMaps.reload_mods()
 
+	func _test_mod_fingerprint() -> void:
+		# Same-id mod mismatch guard: the host hashes its mod folder and a
+		# client compares its own copy. A copy with the same files matches;
+		# any edited file gives a different hash.
+		var project_hash := GameMaps.mod_content_fingerprint("example_arena")
+		check(project_hash.length() == 64, "mod content fingerprint is a SHA-256 hex string")
+		check(GameMaps.mod_content_fingerprint("street") == "" and GameMaps.mod_content_fingerprint("no_such_mod") == "", "built-in and unknown maps have no mod fingerprint")
+		var user_dir := GameMaps.user_mods_dir().path_join("zz_fp_test")
+		DirAccess.make_dir_recursive_absolute(user_dir)
+		var src := "res://mods/example_arena"
+		var src_dir := DirAccess.open(src)
+		if src_dir != null:
+			for file_name: String in src_dir.get_files():
+				var bytes := FileAccess.get_file_as_bytes(src.path_join(file_name))
+				var out := FileAccess.open(user_dir.path_join(file_name), FileAccess.WRITE)
+				if out != null:
+					out.store_buffer(bytes)
+					out.close()
+		GameMaps.reload_mods()
+		check(GameMaps.has_map("zz_fp_test"), "a copied mod folder in the user mods folder loads")
+		var copy_hash := GameMaps.mod_content_fingerprint("zz_fp_test")
+		check(copy_hash == project_hash, "a mod copy with the same files has the same fingerprint")
+		var meta_file := FileAccess.open(user_dir.path_join("map.gd"), FileAccess.READ)
+		var meta_text := meta_file.get_as_text() if meta_file != null else ""
+		if meta_file != null:
+			meta_file.close()
+		var edited := FileAccess.open(user_dir.path_join("map.gd"), FileAccess.WRITE)
+		if edited != null:
+			edited.store_string(meta_text + "# changed version\n")
+			edited.close()
+		var edited_hash := GameMaps.mod_content_fingerprint("zz_fp_test")
+		check(edited_hash != project_hash and edited_hash != copy_hash and edited_hash.length() == 64, "an edited mod copy has a different fingerprint")
+		var restore := FileAccess.open(user_dir.path_join("map.gd"), FileAccess.WRITE)
+		if restore != null:
+			restore.store_string(meta_text)
+			restore.close()
+		check(GameMaps.mod_content_fingerprint("zz_fp_test") == project_hash, "restoring the mod file restores the fingerprint")
+		# Export the copied mod (it has the example mod's .import/.uid files) to
+		# a .pck, let the game mount it, and check the fingerprint again.
+		var exported := GameMaps.export_mod_pck("zz_fp_test")
+		check(bool(exported.get("ok", false)) and GameMaps.source_of("zz_fp_test") == "pck", "a copied mod exports to a .pck and mounts")
+		check(GameMaps.mod_content_fingerprint("zz_fp_test") == project_hash, "mod fingerprint survives export to .pck and mount")
+		var dir := DirAccess.open(user_dir)
+		if dir != null:
+			for file_name: String in dir.get_files():
+				DirAccess.remove_absolute(user_dir.path_join(file_name))
+			DirAccess.remove_absolute(user_dir)
+		var exported_pck := GameMaps.user_mods_dir().path_join("zz_fp_test.pck")
+		if FileAccess.file_exists(exported_pck):
+			DirAccess.remove_absolute(exported_pck)
+		GameMaps.reload_mods()
+		check(not GameMaps.has_map("zz_fp_test") and GameMaps.source_of("example_arena") == "project", "fingerprint test copy is removed and the project mod is back")
+		check(str(Net.call("_mod_mismatch_error", "example_arena", project_hash)) == "", "a same-id mod with the host's fingerprint passes the client check")
+		var mismatch_text := str(Net.call("_mod_mismatch_error", "example_arena", "0".repeat(64)))
+		check(mismatch_text.contains("different version") and mismatch_text.contains("example_arena"), "a same-id mod with a different fingerprint is refused with a clear message")
+		check(str(Net.call("_mod_mismatch_error", "street", "0".repeat(64))) == "", "built-in maps skip the client mod version check")
+
+
 	func _test_mods_loaded() -> void:
 		check_eq(GameMaps.ids(), ["street", "park", "plaza", "example_arena", "zz_selftest", "zz_selftest2", "zz_selftest3"], "mod maps are found in res://mods")
 		check(GameMaps.has_map("zz_selftest") and GameMaps.is_mod("zz_selftest"), "mod map is registered as a mod")
@@ -1694,6 +1752,7 @@ class AcceptanceDriver extends Node:
 		print("== map picker: solo mode selector, mod cards, arena start ==")
 		_create_test_mods()
 		_test_mods_loaded()
+		_test_mod_fingerprint()
 		Game.map_id = "street"
 		var menu: Node = await _set_scene(MENU_SCENE)
 		check(menu != null and menu.name == "MainMenu", "main menu opens for the mode picker test")
@@ -2671,7 +2730,7 @@ class AcceptanceDriver extends Node:
 					{"pos": Vector3(float(i) * 0.05, 0.0, -float(i) * 0.1), "yaw": 0.25 * float(i), "jump_t": 0.5 if i % 2 == 0 else 0.0, "input": p1_input, "hearts": 4, "flags": 2, "score": i * 10},
 					{"pos": Vector3(1.5, 0.0, float(i) * 0.03), "yaw": -0.4, "jump_t": 0.0, "input": ReplayData.INPUT_B, "hearts": 5, "flags": 0, "score": i * 5},
 				],
-				[{"id": 1, "pos": Vector3(2.0, 0.0, float(i) * 0.04), "yaw": 0.1}])
+				[{"id": 1, "pos": Vector3(2.0, 0.0, float(i) * 0.04), "yaw": -0.5}])
 			if i == 20:
 				rec.add_event("throw", {"peer": 1, "v": Vector3(0.0, 1.0, 0.0), "v2": Vector3(0.0, 0.0, -1.0), "mode": "normal", "speed": 14.0})
 			elif i == 28:
@@ -2704,9 +2763,16 @@ class AcceptanceDriver extends Node:
 				var pos0: Vector3 = (players0[0] as Dictionary).get("pos", Vector3.ZERO) as Vector3
 				check_near(pos0.x, 0.0, 0.001, "replay tick stores player positions")
 				check_eq(int((players0[0] as Dictionary).get("score", -1)), 0, "replay tick stores player scores")
+				check_near(wrapf(float((players0[1] as Dictionary).get("yaw", 0.0)) + 0.4, -PI, PI), 0.0, 0.001, "negative yaw round-trips through the replay payload (player 2)")
 			if enemies0.size() == 1:
 				check_eq(int((enemies0[0] as Dictionary).get("id", -1)), 1, "replay tick stores enemy ids")
 				check_near(((enemies0[0] as Dictionary).get("pos", Vector3.ZERO) as Vector3).x, 2.0, 0.001, "replay tick stores enemy positions")
+				check_near(wrapf(float((enemies0[0] as Dictionary).get("yaw", 0.0)) + 0.5, -PI, PI), 0.0, 0.001, "negative yaw round-trips through the replay payload (enemy)")
+			var last_tick: Dictionary = decoded_ticks[decoded_ticks.size() - 1]
+			var last_players: Array = last_tick.get("players", []) as Array
+			if last_players.size() == 2:
+				var expected_yaw := fposmod(0.25 * float(decoded_ticks.size() - 1), TAU)
+				check(absf(wrapf(float((last_players[0] as Dictionary).get("yaw", 0.0)) - expected_yaw, -PI, PI)) < 0.01, "yaw values above 2*PI wrap instead of clamping (%.3f rad)" % float((last_players[0] as Dictionary).get("yaw", 0.0)))
 		check_eq(data.input_at(1, 0.5) & p1_input, p1_input, "replay input_at returns the recorded player input bits")
 		check_eq(data.input_at(2, 0.5), ReplayData.INPUT_B, "replay input_at works for remote players too")
 		var decoded_events := ReplayData.decode_events(data.payload)
@@ -2784,13 +2850,65 @@ class AcceptanceDriver extends Node:
 			check_eq(avi_bytes.slice(0, 4).get_string_from_ascii(), "RIFF", "AVI starts with a RIFF header")
 			check_eq(avi_bytes.slice(8, 12).get_string_from_ascii(), "AVI ", "AVI form type is AVI")
 			check_eq(int(avi_bytes.decode_u32(4)) + 8, avi_bytes.size(), "RIFF size matches the AVI file size")
-			check(_bytes_index_ascii(avi_bytes, "avih") > 0, "AVI has an avih main header chunk")
-			check(_bytes_index_ascii(avi_bytes, "strh") > 0 and _bytes_index_ascii(avi_bytes, "strf") > 0, "AVI has stream header chunks")
-			check(_bytes_index_ascii(avi_bytes, "movi") > 0, "AVI has a movi frame list")
-			var idx_pos := _bytes_index_ascii(avi_bytes, "idx1")
-			check(idx_pos > 0, "AVI has an idx1 index")
-			if idx_pos > 0 and idx_pos + 8 <= avi_bytes.size():
-				check_eq(int(avi_bytes.decode_u32(idx_pos + 4)), 32, "AVI index lists two 16-byte frame entries")
+			# Walk the real chunk structure: every LIST / chunk size must be exact.
+			check_eq(avi_bytes.slice(12, 16).get_string_from_ascii(), "LIST", "top-level chunk is a LIST")
+			check_eq(avi_bytes.slice(20, 24).get_string_from_ascii(), "hdrl", "first LIST is hdrl")
+			var hdrl_data_pos := 24
+			var hdrl_size := int(avi_bytes.decode_u32(16))
+			var hdrl_end := hdrl_data_pos - 4 + hdrl_size
+			check_eq(avi_bytes.slice(hdrl_data_pos, hdrl_data_pos + 4).get_string_from_ascii(), "avih", "hdrl starts with avih")
+			check_eq(int(avi_bytes.decode_u32(hdrl_data_pos + 4)), 56, "avih chunk size is 56")
+			var avih_pos := hdrl_data_pos + 8
+			check_eq(int(avi_bytes.decode_u32(avih_pos + 16)), 2, "avih dwTotalFrames matches the frame count")
+			check_eq(int(avi_bytes.decode_u32(avih_pos + 32)), 64, "avih keeps the video width")
+			check_eq(int(avi_bytes.decode_u32(avih_pos + 36)), 36, "avih keeps the video height")
+			check(int(avi_bytes.decode_u32(avih_pos + 4)) >= 12 * 30, "avih dwMaxBytesPerSec is patched after recording")
+			check_eq(int(avi_bytes.decode_u32(avih_pos + 12)) & 0x10, 0x10, "avih flags mark the file as indexed")
+			check(hdrl_end + 12 <= avi_bytes.size(), "hdrl ends inside the file")
+			check_eq(avi_bytes.slice(hdrl_end, hdrl_end + 4).get_string_from_ascii(), "LIST", "movi LIST starts right after hdrl")
+			check_eq(avi_bytes.slice(hdrl_end + 8, hdrl_end + 12).get_string_from_ascii(), "movi", "second LIST is movi")
+			check_eq(int(avi_bytes.decode_u32(12 + 4)), hdrl_size, "hdrl LIST size is self-consistent")
+			var strl_list_pos := hdrl_data_pos + 8 + 56
+			check_eq(avi_bytes.slice(strl_list_pos, strl_list_pos + 4).get_string_from_ascii(), "LIST", "hdrl holds a nested strl LIST")
+			check_eq(avi_bytes.slice(strl_list_pos + 8, strl_list_pos + 12).get_string_from_ascii(), "strl", "nested LIST is strl")
+			var strl_size := int(avi_bytes.decode_u32(strl_list_pos + 4))
+			check_eq(strl_size, hdrl_end - (strl_list_pos + 8), "strl LIST size counts exactly to the end of hdrl")
+			var strh_pos := strl_list_pos + 12
+			check_eq(avi_bytes.slice(strh_pos, strh_pos + 4).get_string_from_ascii(), "strh", "strl starts with strh")
+			check_eq(int(avi_bytes.decode_u32(strh_pos + 4)), 56, "strh chunk size is 56")
+			var strh_data := strh_pos + 8
+			check_eq(avi_bytes.slice(strh_data, strh_data + 4).get_string_from_ascii(), "vids", "strh stream type is vids")
+			check_eq(avi_bytes.slice(strh_data + 4, strh_data + 8).get_string_from_ascii(), "MJPG", "strh codec is MJPG")
+			check_eq(int(avi_bytes.decode_u32(strh_data + 20)), 1, "strh scale is 1")
+			check_eq(int(avi_bytes.decode_u32(strh_data + 24)), 30, "strh rate is 30 fps")
+			check_eq(int(avi_bytes.decode_u32(strh_data + 32)), 2, "strh dwLength matches the frame count")
+			var strf_pos := strh_pos + 8 + 56
+			check_eq(avi_bytes.slice(strf_pos, strf_pos + 4).get_string_from_ascii(), "strf", "strh is followed by strf")
+			check_eq(int(avi_bytes.decode_u32(strf_pos + 4)), 40, "strf chunk holds a 40-byte BITMAPINFOHEADER")
+			var strf_data := strf_pos + 8
+			check_eq(int(avi_bytes.decode_u32(strf_data)), 40, "BITMAPINFOHEADER starts with biSize = 40")
+			check_eq(int(avi_bytes.decode_u32(strf_data + 4)), 64, "strf width is 64")
+			check_eq(int(avi_bytes.decode_u32(strf_data + 8)), 36, "strf height is 36")
+			check_eq(int(avi_bytes.decode_u16(strf_data + 12)), 1, "strf planes is 1")
+			check_eq(int(avi_bytes.decode_u16(strf_data + 14)), 24, "strf bit count is 24")
+			check_eq(avi_bytes.slice(strf_data + 16, strf_data + 20).get_string_from_ascii(), "MJPG", "strf compression is MJPG")
+			check_eq(strf_pos + 8 + 40, hdrl_end, "strf is the last chunk in hdrl")
+			var movi_size := int(avi_bytes.decode_u32(hdrl_end + 4))
+			var movi_end := hdrl_end + 8 + movi_size
+			check_eq(avi_bytes.slice(movi_end, movi_end + 4).get_string_from_ascii(), "idx1", "idx1 starts right after the movi LIST")
+			check_eq(int(avi_bytes.decode_u32(movi_end + 4)), 32, "AVI index lists two 16-byte frame entries")
+			check_eq(movi_end + 8 + 32, avi_bytes.size(), "idx1 ends exactly at the end of the file")
+			check_eq(movi_size, 4 + 2 * (8 + fake_jpeg.size()), "movi LIST size counts the fourcc and both frame chunks")
+			var frame_chunk := hdrl_end + 12
+			check_eq(avi_bytes.slice(frame_chunk, frame_chunk + 4).get_string_from_ascii(), "00dc", "movi holds 00dc video chunks")
+			check_eq(int(avi_bytes.decode_u32(frame_chunk + 4)), fake_jpeg.size(), "frame chunk size matches the JPEG size")
+			check_eq(avi_bytes.slice(frame_chunk + 8, frame_chunk + 8 + fake_jpeg.size()), fake_jpeg, "AVI frame stores the JPEG bytes")
+			var idx1_data := movi_end + 8
+			check_eq(int(avi_bytes.decode_u32(idx1_data + 8)), 4, "idx1 first entry points right after the movi fourcc")
+			check_eq(int(avi_bytes.decode_u32(idx1_data + 12)), fake_jpeg.size(), "idx1 first entry size matches the frame")
+			check_eq(int(avi_bytes.decode_u32(idx1_data + 24)), 4 + 8 + fake_jpeg.size(), "idx1 second entry offset is relative to the movi fourcc")
+			check_eq(int(avi_bytes.decode_u32(idx1_data + 28)), fake_jpeg.size(), "idx1 second entry size matches the frame")
+			check_eq(int(avi_bytes.decode_u32(idx1_data + 4)) & 0x10, 0x10, "idx1 entries are marked as keyframes")
 
 		# Highlight render validation: only 10-30 s clips up to 1080p 60 fps on desktop.
 		var hr := HighlightRenderer.new()
@@ -2828,8 +2946,17 @@ class AcceptanceDriver extends Node:
 			check(not ControllerLayout.is_swapped() and _has_joy("button_a", JOY_BUTTON_A), "auto layout restores the default buttons with no Nintendo pad connected")
 
 		# Main menu: D-pad ring, A opens Replays, B back, B exit confirmation.
+		# An expired replay left on disk is purged when the menu starts.
+		var menu_expired_rec := ReplayRecorder.new()
+		menu_expired_rec.begin({"created_unix": now - ReplayStore.SECONDS_KEPT - 60, "replay_id": "expired_menu_test", "players": [{"peer": 1, "name": "Old", "color": 0, "team": -1, "is_local": true}]})
+		menu_expired_rec.tick(0.05, [{"pos": Vector3.ZERO, "yaw": 0.0, "input": 0, "hearts": 5, "flags": 0, "score": 0}], [])
+		var menu_expired_data := menu_expired_rec.finalize({"map_id": "street"})
+		var menu_expired_path := temp_replays.path_join("replay_expired_menu.res")
+		ReplayStore.save_replay(menu_expired_data, menu_expired_path)
+		check(FileAccess.file_exists(menu_expired_path), "an expired replay exists before the main menu opens")
 		var menu := await _set_scene(MENU_SCENE)
 		check(menu != null and menu.name == "MainMenu", "main menu loads for controller navigation checks")
+		check(not FileAccess.file_exists(menu_expired_path), "expired replays are deleted when the main menu starts")
 		if menu != null:
 			await wait(0.3)
 			var box := menu.find_child("MenuButtonsBoxContainer", true, false) as BoxContainer
@@ -2872,6 +2999,26 @@ class AcceptanceDriver extends Node:
 				check(rm_hint != null and rm_hint.get_global_rect().end.y <= 720.0, "Replays menu hint stays inside 720 px")
 				rm.save_copy_to(copy_target)
 				check(FileAccess.file_exists(copy_target), "Save Replay from the menu copies the replay file to a chosen path")
+				# The Save Replay Copy dialog closes with pad B / Esc and keeps the menu open.
+				rm.call("_on_save_copy_pressed")
+				await frames(4)
+				var rm_dialog := rm.find_child("SaveReplayCopyDialog", true, false) as FileDialog
+				check(rm_dialog != null and rm_dialog.visible, "Save Replay Copy opens the file dialog on desktop")
+				if rm_dialog != null and rm_dialog.visible:
+					await tap_pad(JOY_BUTTON_B)
+					await frames(4)
+					var rm_nav := rm.get("_nav") as MenuInput
+					check(not rm_dialog.visible, "pad B closes the Replays menu Save Copy dialog")
+					check(rm.is_visible_in_tree() and get_tree().current_scene == menu, "pad B with the Save Copy dialog open keeps the Replays menu open")
+					check(rm_nav != null and rm_nav.enabled, "Replays menu navigation resumes after closing the Save Copy dialog")
+					check(get_viewport().gui_get_focus_owner() == rm.get("_save_button"), "focus returns to the Save Replay Copy button after the dialog closes")
+					rm.call("_on_save_copy_pressed")
+					await frames(4)
+					if rm_dialog.visible:
+						await tap_key(KEY_ESCAPE)
+						await frames(4)
+						check(not rm_dialog.visible, "Esc closes the Replays menu Save Copy dialog")
+						check(rm.is_visible_in_tree() and rm_nav != null and rm_nav.enabled, "Esc with the Save Copy dialog open keeps the Replays menu open and usable")
 				var extra_save := ReplayStore.save_replay(data, temp_replays.path_join("replay_extra_delete.res"))
 				rm.refresh_now()
 				await frames(4)
@@ -2975,35 +3122,84 @@ class AcceptanceDriver extends Node:
 			var name_type := mp.find_child("NameTypeButton", true, false) as Button
 			var join_type := mp.find_child("JoinTypeButton", true, false) as Button
 			var user_edit := mp.find_child("UsernameEdit", true, false) as LineEdit
-			check(name_type != null and join_type != null and user_edit != null, "multiplayer setup has Type buttons for both text fields")
-			check(user_edit != null and user_edit.focus_mode == Control.FOCUS_CLICK, "text fields are click-only so controllers never get stuck in them")
+			var join_edit := mp.find_child("JoinSessionEdit", true, false) as LineEdit
+			check(name_type != null and join_type != null and user_edit != null and join_edit != null, "multiplayer setup has Type buttons and fields for the name and session")
+			check(user_edit != null and join_edit != null and user_edit.focus_mode == Control.FOCUS_ALL and join_edit.focus_mode == Control.FOCUS_ALL, "name and session fields can take focus (keyboard Tab / D-pad ring)")
+			var mp_nav := mp.get("_nav") as MenuInput
+			var mp_ring: Array = mp.call("_nav_ring") if mp_nav != null else []
+			check(mp_ring.has(user_edit) and mp_ring.has(join_edit), "multiplayer controller ring includes the name and session fields")
 			var focus_ready := await wait_until(func() -> bool: return get_viewport().gui_get_focus_owner() == name_type, 2.0)
 			var mp_focus := get_viewport().gui_get_focus_owner()
 			check(focus_ready and mp_focus == name_type, "multiplayer setup starts controller focus on the name Type button (focus=%s, in_lobby=%s, in_match=%s)" % [str(mp_focus.name) if mp_focus != null else "none", str(Net.in_lobby), str(Net.in_match)])
+			# The D-pad can step into the name field, and a keyboard can type in it.
+			await tap_pad(JOY_BUTTON_DPAD_UP)
+			await frames(2)
+			check(get_viewport().gui_get_focus_owner() == user_edit, "D-pad up moves focus from the Type button into the name field")
+			var before_typed_text := user_edit.text
+			user_edit.caret_column = user_edit.text.length()
+			var typed_ev := InputEventKey.new()
+			typed_ev.physical_keycode = KEY_Z
+			typed_ev.keycode = KEY_Z
+			typed_ev.unicode = 122
+			typed_ev.pressed = true
+			Input.parse_input_event(typed_ev)
+			await frames(3)
+			var typed_up := InputEventKey.new()
+			typed_up.physical_keycode = KEY_Z
+			typed_up.keycode = KEY_Z
+			typed_up.pressed = false
+			Input.parse_input_event(typed_up)
+			await frames(2)
+			check(user_edit.text == before_typed_text + "z", "keyboard typing works in the focused name field (%s)" % user_edit.text)
+			# Pad B in the focused field steps back out to the Type button, not out of the menu.
+			await tap_pad(JOY_BUTTON_B)
+			await frames(3)
+			check(is_instance_valid(mp) and mp.is_inside_tree() and get_viewport().gui_get_focus_owner() == name_type, "B in the focused name field returns to the Type button")
+			# Esc in the focused field does the same for keyboard players.
+			await tap_pad(JOY_BUTTON_DPAD_UP)
+			await frames(2)
+			await tap_key(KEY_ESCAPE)
+			await frames(2)
+			check(is_instance_valid(mp) and mp.is_inside_tree() and get_viewport().gui_get_focus_owner() == name_type, "Esc in the focused name field returns to the Type button")
+			# Pad A on the focused field opens the on-screen keyboard.
+			await tap_pad(JOY_BUTTON_DPAD_UP)
+			await frames(2)
 			await tap_pad(JOY_BUTTON_A)
 			await wait(0.3)
 			var kb := mp.get_node_or_null("OnscreenKeyboard") as OnscreenKeyboard
-			check(kb != null and kb.is_open(), "A on Type opens the on-screen keyboard")
+			check(kb != null and kb.is_open(), "pad A on the focused name field opens its on-screen keyboard")
 			if kb != null and user_edit != null:
-				var before_text := user_edit.text
+				var key_focus := get_viewport().gui_get_focus_owner() as Button
+				check(key_focus != null and key_focus.text == "A", "on-screen keyboard starts on key A (%s)" % (key_focus.text if key_focus != null else "none"))
+				await tap_pad(JOY_BUTTON_DPAD_DOWN)
+				key_focus = get_viewport().gui_get_focus_owner() as Button
+				check(key_focus != null and key_focus.text == "I", "D-pad down moves one grid row from A to I (%s)" % (key_focus.text if key_focus != null else "none"))
+				await tap_pad(JOY_BUTTON_DPAD_RIGHT)
+				key_focus = get_viewport().gui_get_focus_owner() as Button
+				check(key_focus != null and key_focus.text == "J", "D-pad right moves along the grid row from I to J (%s)" % (key_focus.text if key_focus != null else "none"))
+				await tap_pad(JOY_BUTTON_DPAD_UP)
+				key_focus = get_viewport().gui_get_focus_owner() as Button
+				check(key_focus != null and key_focus.text == "B", "D-pad up moves one grid row from J to B (%s)" % (key_focus.text if key_focus != null else "none"))
+				var before_kb_text := user_edit.text
 				await tap_pad(JOY_BUTTON_A)
-				await wait(0.1)
-				check(user_edit.text != before_text, "typing a key on the on-screen keyboard changes the name field (%s)" % user_edit.text)
+				await wait(0.15)
+				check(user_edit.text == before_kb_text + "B", "pad A types the focused on-screen key (%s)" % user_edit.text)
 				await tap_pad(JOY_BUTTON_B)
 				await wait(0.35)
 				check(mp.get_node_or_null("OnscreenKeyboard") == null, "B closes the on-screen keyboard")
-				var mp_nav := mp.get("_nav") as MenuInput
 				check(mp_nav != null and mp_nav.enabled, "menu controller navigation resumes after closing the keyboard")
 				var after_focus := get_viewport().gui_get_focus_owner()
 				check(after_focus == name_type, "closing the keyboard returns focus to the Type button")
 			mp.call("_open_join_keyboard")
-			await wait(0.3)
+			await wait(0.35)
 			var kb2 := mp.get_node_or_null("OnscreenKeyboard") as OnscreenKeyboard
 			check(kb2 != null and kb2.is_open(), "the session ID Type button opens its keyboard")
 			if kb2 != null:
 				check_eq(str(kb2.call("_sanitize", "ab0c")), "ABC", "session keyboard keeps only A-Z and 1-9")
+				var kb2_focus := get_viewport().gui_get_focus_owner() as Button
+				check(kb2_focus != null and kb2_focus.text == "A", "session keyboard also starts on key A")
 				kb2.close_keyboard()
-				await wait(0.3)
+				await wait(0.35)
 
 		# ---- 3. Mobile touch controls ---------------------------------------------
 		print("== round 6: mobile touch controls ==")
@@ -3198,6 +3394,26 @@ class AcceptanceDriver extends Node:
 			viewer.call("_on_play_highlight_pressed")
 			await frames(2)
 			check(pb.playing or pb.time >= pb.duration() - 0.05, "Play Highlight starts the selected clip")
+			# Clip playback stops at the clip out point instead of running to the replay end.
+			pb.playing = false
+			viewer.set_clip_range(0.2, 0.8)
+			pb.seek(0.0)
+			viewer.call("_on_play_highlight_pressed")
+			await wait(1.15)
+			check(not pb.playing, "Play Highlight stops when the clip ends")
+			check(absf(pb.time - 0.8) <= 0.06, "clip playback ends at the clip out point (t=%.2f)" % pb.time)
+			# B with the Save Replay file dialog open closes the dialog, not the viewer.
+			viewer.call("_on_save_pressed")
+			await frames(4)
+			var save_dialog := viewer.find_child("SaveReplayDialog", true, false) as FileDialog
+			check(save_dialog != null and save_dialog.visible, "Save Replay opens the file dialog on desktop")
+			if save_dialog != null and save_dialog.visible:
+				await tap_pad(JOY_BUTTON_B)
+				await frames(4)
+				check(not save_dialog.visible, "pad B closes the Save Replay dialog")
+				check(viewer.is_inside_tree() and get_tree().current_scene == viewer, "pad B with the file dialog open keeps the replay viewer open")
+				var viewer_nav := viewer.get("_nav") as MenuInput
+				check(viewer_nav != null and viewer_nav.enabled, "viewer navigation resumes after closing the file dialog")
 		Game.replay_path = ""
 
 		# ---- 6. Controller layout restore -----------------------------------------

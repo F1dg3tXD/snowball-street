@@ -40,9 +40,18 @@ func set_enabled(value: bool) -> void:
 	_synth_accept_down = false
 	_stick_x = 0
 	_stick_y = 0
-	if not value:
-		for action: String in ["ui_accept", "ui_cancel"]:
-			pass
+
+
+## Custom handlers (for example a 2D key grid) can replace the linear ring
+## move: callable(step: int, horizontal: bool).
+var custom_move := Callable()
+
+
+func _apply_step(step: int, horizontal: bool) -> void:
+	if custom_move.is_valid():
+		custom_move.call(step, horizontal)
+	else:
+		_step_focus(step, horizontal)
 
 
 ## Public for tests and scripts: move focus through the ring by one step.
@@ -148,7 +157,7 @@ func _handle_joy_button(jb: InputEventJoypadButton) -> void:
 	# navigation does not move focus a second time.
 	_consume()
 	if step != 0:
-		_step_focus(step, horizontal)
+		_apply_step(step, horizontal)
 
 
 func _handle_joy_motion(motion: InputEventJoypadMotion) -> void:
@@ -159,7 +168,7 @@ func _handle_joy_motion(motion: InputEventJoypadMotion) -> void:
 			_stick_x = 0
 		elif absf(value) >= 0.55 and _stick_x == 0:
 			_stick_x = 1 if value > 0.0 else -1
-			_step_focus(_stick_x, true)
+			_apply_step(_stick_x, true)
 	elif motion.axis == JOY_AXIS_LEFT_Y:
 		_consume()
 		var value := motion.axis_value
@@ -167,7 +176,7 @@ func _handle_joy_motion(motion: InputEventJoypadMotion) -> void:
 			_stick_y = 0
 		elif absf(value) >= 0.55 and _stick_y == 0:
 			_stick_y = 1 if value > 0.0 else -1
-			_step_focus(_stick_y, false)
+			_apply_step(_stick_y, false)
 
 
 func _step_focus(step: int, horizontal: bool) -> void:

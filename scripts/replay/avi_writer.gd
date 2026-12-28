@@ -4,10 +4,15 @@ extends RefCounted
 ##
 ## Writes a plain RIFF AVI file with one video stream (MJPG frames), the
 ## standard hdrl (avih + strl with strh/strf BITMAPINFOHEADER) header, a movi
-## list of 00dc chunks and an idx1 keyframe index, so the clip plays in common
-## video players (VLC, mpv, Windows Media Player, browsers with AVI support).
+## list of 00dc chunks and an idx1 keyframe index. The written files were read
+## and decoded with ffprobe / ffmpeg; they were not tried in every video
+## player application.
 ## No external tools or ffmpeg are needed: Godot encodes each frame as JPEG and
 ## this class wraps the frames into the container.
+##
+## RIFF sizes: every LIST size counts the bytes after its size field (the list
+## type fourcc plus its sub-chunks). The idx1 offsets are relative to the start
+## of the "movi" fourcc (the first frame chunk starts at 4).
 
 var _file: FileAccess
 var _width := 0
@@ -15,10 +20,12 @@ var _height := 0
 var _fps := 30
 var _frames := 0
 var _index: Array = []      # [{offset, size}]
-var _movi_list_pos := 0
-var _movi_fourcc_pos := 0
+var _movi_list_pos := 0     # position of the movi LIST size field
+var _movi_fourcc_pos := 0   # position of the "movi" fourcc
+var _avih_max_bytes_pos := 0
 var _avih_frames_pos := 0
 var _strh_length_pos := 0
+var _strh_bufsize_pos := 0
 var _max_frame := 0
 var _open := false
 var error := ""
@@ -62,24 +69,25 @@ func _write_headers() -> void:
 	_file.store_32(0) # RIFF size, patched in close()
 	_file.store_buffer("AVI ".to_ascii_buffer())
 
+	# LIST hdrl
 	_file.store_buffer("LIST".to_ascii_buffer())
 	var hdrl_size_pos := _file.get_position()
 	_file.store_32(0)
-	var hdrl_fourcc_pos := _file.get_position()
 	_file.store_buffer("hdrl".to_ascii_buffer())
 
 	# avih (MainAVIHeader, 56 bytes)
 	_file.store_buffer("avih".to_ascii_buffer())
 	_file.store_32(56)
 	_file.store_32(int(round(1_000_000.0 / float(_fps)))) # dwMicroSecPerFrame
-	_file.store_32(0) # dwMaxBytesPerSec (patched)
+	_avih_max_bytes_pos = _file.get_position()
+	_file.store_32(0) # dwMaxBytesPerSec (patched in close)
 	_file.store_32(0) # dwPaddingGranularity
-	_file.store_32(0x10) # AVIF_HASINDEX
+	_file.store_32(0x10) # dwFlags: AVIF_HASINDEX
 	_avih_frames_pos = _file.get_position()
-	_file.store_32(0) # dwTotalFrames (patched)
+	_file.store_32(0) # dwTotalFrames (patched in close)
 	_file.store_32(0) # dwInitialFrames
 	_file.store_32(1) # dwStreams
-	_file.store_32(0) # dwSuggestedBufferSize
+	_file.store_32(0) # dwSuggestedBufferSize (patched in close)
 	_file.store_32(_width)
 	_file.store_32(_height)
 	for i in 4:
@@ -89,7 +97,6 @@ func _write_headers() -> void:
 	_file.store_buffer("LIST".to_ascii_buffer())
 	var strl_size_pos := _file.get_position()
 	_file.store_32(0)
-	var strl_fourcc_pos := _file.get_position()
 	_file.store_buffer("strl".to_ascii_buffer())
 
 	# strh (AVIStreamHeader, 56 bytes)
@@ -105,8 +112,9 @@ func _write_headers() -> void:
 	_file.store_32(_fps) # dwRate
 	_file.store_32(0) # dwStart
 	_strh_length_pos = _file.get_position()
-	_file.store_32(0) # dwLength (patched)
-	_file.store_32(0) # dwSuggestedBufferSize
+	_file.store_32(0) # dwLength (patched in close)
+	_strh_bufsize_pos = _file.get_position()
+	_file.store_32(0) # dwSuggestedBufferSize (patched in close)
 	_file.store_32(10000) # dwQuality
 	_file.store_32(0) # dwSampleSize
 	_file.store_16(0) # rcFrame.left
@@ -114,11 +122,12 @@ func _write_headers() -> void:
 	_file.store_16(_width) # rcFrame.right
 	_file.store_16(_height) # rcFrame.bottom
 
-	# strf (BITMAPINFOHEADER, 40 bytes)
+	# strf (BITMAPINFOHEADER, 40 bytes including the leading biSize field)
 	_file.store_buffer("strf".to_ascii_buffer())
 	_file.store_32(40)
-	_file.store_32(_width)
-	_file.store_32(_height)
+	_file.store_32(40) # biSize (sizeof BITMAPINFOHEADER)
+	_file.store_32(_width) # biWidth
+	_file.store_32(_height) # biHeight
 	_file.store_16(1) # biPlanes
 	_file.store_16(24) # biBitCount
 	_file.store_buffer("MJPG".to_ascii_buffer()) # biCompression
@@ -128,15 +137,11 @@ func _write_headers() -> void:
 	_file.store_32(0) # biClrUsed
 	_file.store_32(0) # biClrImportant
 
+	# LIST sizes count the bytes after the size field (fourcc + sub-chunks).
 	var strl_end := _file.get_position()
-	_patch_size(strl_size_pos, strl_end - (strl_size_pos + 4) + 0)
-	# strl LIST size includes the "strl" fourcc and the chunks after it:
-	# header (8) = "LIST" + size, size counts from the fourcc position? The
-	# RIFF convention: size = bytes after the size field, including fourcc.
-	_patch_size(strl_size_pos, strl_end - strl_fourcc_pos + 4)
-
+	_patch_size(strl_size_pos, strl_end - strl_size_pos - 4)
 	var hdrl_end := _file.get_position()
-	_patch_size(hdrl_size_pos, hdrl_end - hdrl_fourcc_pos + 4)
+	_patch_size(hdrl_size_pos, hdrl_end - hdrl_size_pos - 4)
 
 	# LIST movi
 	_file.store_buffer("LIST".to_ascii_buffer())
@@ -177,7 +182,7 @@ func close() -> bool:
 		return false
 	var movi_end := _file.get_position()
 	# movi LIST size = bytes after the size field (fourcc + chunks).
-	var movi_size := movi_end - _movi_fourcc_pos + 4
+	var movi_size := movi_end - _movi_list_pos - 4
 	# idx1
 	_file.store_buffer("idx1".to_ascii_buffer())
 	_file.store_32(_index.size() * 16)
@@ -191,12 +196,16 @@ func close() -> bool:
 	# Patch sizes and header counts.
 	_file.seek(4)
 	_file.store_32(final_size - 8)
-	_file.seek(_avih_frames_pos)
-	_file.store_32(_frames)
-	_file.seek(_avih_frames_pos + 4)
+	_file.seek(_avih_max_bytes_pos)
 	_file.store_32(_max_frame * _fps) # dwMaxBytesPerSec (upper bound)
+	_file.seek(_avih_frames_pos)
+	_file.store_32(_frames) # avih dwTotalFrames
+	_file.seek(_avih_frames_pos + 12)
+	_file.store_32(_max_frame) # avih dwSuggestedBufferSize (offset 28 in MainAVIHeader)
 	_file.seek(_strh_length_pos)
-	_file.store_32(_frames)
+	_file.store_32(_frames) # strh dwLength
+	_file.seek(_strh_bufsize_pos)
+	_file.store_32(_max_frame) # strh dwSuggestedBufferSize
 	_file.seek(_movi_list_pos)
 	_file.store_32(movi_size)
 	_file.seek(final_size)

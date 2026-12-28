@@ -164,7 +164,7 @@ func _build_setup_view() -> VBoxContainer:
 	_username_edit.placeholder_text = Game.DEFAULT_USERNAME
 	_username_edit.text = Game.username
 	_username_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_username_edit.focus_mode = Control.FOCUS_CLICK
+	_wire_line_edit(_username_edit, Callable(self, "_open_name_keyboard"))
 	MenuStyle.style_line_edit(_username_edit, 320.0)
 	name_row.add_child(_username_edit)
 	_name_type_button = MenuStyle.button("Type", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(84.0, 42.0), 18)
@@ -257,7 +257,7 @@ func _build_join_card() -> PanelContainer:
 	_join_session_edit.placeholder_text = "ABCDE"
 	_join_session_edit.max_length = 5
 	_join_session_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_join_session_edit.focus_mode = Control.FOCUS_CLICK
+	_wire_line_edit(_join_session_edit, Callable(self, "_open_join_keyboard"))
 	MenuStyle.style_line_edit(_join_session_edit, 220.0)
 	_join_session_edit.custom_minimum_size = Vector2(220.0, 46.0)
 	_join_session_edit.text_changed.connect(_on_join_text_changed)
@@ -796,7 +796,9 @@ func _on_start_progress_changed() -> void:
 # -- Controller navigation ----------------------------------------------------
 
 ## Controller ring for the current view (hidden/disabled buttons are skipped
-## by MenuInput). Text fields are typed through the on-screen keyboard.
+## by MenuInput). The name and session fields are in the ring, so a keyboard
+## player can reach them with Tab or the D-pad and type normally; pad A on a
+## field opens its on-screen keyboard, and the Type buttons do the same.
 func _nav_ring() -> Array:
 	if _lobby_view != null and _lobby_view.visible:
 		var out: Array = [_copy_button]
@@ -806,10 +808,65 @@ func _nav_ring() -> Array:
 			out.append(_leave_button)
 		out.append(_back_button)
 		return out
-	return [_name_type_button, _join_type_button, _turn_toggle, _host_button, _join_button, _back_button]
+	return [_username_edit, _name_type_button, _turn_toggle, _host_button, _join_session_edit, _join_type_button, _join_button, _back_button]
+
+
+## Make a LineEdit work with the controller ring and the keyboard:
+##   - reachable with the D-pad ring / Tab, and typing starts when focus lands
+##     on it (Godot 4.7 LineEdit only accepts typing while it is "editing";
+##     focusing it from the ring does not start editing by itself);
+##   - pad A opens its on-screen keyboard (MenuInput consumes the D-pad/stick,
+##     so a controller never gets stuck inside the field);
+##   - Esc steps back out to its Type button.
+func _wire_line_edit(edit: LineEdit, opener: Callable) -> void:
+	edit.focus_mode = Control.FOCUS_ALL
+	edit.focus_entered.connect(func() -> void:
+		if edit.has_method("edit"):
+			edit.call("edit")
+	)
+	edit.gui_input.connect(func(event: InputEvent) -> void:
+		if _is_escape_key(event):
+			get_viewport().set_input_as_handled()
+			_blur_field(edit)
+			return
+		if _is_controller_confirm(event):
+			get_viewport().set_input_as_handled()
+			if opener.is_valid():
+				opener.call()
+	)
+
+
+func _is_escape_key(event: InputEvent) -> bool:
+	if not (event is InputEventKey):
+		return false
+	var key := event as InputEventKey
+	return key.pressed and not key.echo and (key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_ESCAPE)
+
+
+func _is_controller_confirm(event: InputEvent) -> bool:
+	if event is InputEventAction:
+		var action_ev := event as InputEventAction
+		return action_ev.pressed and action_ev.action == "ui_accept"
+	if event is InputEventJoypadButton:
+		var button_ev := event as InputEventJoypadButton
+		return button_ev.pressed and not button_ev.is_echo() and button_ev.is_action("button_a")
+	return false
+
+
+func _blur_field(edit: LineEdit) -> void:
+	edit.release_focus()
+	if edit == _username_edit:
+		_name_type_button.grab_focus.call_deferred()
+	elif edit == _join_session_edit:
+		_join_type_button.grab_focus.call_deferred()
 
 
 func _on_nav_back() -> void:
+	var focus_now := get_viewport().gui_get_focus_owner()
+	if focus_now is LineEdit:
+		# B in a focused field steps back out to its Type button.
+		_blur_field(focus_now as LineEdit)
+		return
 	if _lobby_view != null and _lobby_view.visible:
 		if Net.is_start_busy():
 			return
@@ -845,7 +902,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event.is_action_pressed("ui_cancel") or event.is_action_pressed("button_b")):
 		return
 	if get_viewport().gui_get_focus_owner() is LineEdit:
-		# Let the text field keep B / Esc while the player is typing.
+		# Keys in a focused field belong to the text field (Z, J, X, K and the
+		# movement letters are also game action keys). Esc is handled by the
+		# field's gui_input; pad B on a focused field by _on_nav_back.
 		return
 	get_viewport().set_input_as_handled()
 	if _lobby_view != null and _lobby_view.visible:

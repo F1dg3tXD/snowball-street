@@ -206,6 +206,8 @@ func _build_file_dialog() -> void:
 	_file_dialog.file_selected.connect(_on_save_path_chosen)
 	_file_dialog.canceled.connect(_on_save_dialog_canceled)
 	add_child(_file_dialog)
+	# Pad B / Esc on the open dialog close it and keep the menu open.
+	DialogBack.attach(_file_dialog, Callable(self, "_close_save_dialog"))
 
 
 # -- List / selection ----------------------------------------------------------
@@ -397,6 +399,12 @@ func _on_save_dialog_canceled() -> void:
 		_save_button.grab_focus.call_deferred()
 
 
+func _close_save_dialog() -> void:
+	if _file_dialog != null and _file_dialog.visible:
+		_file_dialog.hide()
+	_on_save_dialog_canceled()
+
+
 func _on_delete_pressed() -> void:
 	if _selected_path == "" or _selected_data == null:
 		return
@@ -429,7 +437,9 @@ func _cancel() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _chosen or _file_dialog.visible:
+	if _chosen or (_file_dialog != null and _file_dialog.visible):
+		# While the Save Replay Copy dialog is open, DialogBack closes it on
+		# pad B / Esc; nothing else in the menu reacts.
 		return
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()

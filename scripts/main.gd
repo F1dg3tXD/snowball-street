@@ -1910,7 +1910,9 @@ func _on_mp_data(sender: int, kind: String, data: Dictionary) -> void:
 	var net := _net()
 	if net != null and bool(net.get("is_host")):
 		return
-	if sender == my_peer_id:
+	# Only the host (peer 1) chooses the recap. Client messages are relayed
+	# by the host with the client's id as sender, so they are ignored here.
+	if sender != 1:
 		return
 	var dur := _replay_data.duration
 	var length := clampf(float(data.get("length", 10.0)), 0.5, 30.0)

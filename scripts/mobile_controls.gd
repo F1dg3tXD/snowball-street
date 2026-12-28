@@ -299,11 +299,6 @@ func _release_all() -> void:
 		_held_actions[action] = false
 	for id: String in _pressed.keys():
 		_pressed[id] = false
-	for action: String in ["dpad_left", "dpad_right", "dpad_up", "dpad_down", "button_a", "button_b", "select"]:
-		if Input.is_action_pressed(action):
-			# Only release actions this control was holding.
-			if bool(_held_actions.get(action, false)):
-				Input.action_release(action)
 	if _canvas != null:
 		_canvas.queue_redraw()
 

@@ -820,6 +820,53 @@ static func mod_pack_bytes(id: String) -> Dictionary:
 	return {"ok": true, "bytes": bytes, "error": ""}
 
 
+## SHA-256 fingerprint of the files in a loaded mod folder (sorted relative
+## paths and bytes; dot entries skipped). The host sends it when a mod match
+## starts so a client with a same-id mod can prove it has the same files, and
+## the client checks the installed pack against it. Works for project mods,
+## user folder mods and mounted .pck mods. Returns "" for built-in or unknown
+## maps.
+static func mod_content_fingerprint(id: String) -> String:
+	_ensure_mods()
+	if not _mods.has(id) or MAPS.has(id):
+		return ""
+	var folder := str((_mods[id] as Dictionary).get("mod_dir", ""))
+	if folder == "":
+		return ""
+	var files: Array[String] = []
+	_collect_mod_files(folder, "", files)
+	if files.is_empty():
+		return ""
+	files.sort()
+	var ctx := HashingContext.new()
+	if ctx.start(HashingContext.HASH_SHA256) != OK:
+		return ""
+	for rel: String in files:
+		var bytes := FileAccess.get_file_as_bytes(folder.path_join(rel))
+		ctx.update(("%s:%d\n" % [rel, bytes.size()]).to_utf8_buffer())
+		ctx.update(bytes)
+	return ctx.finish().hex_encode()
+
+
+static func _collect_mod_files(dir_path: String, sub: String, out: Array[String]) -> void:
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		if entry.begins_with("."):
+			entry = dir.get_next()
+			continue
+		var rel := entry if sub == "" else sub + "/" + entry
+		if dir.current_is_dir():
+			_collect_mod_files(dir_path.path_join(entry), rel, out)
+		else:
+			out.append(rel)
+		entry = dir.get_next()
+	dir.list_dir_end()
+
+
 ## Install a .pck received from the match host into the user mods folder
 ## (<user mods>/<id>.pck) and rescan the mods so the map can load. Returns
 ## {ok, error, path}.

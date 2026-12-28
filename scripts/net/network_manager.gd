@@ -81,7 +81,7 @@ var _start_busy := false
 var _start_started_msec := 0
 var _mod_pck_bytes := PackedByteArray()
 var _mod_ready_peers: Dictionary = {}
-# Client side: {id, total, received, chunks: Array[PackedByteArray]}
+# Client side: {id, total, received, chunks: Array[PackedByteArray], hash}
 var _mod_transfer: Dictionary = {}
 
 
@@ -344,15 +344,22 @@ func set_mode(id: String) -> void:
 
 
 ## Host only: begin the match on every peer. Built-in maps start at once;
-## mod maps first send the host's .pck to every client that does not have it
-## (see client_mod_begin / client_mod_request / client_mod_chunk /
-## client_mod_ready) and start as soon as all of them are ready.
+## mod maps first send the host's .pck and a SHA-256 fingerprint of the mod
+## files to every client (see client_mod_begin / client_mod_request /
+## client_mod_chunk / client_mod_ready) and start as soon as all of them are
+## ready. A client with a same-id mod compares its own files to the
+## fingerprint and refuses a different version instead of desyncing.
 func start_match() -> void:
 	if _start_busy or not is_host or not in_lobby or players.size() < 2:
 		return
 	mode_id = _valid_mode(map_id, mode_id)
 	if not GameMaps.is_mod(map_id):
 		_launch_match()
+		return
+	if OS.has_feature("web"):
+		# The web build has no access to user mod folders and cannot load a
+		# mod pack sent by a desktop host either.
+		start_failed.emit("Mod maps are not available in the web version.")
 		return
 	for id_variant: Variant in players.keys():
 		var id := int(id_variant)
@@ -370,6 +377,10 @@ func start_match() -> void:
 	if _mod_pck_bytes.is_empty():
 		start_failed.emit("Could not prepare the mod map: the .pck file is empty.")
 		return
+	var pack_hash := GameMaps.mod_content_fingerprint(map_id)
+	if pack_hash == "":
+		start_failed.emit("Could not prepare the mod map: its files could not be read.")
+		return
 	_start_busy = true
 	_start_started_msec = Time.get_ticks_msec()
 	_mod_ready_peers.clear()
@@ -380,7 +391,7 @@ func start_match() -> void:
 		var id := int(id_variant)
 		if id == 1:
 			continue
-		rpc_id(id, "client_mod_begin", map_id, mode_id, sent_name, sent_author, _mod_pck_bytes.size())
+		rpc_id(id, "client_mod_begin", map_id, mode_id, sent_name, sent_author, _mod_pck_bytes.size(), pack_hash)
 	start_progress_changed.emit()
 
 
@@ -762,16 +773,34 @@ func client_start_match(new_map: String, new_mode: String = "ffa", map_name: Str
 
 # -- Mod map transfer (host -> clients) ----------------------------------------
 
+## Error text for client_mod_ready when this client's own copy of `mod_id`
+## does not match the host's mod fingerprint, or "" when it matches (or the
+## check does not apply: built-in maps, unknown maps, empty hash).
+func _mod_mismatch_error(mod_id: String, pack_hash: String) -> String:
+	if pack_hash == "" or not GameMaps.has_map(mod_id) or not GameMaps.is_mod(mod_id):
+		return ""
+	if GameMaps.mod_content_fingerprint(mod_id) == pack_hash:
+		return ""
+	return "different version of the mod map '%s' on this PC; update or remove your local copy and restart the game" % mod_id
+
+
 ## Host tells a client a mod map match is starting. If the client already has
-## the mod it answers ready at once; otherwise it requests the .pck chunks.
+## the mod, it checks that its copy has the same files as the host's (the
+## SHA-256 fingerprint `pack_hash`) and answers ready, or refuses instead of
+## playing on a different same-id version. Otherwise it requests the .pck
+## chunks.
 @rpc("authority", "call_remote", "reliable")
-func client_mod_begin(mod_id: String, new_mode: String, map_name: String, map_author: String, total_bytes: int) -> void:
+func client_mod_begin(mod_id: String, new_mode: String, map_name: String, map_author: String, total_bytes: int, pack_hash: String) -> void:
 	if is_host or not in_lobby or in_match:
 		return
 	map_id = _accept_map_id(mod_id)
 	_set_map_meta(map_name, map_author)
 	mode_id = GameModes.normalize(new_mode, true) if not GameMaps.has_map(mod_id) else _valid_mode(mod_id, new_mode)
 	if GameMaps.has_map(mod_id):
+		var mismatch := _mod_mismatch_error(mod_id, pack_hash)
+		if mismatch != "":
+			rpc_id(1, "client_mod_ready", false, mismatch, 0)
+			return
 		rpc_id(1, "client_mod_ready", true, "", 0)
 		return
 	if OS.has_feature("web"):
@@ -780,7 +809,7 @@ func client_mod_begin(mod_id: String, new_mode: String, map_name: String, map_au
 	if total_bytes <= 0 or total_bytes > MAX_MOD_BYTES:
 		rpc_id(1, "client_mod_ready", false, "invalid mod file size", 0)
 		return
-	_mod_transfer = {"id": mod_id, "total": total_bytes, "received": 0, "chunks": []}
+	_mod_transfer = {"id": mod_id, "total": total_bytes, "received": 0, "chunks": [], "hash": pack_hash}
 	start_progress_changed.emit()
 	rpc_id(1, "client_mod_request", 0)
 
@@ -820,16 +849,24 @@ func client_mod_chunk(offset: int, chunk: PackedByteArray) -> void:
 		return
 	var mod_id := str(_mod_transfer.get("id", ""))
 	var chunks: Array = _mod_transfer.get("chunks", [])
+	var expected_hash := str(_mod_transfer.get("hash", ""))
 	_mod_transfer.clear()
 	var bytes := PackedByteArray()
-	bytes.resize(total)
-	var cursor := 0
 	for chunk_variant: Variant in chunks:
-		var part: PackedByteArray = chunk_variant
-		for i in part.size():
-			bytes[cursor + i] = part[i]
-		cursor += part.size()
-	var result := GameMaps.install_received_pck(mod_id, bytes)
+		bytes.append_array(chunk_variant as PackedByteArray)
+	var result: Dictionary
+	if bytes.size() != total:
+		result = {"ok": false, "error": "the mod file transfer was incomplete", "path": ""}
+	else:
+		result = GameMaps.install_received_pck(mod_id, bytes)
+	if bool(result.get("ok", false)) and expected_hash != "" and GameMaps.mod_content_fingerprint(mod_id) != expected_hash:
+		# The pack did not unpack to the host's files: remove the bad pack
+		# again so it cannot block later joins with a same-id mismatch.
+		var bad_path := str(result.get("path", ""))
+		if bad_path != "" and FileAccess.file_exists(bad_path):
+			DirAccess.remove_absolute(bad_path)
+		GameMaps.reload_mods()
+		result = {"ok": false, "error": "the installed mod map does not match the host's copy", "path": bad_path}
 	start_progress_changed.emit()
 	if bool(result.get("ok", false)):
 		rpc_id(1, "client_mod_ready", true, "", total)

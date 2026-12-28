@@ -23,10 +23,15 @@ LATE_MODS="$DATA/late_mods"
 cd "$ROOT" || exit 1
 rm -f "$FLAG" "$SESSION_FILE"
 rm -rf "$DATA"
-mkdir -p "$HOST_REPLAYS" "$HOST_MODS/mp_fort" "$CLIENT_MODS" "$LATE_MODS"
+mkdir -p "$HOST_REPLAYS" "$HOST_MODS/mp_fort" "$HOST_MODS/mp_fort_bad" "$CLIENT_MODS/mp_fort_bad" "$LATE_MODS"
 # Host-only mod map: a copy of the example arena under a fresh folder name.
 cp mods/example_arena/map.gd mods/example_arena/arena.tscn mods/example_arena/preview.png "$HOST_MODS/mp_fort/"
 sed -i 's/const MapName = "Snow Fort Arena"/const MapName = "MP Fort"/' "$HOST_MODS/mp_fort/map.gd"
+# Same-id mismatch test: host and client both have mp_fort_bad, with different map.gd files.
+cp mods/example_arena/map.gd mods/example_arena/arena.tscn mods/example_arena/preview.png "$HOST_MODS/mp_fort_bad/"
+sed -i 's/const MapName = "Snow Fort Arena"/const MapName = "MP Fort Host"/' "$HOST_MODS/mp_fort_bad/map.gd"
+cp mods/example_arena/map.gd mods/example_arena/arena.tscn mods/example_arena/preview.png "$CLIENT_MODS/mp_fort_bad/"
+sed -i 's/const MapName = "Snow Fort Arena"/const MapName = "MP Fort Old"/' "$CLIENT_MODS/mp_fort_bad/map.gd"
 MP_ARGS="--replays-dir=$DATA/replays --highlights-dir=$DATA/highlights"
 
 stdbuf -oL -eL timeout 200 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=host --session-file="$SESSION_FILE" --ready-flag="$FLAG" --mods-dir="$HOST_MODS" --replays-dir="$HOST_REPLAYS" --highlights-dir="$DATA/host_highlights" > "$HOST_LOG" 2>&1 &

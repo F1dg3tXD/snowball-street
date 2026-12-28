@@ -133,25 +133,6 @@ static func load_replay(path: String) -> ReplayData:
 	return null
 
 
-## Load a replay Resource from raw bytes (for an imported / downloaded file
-## without a path in the replays folder).
-static func load_replay_from_bytes(bytes: PackedByteArray, path_hint: String = "") -> ReplayData:
-	if bytes.is_empty():
-		return null
-	var temp_path := path_hint
-	if temp_path == "":
-		temp_path = "user://replay_import_%d.res" % Time.get_ticks_msec()
-	if not path_hint.is_empty():
-		var f := FileAccess.open(temp_path, FileAccess.WRITE)
-		if f != null:
-			f.store_buffer(bytes)
-			f.close()
-	var res := ResourceLoader.load(temp_path, "", ResourceLoader.CACHE_MODE_IGNORE)
-	if res is ReplayData:
-		return res as ReplayData
-	return null
-
-
 ## Newest-first list of saved replay files: [{path, file, modified, data}]
 ## data is loaded lazily by the caller through load_replay(path); metadata is
 ## read here so the library can sort and filter without keeping everything.

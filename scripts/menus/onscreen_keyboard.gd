@@ -34,6 +34,7 @@ func _ready() -> void:
 	_nav.name = "KeyboardNav"
 	add_child(_nav)
 	_nav.get_ring = func() -> Array: return _buttons
+	_nav.custom_move = Callable(self, "_move_grid")
 	_nav.on_back = Callable(self, "close_keyboard")
 	_nav.enabled = false
 
@@ -59,6 +60,31 @@ func open_for(edit: LineEdit, title: String, mode: String = "name", max_len: int
 
 func is_open() -> bool:
 	return visible
+
+
+## D-pad / stick move like a grid: left/right stay in the key row, up/down
+## jump one full row (8 columns). MenuInput calls this instead of the linear
+## ring step.
+func _move_grid(step: int, horizontal: bool) -> void:
+	if _buttons.is_empty():
+		return
+	var count := _buttons.size()
+	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	var idx := _buttons.find(focus_owner as Button)
+	if idx < 0:
+		_buttons[0].grab_focus()
+		return
+	var target := idx
+	if horizontal:
+		var row_start := (idx / COLS) * COLS
+		var row_end := mini(count, row_start + COLS) - 1
+		target = clampi(idx + step, row_start, row_end)
+	else:
+		target = idx + step * COLS
+		if target < 0 or target >= count:
+			return
+	if target != idx:
+		_buttons[target].grab_focus()
 
 
 func close_keyboard() -> void:
