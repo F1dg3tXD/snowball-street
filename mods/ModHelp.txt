@@ -24,10 +24,10 @@ MAKE A MOD IN THE EDITOR
    into the scene: FfaSpawn, TeamSpawn (team 0 red / 1 blue), FlagPoint
    (team 0 red / 1 blue), HillZone and Cover. A mode is offered only when it
    is listed in MapTypes AND the scene has its entities:
-     arena, ffa    at least 1 FfaSpawn
-     koth          HillZone + FfaSpawn
-     tdm           TeamSpawn red and blue + FfaSpawn
-     ctf           FlagPoint red and blue + TeamSpawn red and blue + FfaSpawn
+	 arena, ffa    at least 1 FfaSpawn
+	 koth          HillZone + FfaSpawn
+	 tdm           TeamSpawn red and blue + FfaSpawn
+	 ctf           FlagPoint red and blue + TeamSpawn red and blue + FfaSpawn
    Infinite Run only runs on the built-in streamed maps.
 
 PLAY YOUR MOD
