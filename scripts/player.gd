@@ -5,12 +5,13 @@ extends CharacterBody3D
 ## main.gd. See input_state_machine.gd for the tap / double-tap / hold rules.
 ##
 ## B: tap = normal throw, double-tap = homing throw (with cooldown), hold = aim
-## and release = aimed throw. While aiming, D-pad left/right looks (turns the
-## view in solo; turns the kid in the top-down multiplayer view) and D-pad
-## up/down tilts the aim pitch so the aimed throw flies in an arc over cover.
-## Holding A while aiming switches to strafe mode: D-pad left/right moves the
-## kid sideways and up/down keeps tilting the aim. The kid does not run, crouch
-## or jump while B is held.
+## and release = aimed throw. While aiming, D-pad left/right looks and D-pad
+## up/down tilts the aim pitch so the aimed throw flies in an arc over cover
+## (solo and multiplayer both use the over-the-shoulder camera). Holding A
+## while aiming switches to strafe mode: D-pad left/right sidesteps the kid and
+## D-pad up/down changes the arc travel distance (where the lob lands), so the
+## throw becomes a lob to that spot. The kid does not run, crouch or jump while
+## B is held.
 ##
 ## Every snowball leaves from the kid's actual hand (the held-snowball node),
 ## never from a fixed point above the feet, so cover in front of the kid stops
@@ -37,10 +38,13 @@ const HOMING_COOLDOWN := 6.0
 const AIMED_THROW_SPEED := 18.0
 const AIM_GRAVITY := 9.8
 const AIM_STRAFE_SPEED := 4.2
-const AIM_PITCH_MIN := -0.45
-const AIM_PITCH_MAX := 1.05
-const TOPDOWN_TURN_RATE := 2.4
-const TOPDOWN_PITCH_RATE := 1.2
+const AIM_DISTANCE_MIN := 4.0
+const AIM_DISTANCE_MAX := 30.0
+const AIM_DISTANCE_DEFAULT := 14.0
+## Metres per second the A + B arc distance grows or shrinks while held.
+const AIM_DISTANCE_RATE := 11.0
+const RESPAWN_INVULN := 2.6
+const PAWN_SCENE := preload("res://scenes/player_pawn.tscn")
 
 var active := false
 var hearts := MAX_HEARTS
@@ -52,8 +56,16 @@ var facing := Vector3(0.0, 0.0, -1.0)
 var aim_dir := Vector3(0.0, 0.0, -1.0)
 ## Up/down aim pitch in radians (positive aims up).
 var aim_pitch := 0.0
-## True when A is held while aiming (strafe left/right instead of look only).
+## A + B strafe mode: how many metres ahead the lobbed snowball lands. D-pad
+## up/down changes this while A and B are both held.
+var aim_distance := AIM_DISTANCE_DEFAULT
+## True when A is held while aiming (sidestep left/right and arc distance).
 var strafe_holding := false
+## Solo: a hit grants 1.7 s of invulnerability. Multiplayer turns this off so
+## only a respawn (spawn protection) is invulnerable.
+var hit_grants_invuln := true
+## Palette index picked from the sorted peer index (0-7).
+var color_index := 0
 ## True in the streamed infinite lane: the kid stays inside the street bounds.
 ## Arena maps use their own walls, so the clamp is off there.
 var lane_bounds := true
@@ -65,10 +77,11 @@ var throw_cooldown := 0.0
 var homing_cooldown := 0.0
 var last_throw_mode := ""
 var current_velocity := Vector3.ZERO
-## True in solo: hold B uses the shoulder camera as the look/aim control.
-var ots_aim := true
+## The camera that drives the over-the-shoulder look while B is held (solo
+## and multiplayer). Main wires it to the match camera.
 var aim_camera: FollowCamera = null
 
+var _pawn: PlayerPawn
 var _visual: Node3D
 var _shadow: MeshInstance3D
 var _throw_arm: Node3D
@@ -78,8 +91,11 @@ var _aim_dots: Array[MeshInstance3D] = []
 
 var _det_a := ButtonDetector.new()
 var _det_b := ButtonDetector.new()
+## True after B ends the aim while A is still held (A was used for strafing or
+## the lob distance): the rest of that A press is ignored, so letting go of A
+## does not count as an A tap that toggles crouch.
+var _a_swallow := false
 var _time := 0.0
-var _td_yaw := 0.0
 var _throw_anim := 0.0
 var _bob_phase := 0.0
 var _land_squash := 0.0
@@ -98,11 +114,14 @@ func _ready() -> void:
 	cs.position = Vector3(0.0, 0.66, 0.0)
 	add_child(cs)
 
-	var rig := KidVisual.build(self, Color("e63946"), Color("b5172b"), Color("ffd166"), KidVisual.SKIN_TONES[0], Color("fff4e6"))
-	_visual = rig["visual"] as Node3D
-	_shadow = rig["shadow"] as MeshInstance3D
-	_throw_arm = rig["throw_arm"] as Node3D
-	_held_ball = rig["held_snowball"] as MeshInstance3D
+	# The kid model is the reusable PlayerPawn scene (same pawn as remotes).
+	_pawn = PAWN_SCENE.instantiate() as PlayerPawn
+	_pawn.name = "Pawn"
+	add_child(_pawn)
+	_visual = _pawn.visual
+	_shadow = _pawn.shadow
+	_throw_arm = _pawn.throw_arm
+	_held_ball = _pawn.held_ball
 
 	_cover_label = Label3D.new()
 	_cover_label.name = "CoverLabel"
@@ -152,8 +171,9 @@ func reset_state() -> void:
 	facing = Vector3(0.0, 0.0, -1.0)
 	aim_dir = facing
 	aim_pitch = 0.0
+	aim_distance = AIM_DISTANCE_DEFAULT
 	strafe_holding = false
-	_td_yaw = 0.0
+	_a_swallow = false
 	in_cover = false
 	invuln_time = 0.0
 	jumping = false
@@ -192,11 +212,15 @@ func set_active(value: bool) -> void:
 		crouched = false
 		in_cover = false
 		aim_pitch = 0.0
+		aim_distance = AIM_DISTANCE_DEFAULT
 		strafe_holding = false
+		_a_swallow = false
 		velocity = Vector3.ZERO
 		current_velocity = Vector3.ZERO
 		_det_a.reset()
 		_det_b.reset()
+		if aim_camera != null and is_instance_valid(aim_camera):
+			aim_camera.set_strafe_active(false)
 		_held_ball.visible = false
 		_cover_label.visible = false
 		for dot in _aim_dots:
@@ -213,7 +237,10 @@ func on_game_paused() -> void:
 		aiming = false
 		aiming_changed.emit(false)
 	aim_pitch = 0.0
+	aim_distance = AIM_DISTANCE_DEFAULT
 	strafe_holding = false
+	if aim_camera != null and is_instance_valid(aim_camera):
+		aim_camera.set_strafe_active(false)
 	velocity = Vector3.ZERO
 	current_velocity = Vector3.ZERO
 	_held_ball.visible = false
@@ -229,9 +256,8 @@ func set_spawn(pos: Vector3, look_dir: Vector3) -> void:
 	var flat := Vector3(look_dir.x, 0.0, look_dir.z)
 	facing = flat.normalized() if flat.length() > 0.01 else Vector3(0.0, 0.0, -1.0)
 	aim_dir = facing
-	_td_yaw = atan2(-facing.x, -facing.z)
 	if _visual != null:
-		_visual.rotation.y = _td_yaw
+		_visual.rotation.y = atan2(-facing.x, -facing.z)
 
 
 ## Where a thrown snowball leaves the kid: the snowball in the throw hand.
@@ -241,15 +267,36 @@ func hand_position() -> Vector3:
 	return global_position + Vector3(0.0, 0.95, 0.0) + facing * 0.35
 
 
-## Repaint the coat for a team mode (0 = red, 1 = blue).
+## Repaint the kid in one of the eight player palettes (sorted peer index).
+func apply_player_color(index: int) -> void:
+	color_index = index
+	if _pawn != null:
+		_pawn.apply_palette(index)
+
+
+## Repaint the coat for a team mode (0 = red, 1 = blue). The hat and scarf keep
+## the player's own palette colour so teammates still look different.
 func apply_team_color(team: int) -> void:
-	if _visual == null or team < 0:
+	if _pawn == null or team < 0:
 		return
-	var coat_mat := GameVisuals.mat(GameModes.team_color(team), 0.82)
-	for path: String in ["Body", "ThrowArm/RightSleeve", "LeftArm/LeftSleeve"]:
-		var mi := _visual.get_node_or_null(path) as MeshInstance3D
-		if mi != null:
-			mi.material_override = coat_mat
+	_pawn.apply_team(team)
+
+
+## Launch direction for a lobbed throw from `from_height` metres that lands
+## `distance` metres ahead along flat_dir, at the aimed-throw speed under the
+## aim gravity. Returns the low arc direction.
+static func arc_direction(flat_dir: Vector3, distance: float, from_height: float) -> Vector3:
+	var flat := Vector3(flat_dir.x, 0.0, flat_dir.z)
+	if flat.length() < 0.01:
+		flat = Vector3(0.0, 0.0, -1.0)
+	flat = flat.normalized()
+	var d := clampf(distance, 0.5, 60.0)
+	var v2 := AIMED_THROW_SPEED * AIMED_THROW_SPEED
+	var h := maxf(0.0, from_height)
+	var disc := v2 * v2 - AIM_GRAVITY * (AIM_GRAVITY * d * d - 2.0 * h * v2)
+	var tan_theta := (v2 - sqrt(maxf(0.0, disc))) / (AIM_GRAVITY * d)
+	var theta := atan(tan_theta)
+	return (flat * cos(theta) + Vector3.UP * sin(theta)).normalized()
 
 
 ## Restore hearts from a health pickup. Returns the number of hearts gained.
@@ -271,7 +318,7 @@ func is_protected() -> bool:
 func revive() -> void:
 	hearts = MAX_HEARTS
 	downed = false
-	invuln_time = 2.6
+	invuln_time = RESPAWN_INVULN
 	active = true
 	velocity = Vector3.ZERO
 	current_velocity = Vector3.ZERO
@@ -294,7 +341,10 @@ func _physics_process(delta: float) -> void:
 	# button held across a pause/restart cannot fire a stale tap or hold.
 	# While B-aiming, A is the strafe switch, so A's tap/hold actions pause.
 	var can_control := active and not downed
-	var a_down := can_control and not aiming and Input.is_action_pressed("button_a")
+	var a_phys := can_control and Input.is_action_pressed("button_a")
+	if _a_swallow and not a_phys:
+		_a_swallow = false
+	var a_down := a_phys and not aiming and not _a_swallow
 	var b_down := can_control and Input.is_action_pressed("button_b")
 	_det_a.update(a_down, delta)
 	_det_b.update(b_down, delta)
@@ -308,18 +358,29 @@ func _physics_process(delta: float) -> void:
 		move_vec = move_vec.normalized()
 
 	# Aiming. Hold B alone: look only (left/right turns, up/down tilts the aim).
-	# Hold B + A: strafe left/right with left/right while up/down tilts the aim.
+	# Hold B + A: left/right sidesteps and up/down changes the arc distance.
 	if can_control and aiming:
 		strafe_holding = Input.is_action_pressed("button_a")
-		if ots_aim and aim_camera != null and is_instance_valid(aim_camera):
-			# Solo over-the-shoulder aim: the camera look sets the aim direction.
+		if not strafe_holding:
+			# Back to plain B aiming: the next A + B mode starts at the default distance.
+			aim_distance = AIM_DISTANCE_DEFAULT
+		if aim_camera != null and is_instance_valid(aim_camera):
+			# Over-the-shoulder aim (solo and multiplayer): the camera look sets
+			# the aim direction. In strafe mode left/right is locked by the
+			# camera and up/down changes the lob distance instead of the pitch.
 			aim_camera.set_strafe_active(strafe_holding)
-			aim_dir = aim_camera.get_aim_forward()
 			aim_pitch = aim_camera.get_aim_pitch()
-			var flat := Vector3(aim_dir.x, 0.0, aim_dir.z)
-			facing = flat.normalized() if flat.length() > 0.01 else Vector3(0.0, 0.0, -1.0)
-		else:
-			_update_aim_topdown(raw_input, delta)
+			if strafe_holding:
+				if absf(raw_input.y) > 0.2:
+					aim_distance = clampf(aim_distance + (-raw_input.y) * AIM_DISTANCE_RATE * delta, AIM_DISTANCE_MIN, AIM_DISTANCE_MAX)
+				var cam_flat := aim_camera.get_aim_forward_flat()
+				if cam_flat.length() > 0.01:
+					facing = cam_flat.normalized()
+				aim_dir = arc_direction(facing, aim_distance, hand_position().y)
+			else:
+				aim_dir = aim_camera.get_aim_forward()
+				var flat := Vector3(aim_dir.x, 0.0, aim_dir.z)
+				facing = flat.normalized() if flat.length() > 0.01 else Vector3(0.0, 0.0, -1.0)
 		if strafe_holding:
 			var right := facing.cross(Vector3.UP)
 			move_vec = right * raw_input.x
@@ -370,19 +431,6 @@ func _physics_process(delta: float) -> void:
 
 	_update_cover_status()
 	_animate(delta)
-
-
-## Top-down aiming (multiplayer): D-pad left/right turns the kid, up/down tilts
-## the aim, and A + left/right strafes without turning. _td_yaw follows the
-## same convention as the shoulder camera: 0 looks toward -Z.
-func _update_aim_topdown(raw_input: Vector2, delta: float) -> void:
-	if not strafe_holding and absf(raw_input.x) > 0.2:
-		_td_yaw -= raw_input.x * TOPDOWN_TURN_RATE * delta
-	if absf(raw_input.y) > 0.2:
-		aim_pitch = clampf(aim_pitch + (-raw_input.y) * TOPDOWN_PITCH_RATE * delta, AIM_PITCH_MIN, AIM_PITCH_MAX)
-	var flat := Vector3(-sin(_td_yaw), 0.0, -cos(_td_yaw))
-	facing = flat
-	aim_dir = (flat * cos(aim_pitch) + Vector3.UP * sin(aim_pitch)).normalized()
 
 
 func _update_cover_status() -> void:
@@ -458,9 +506,9 @@ func _on_b_hold_started() -> void:
 		return
 	aiming = true
 	aim_pitch = 0.0
+	aim_distance = AIM_DISTANCE_DEFAULT
 	strafe_holding = false
 	aim_dir = facing
-	_td_yaw = atan2(-facing.x, -facing.z)
 	aiming_changed.emit(true)
 
 
@@ -468,12 +516,18 @@ func _on_b_hold_ended() -> void:
 	if not aiming:
 		return
 	aiming = false
+	# A may still be held from strafing or lobbing: swallow that press until
+	# the button is let go so it cannot toggle crouch.
+	if Input.is_action_pressed("button_a"):
+		_a_swallow = true
+		aim_distance = AIM_DISTANCE_DEFAULT
 	aiming_changed.emit(false)
 	# The hold itself is the pacing (>= 0.28 s), so a completed aim release must
 	# always throw, even if another throw cooldown is still running.
 	throw_cooldown = 0.0
 	_throw("aimed")
 	aim_pitch = 0.0
+	aim_distance = AIM_DISTANCE_DEFAULT
 	strafe_holding = false
 	if aim_camera != null and is_instance_valid(aim_camera):
 		aim_camera.set_strafe_active(false)
@@ -496,8 +550,12 @@ func _throw(mode: String) -> void:
 
 	var dir: Vector3
 	if mode == "aimed":
-		# Aimed throws keep the up/down pitch and fly in an arc.
-		dir = aim_dir
+		# Aimed throws fly in an arc. B alone uses the looked pitch; B + A
+		# lobs the ball to the selected arc distance along the facing line.
+		if strafe_holding:
+			dir = arc_direction(facing, aim_distance, hand_position().y)
+		else:
+			dir = aim_dir
 		if dir.length() < 0.1:
 			dir = Vector3(0.0, 0.0, -1.0)
 		dir = dir.normalized()
@@ -530,12 +588,16 @@ func _throw(mode: String) -> void:
 # -- Damage -------------------------------------------------------------------
 
 ## Returns true when damage was applied. False means the player was protected
-## by cover, was invulnerable after a recent hit, was airborne, or is inactive.
+## by cover, was invulnerable (after a hit in solo, or spawn protection after a
+## multiplayer respawn), was airborne, or is inactive.
 func take_hit(amount: int = 1) -> bool:
 	if not active or downed or invuln_time > 0.0 or is_protected() or is_airborne():
 		return false
 	hearts = maxi(0, hearts - amount)
-	invuln_time = 1.7
+	# Solo keeps the short hit invulnerability. In multiplayer only a respawn
+	# grants invulnerability (spawn protection), so a hit here adds none.
+	if hit_grants_invuln:
+		invuln_time = 1.7
 	hit_taken.emit(hearts)
 	if hearts <= 0:
 		downed = true
@@ -634,12 +696,21 @@ func _animate(delta: float) -> void:
 	_cover_label.visible = active and crouched and in_cover
 
 	# Dotted aim arc: dots follow the real aimed-throw flight (18 m/s, gravity
-	# 9.8 m/s^2), so tilting the aim up shows the ball flying higher and farther.
-	var arc_start := Vector3(0.0, 1.15, 0.0)
+	# 9.8 m/s^2) starting at the hand. B alone: tilting up shows a higher, longer
+	# arc. B + A: the dots trace the lob that lands at aim_distance.
+	var arc_start := to_local(hand_position())
 	var arc_v := aim_dir * AIMED_THROW_SPEED
+	var arc_step := 0.055
+	var arc_first := 0.09
+	if aiming and strafe_holding:
+		var vy := aim_v_y()
+		var flight := (vy + sqrt(maxf(0.0, vy * vy + 2.0 * AIM_GRAVITY * maxf(0.0, arc_start.y)))) / AIM_GRAVITY
+		flight = maxf(flight, 0.25)
+		arc_step = flight / float(_aim_dots.size() + 1)
+		arc_first = arc_step
 	for i in _aim_dots.size():
 		var dot := _aim_dots[i]
-		var t := 0.09 + float(i) * 0.055
+		var t := arc_first + float(i) * arc_step
 		var arc_pos := arc_start + arc_v * t + Vector3(0.0, -0.5 * AIM_GRAVITY * t * t, 0.0)
 		if active and aiming and arc_pos.y > 0.08:
 			dot.visible = true
@@ -648,3 +719,7 @@ func _animate(delta: float) -> void:
 			dot.scale = Vector3.ONE * s
 		else:
 			dot.visible = false
+
+
+func aim_v_y() -> float:
+	return aim_dir.y * AIMED_THROW_SPEED

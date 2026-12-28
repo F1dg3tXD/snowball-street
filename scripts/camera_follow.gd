@@ -6,9 +6,12 @@ extends Camera3D
 ## holds B to aim, it blends into a third-person shoulder view. In that view the
 ## D-pad acts as a look stick with a speed ramp: left/right turns the yaw and
 ## up/down tilts the aim pitch (so shots can arc over cover). Holding A as well
-## (strafe mode) locks the yaw: left/right strafe the kid and up/down still
-## tilt the aim. A fresh hold turns slowly and reaches LOOK_MAX_SPEED after
-## LOOK_RAMP_TIME (0.8 s) of holding.
+## (strafe mode) locks the yaw and the pitch: left/right strafe the kid and
+## up/down changes the throw's arc distance instead (handled by Player). A
+## fresh hold turns slowly and reaches LOOK_MAX_SPEED after LOOK_RAMP_TIME
+## (0.8 s) of holding.
+##
+## The same shoulder view is used in solo and in multiplayer.
 
 const LOOK_RAMP_TIME := 0.8
 const LOOK_MIN_SPEED := 0.9   # rad/s at the start of a hold
@@ -149,7 +152,11 @@ func _update_aim_look(delta: float) -> void:
 	if _aim_yaw > TAU or _aim_yaw < -TAU:
 		_aim_yaw = wrapf(_aim_yaw, -PI, PI)
 	# Up/down: D-pad up raises the aim (and the shot arc), D-pad down lowers it.
-	var look_y := Input.get_action_strength("dpad_up") - Input.get_action_strength("dpad_down")
+	# In strafe mode (A held too) up/down changes the throw distance instead, so
+	# the camera pitch stays put.
+	var look_y := 0.0
+	if not _strafe_active:
+		look_y = Input.get_action_strength("dpad_up") - Input.get_action_strength("dpad_down")
 	if absf(look_y) > 0.25:
 		var pitch_sign := signf(look_y)
 		if pitch_sign != _pitch_dir:

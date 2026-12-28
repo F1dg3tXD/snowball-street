@@ -193,7 +193,9 @@ class MpDriver extends Node:
 		if player == null or hud == null or pause == null or arena == null:
 			return
 		check(main.get("world") == null, tag + ": multiplayer uses the finite arena scene, not the streamed street")
-		check(not player.ots_aim, tag + ": multiplayer keeps the top-down aim (no shoulder camera)")
+		check(player.aim_camera != null, tag + ": multiplayer kid has the over-the-shoulder aim camera wired like solo")
+		check(not player.hit_grants_invuln, tag + ": multiplayer hits grant no invulnerability frames")
+		check(player.get_node_or_null("Pawn") is PlayerPawn, tag + ": local kid is built from the shared PlayerPawn scene")
 		check_eq(str(main.get("game_mode")), "ffa", tag + ": match runs the lobby mode (ffa)")
 		check_eq(Game.map_id, "park", tag + ": Game session remembers the match map")
 		check_eq(Game.game_mode, "ffa", tag + ": Game session remembers the match mode")
@@ -218,6 +220,11 @@ class MpDriver extends Node:
 		check_eq(player.hearts, Player.MAX_HEARTS, tag + ": kid starts with full hearts")
 		var mp_players: Dictionary = main.get("mp_players")
 		check_eq(mp_players.size(), 2, tag + ": both players are in the match")
+		check_eq(player.color_index, my_index, tag + ": local colour index is the player's sorted peer index")
+		check(int((mp_players[int(main.get("my_peer_id"))] as Dictionary).get("color", -1)) == player.color_index, tag + ": local record stores the synced colour index")
+		var local_body := player.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
+		var local_mat := local_body.material_override as StandardMaterial3D if local_body != null else null
+		check(local_mat != null and local_mat.albedo_color.is_equal_approx(GameModes.player_color(player.color_index)), tag + ": local kid coat matches its synced palette")
 		var remotes := get_tree().get_nodes_in_group("remote_players")
 		check_eq(remotes.size(), 1, tag + ": one remote kid is spawned")
 		if remotes.size() == 1:
@@ -227,6 +234,15 @@ class MpDriver extends Node:
 				check_eq(remote.display_name, remote_name, tag + ": remote kid carries the other player's username")
 				var tag_label := remote.find_child("NameTag", true, false) as Label3D
 				check(tag_label != null and tag_label.text == remote_name, tag + ": name tag floats over the remote kid")
+				check(remote.get_node_or_null("Pawn") is PlayerPawn, tag + ": remote kid uses the shared PlayerPawn scene")
+				var remote_index := sorted_ids.find(remote.peer_id)
+				check_eq(remote.color_index, remote_index, tag + ": remote colour index follows the sorted peer order")
+				check(remote.color_index != player.color_index, tag + ": each player gets a different colour index")
+				check(int((mp_players[remote.peer_id] as Dictionary).get("color", -1)) == remote.color_index, tag + ": remote record stores the same colour index")
+				var remote_body := remote.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
+				var remote_mat := remote_body.material_override as StandardMaterial3D if remote_body != null else null
+				check(remote_mat != null and remote_mat.albedo_color.is_equal_approx(GameModes.player_color(remote.color_index)), tag + ": remote kid coat matches its synced palette")
+				check(local_mat != null and remote_mat != null and not local_mat.albedo_color.is_equal_approx(remote_mat.albedo_color), tag + ": the two players are painted in different colours")
 		check_eq(get_tree().get_nodes_in_group("enemies").size(), 0, tag + ": multiplayer spawns no AI enemies")
 
 	# -- Host ------------------------------------------------------------------
@@ -388,6 +404,20 @@ class MpDriver extends Node:
 		if back:
 			check(player.active and player.hearts == Player.MAX_HEARTS, "host: respawn refills hearts and re-activates the kid")
 			check(not (hud.get("_down_label") as Control).visible, "host: DOWN banner hides after respawn")
+			# Spawn protection is the only invulnerability in multiplayer.
+			check(player.invuln_time > 0.0, "host: respawn grants spawn protection (invuln %.2f s)" % player.invuln_time)
+			var prot_hearts := player.hearts
+			check(not player.take_hit(1) and player.hearts == prot_hearts, "host: spawn protection blocks a hit right after respawn")
+			player.invuln_time = 0.0
+			check(player.take_hit(1) and player.hearts == prot_hearts - 1, "host: once spawn protection ends a hit costs a heart")
+			check(player.invuln_time == 0.0, "host: that multiplayer hit adds no invulnerability frames")
+			check(player.take_hit(1) and player.hearts == prot_hearts - 2, "host: a follow-up multiplayer hit also lands (no i-frames)")
+			player.hearts = Player.MAX_HEARTS
+			player.invuln_time = 0.0
+			hud.set_hearts(Player.MAX_HEARTS)
+			await frames(2)
+			main.set("_mp_send_timer", 0.0)
+			main.call("_send_mp_state")
 
 		# Select toggles the scoreboard.
 		print("== host: scoreboard + pause ==")
@@ -567,7 +597,7 @@ class MpDriver extends Node:
 		send_key(KEY_Z, false)
 		await wait(0.06)
 		check_eq(player.last_throw_mode, "normal", "client: tap B throws a normal snowball")
-		check(not player.aiming, "client: throw uses the top-down controls")
+		check(not player.aiming, "client: a quick tap of B throws without starting the aim hold")
 		var my_ball: Snowball = null
 		var balls_now: Array = main.get("snowballs")
 		for b_variant: Variant in balls_now:

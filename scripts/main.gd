@@ -17,15 +17,17 @@ extends Node3D
 
 enum GameState { PLAYING, GAME_OVER }
 
-const WAVE_DISTANCE := 120.0
 const ENEMY_CAP := 10
 const START_Z := 4.0
 const MP_RESPAWN_TIME := 2.6
 const MP_STATE_INTERVAL := 0.05
 const MP_READY_TIMEOUT := 3.0
 const MP_SCOREBOARD_INTERVAL := 0.25
-const ARENA_WAVE_TIME := 25.0
+## Rival kids arrive in waves. The next wave begins only after every enemy of
+## the current wave is gone (knocked out, or left behind in the streamed lane).
 const ARENA_ENEMY_CAP := 12
+const INFINITE_WAVE_BREAK := 1.2
+const ARENA_WAVE_BREAK := 2.0
 const HEART_SCENE := "res://ent/heart.tscn"
 const HEART_DROP_CHANCE := 0.45
 const HEART_DROP_EVERY := 3
@@ -78,6 +80,10 @@ var hill_points := 0.0
 var carrying := -1
 
 var _spawn_timer := 1.6
+## Rival kids of the current wave that have already spawned.
+var _wave_spawned := 0
+## Seconds left of the short break between two cleared waves (0 = no break).
+var _wave_break := 0.0
 var _enemy_counter := 0
 var _rng := RandomNumberGenerator.new()
 var _quitting := false
@@ -163,8 +169,11 @@ func _ready() -> void:
 	_actors_root.add_child(player)
 	player.reset_state()
 	player.lane_bounds = not _uses_arena_scene()
-	player.ots_aim = not is_multiplayer
+	# Solo and multiplayer both use the over-the-shoulder aim camera.
 	player.aim_camera = camera
+	# Solo: hits grant brief invulnerability. Multiplayer: only respawn
+	# (spawn protection) is invulnerable.
+	player.hit_grants_invuln = not is_multiplayer
 	player.set_active(true)
 	player.throw_requested.connect(_on_player_throw)
 	player.aiming_changed.connect(_on_player_aiming_changed)
@@ -266,6 +275,8 @@ func _reset_run_values() -> void:
 	wave = 1
 	_spawn_timer = 1.6
 	_arena_spawn_timer = 1.4
+	_wave_spawned = 0
+	_wave_break = 0.0
 	_enemy_counter = 0
 	_kos_since_heart = 0
 	downed = false
@@ -429,10 +440,11 @@ func _collect_map_entities() -> void:
 			_flags[flag.team if flag.team == TEAM_BLUE else TEAM_RED] = flag
 		elif node is HillZone:
 			_hill = node as HillZone
-	# Fallback spawn ring if a mod map has no spawn entities for a mode.
+	# Fallback spawn ring if a mod map has no spawn entities for a mode. One
+	# spot per possible player (up to GameModes.MAX_PLAYERS).
 	if _ffa_spawns.is_empty():
-		for i in 6:
-			var angle := TAU * float(i) / 6.0
+		for i in GameModes.MAX_PLAYERS:
+			var angle := TAU * float(i) / float(GameModes.MAX_PLAYERS)
 			_ffa_spawns.append(Vector3(cos(angle) * 8.0, 0.0, sin(angle) * 8.0))
 	_apply_entity_markers()
 
@@ -655,44 +667,81 @@ func _update_playing(delta: float) -> void:
 
 	distance = maxf(distance, START_Z - player.global_position.z)
 	score = int(distance) + kos * 100
-	var new_wave := 1 + int(distance / WAVE_DISTANCE)
-	if new_wave != wave:
-		wave = new_wave
-		hud.set_wave(wave)
-		hud.show_wave_banner(wave)
-		audio.play("wave")
-
 	world.update_stream(player.global_position.z)
 	hud.set_score(score, kos, int(distance))
 
-	_spawn_timer -= delta
-	var max_alive := mini(ENEMY_CAP, 3 + wave)
-	if _spawn_timer <= 0.0 and enemies.size() < max_alive:
-		_spawn_enemy()
-		_spawn_timer = maxf(0.7, 2.25 - 0.12 * float(wave - 1)) * _rng.randf_range(0.85, 1.15)
-
 	_cleanup_actors()
+	_update_solo_wave(delta, false)
 
 
 ## Solo Arena Survival: fight waves over the whole arena map.
 func _update_arena(delta: float) -> void:
 	run_time += delta
-	var new_wave := 1 + int(run_time / ARENA_WAVE_TIME)
-	if new_wave != wave:
-		wave = new_wave
-		hud.set_wave(wave)
-		hud.show_wave_banner(wave)
-		audio.play("wave")
 	score = kos * 100 + int(run_time)
 	hud.set_score(score, kos, 0.0, _arena_info())
 
-	_arena_spawn_timer -= delta
-	var max_alive := mini(ARENA_ENEMY_CAP, 3 + wave * 2)
-	if _arena_spawn_timer <= 0.0 and enemies.size() < max_alive:
-		_spawn_arena_enemy()
-		_arena_spawn_timer = maxf(0.6, 2.0 - 0.16 * float(wave - 1)) * _rng.randf_range(0.85, 1.15)
-
 	_cleanup_actors()
+	_update_solo_wave(delta, true)
+
+
+## Number of rival kids in one wave.
+func _wave_size(wave_number: int) -> int:
+	if is_arena:
+		return mini(ARENA_ENEMY_CAP, 3 + wave_number * 2)
+	return mini(ENEMY_CAP, 3 + wave_number)
+
+
+func _wave_spawn_interval(wave_number: int) -> float:
+	if is_arena:
+		return maxf(0.6, 2.0 - 0.16 * float(wave_number - 1))
+	return maxf(0.7, 2.25 - 0.12 * float(wave_number - 1))
+
+
+## Wave flow for both solo modes: spawn the current wave's rival kids, wait
+## until every one of them is gone, then take a short break and start the next
+## wave. The next wave never arrives while an earlier rival kid is still up.
+func _update_solo_wave(delta: float, arena: bool) -> void:
+	if _wave_break > 0.0:
+		_wave_break = maxf(0.0, _wave_break - delta)
+		if _wave_break <= 0.0:
+			_begin_wave(wave + 1)
+		return
+	var size := _wave_size(wave)
+	if _wave_spawned >= size and enemies.is_empty():
+		_wave_break = ARENA_WAVE_BREAK if arena else INFINITE_WAVE_BREAK
+		hud.show_toast("WAVE %d CLEARED!" % wave, 1.5)
+		return
+	if _wave_spawned >= size:
+		return
+	if arena:
+		_arena_spawn_timer -= delta
+		if _arena_spawn_timer > 0.0:
+			return
+		if _spawn_arena_enemy():
+			_wave_spawned += 1
+			_arena_spawn_timer = _wave_spawn_interval(wave) * _rng.randf_range(0.85, 1.15)
+		else:
+			_arena_spawn_timer = 0.2
+	else:
+		_spawn_timer -= delta
+		if _spawn_timer > 0.0:
+			return
+		_spawn_enemy()
+		_wave_spawned += 1
+		_spawn_timer = _wave_spawn_interval(wave) * _rng.randf_range(0.85, 1.15)
+
+
+func _begin_wave(wave_number: int) -> void:
+	wave = wave_number
+	_wave_spawned = 0
+	_wave_break = 0.0
+	_spawn_timer = 0.6
+	_arena_spawn_timer = 0.6
+	hud.set_wave(wave)
+	if is_arena:
+		hud.set_score(score, kos, 0.0, _arena_info())
+	hud.show_wave_banner(wave)
+	audio.play("wave")
 
 
 func _arena_info() -> String:
@@ -718,8 +767,9 @@ func _spawn_enemy() -> void:
 
 
 ## Arena survival: pick a free spawn point from the map entities, away from the
-## player, and let the rival kid hold that spot and throw lobs.
-func _spawn_arena_enemy() -> void:
+## player, and let the rival kid hold that spot and throw lobs. Returns false
+## when no free spot was found so the wave can retry shortly.
+func _spawn_arena_enemy() -> bool:
 	var candidates: Array[Vector3] = []
 	candidates.append_array(_ffa_spawns)
 	candidates.append_array(_team_spawns[TEAM_RED] as Array)
@@ -745,8 +795,9 @@ func _spawn_arena_enemy() -> void:
 			if dist > 13.0 and _rng.randf() < 0.5:
 				break
 	if best == Vector3.INF:
-		return
+		return false
 	_add_enemy(best, false)
+	return true
 
 
 func _add_enemy(pos: Vector3, use_lane_bounds: bool) -> void:
@@ -930,10 +981,10 @@ func _on_heart_collected(heal_amount: int) -> void:
 # -- Player / enemy / cover events -------------------------------------------
 
 func _on_player_aiming_changed(aiming: bool) -> void:
-	if is_multiplayer or state != GameState.PLAYING:
+	if state != GameState.PLAYING:
 		camera.set_aiming(false, player.facing)
 		return
-	# Solo only: holding B swings the camera over the shoulder.
+	# Holding B swings the camera over the shoulder in solo and multiplayer.
 	camera.set_aiming(aiming, player.facing)
 
 
@@ -1059,29 +1110,32 @@ func _setup_multiplayer() -> void:
 		mp_players[int(entry["id"])] = _new_mp_record(str(entry["name"]), null)
 
 	my_team = GameModes.TEAM_NONE
-	var palette_index := 0
 	for entry: Dictionary in entries:
 		var id := int(entry["id"])
 		var team := _team_of(id)
 		var spawn_pos := _spawn_for_peer(id)
+		# Unique colour per player. The index is the sorted peer index, so
+		# every peer picks the same colour for the same player.
+		var color_i := _color_index_of(id)
 		var rec: Dictionary = mp_players[id]
 		rec["team"] = team
+		rec["color"] = color_i
 		rec["pos"] = spawn_pos
 		if id == my_peer_id:
 			my_team = team
+			player.apply_player_color(color_i)
 			player.set_spawn(spawn_pos, _look_for(spawn_pos))
 			if team >= 0:
 				player.apply_team_color(team)
 			continue
 		var remote := RemotePlayer.new()
-		remote.setup(id, str(entry["name"]), palette_index)
+		remote.setup(id, str(entry["name"]), color_i)
 		remote.target_pos = spawn_pos
 		_actors_root.add_child(remote)
 		remote.global_position = spawn_pos
 		if team >= 0:
 			remote.apply_team(team)
 		rec["node"] = remote
-		palette_index += 1
 
 	camera.set_aiming(false, player.facing)
 	camera.snap_to(player.global_position)
@@ -1112,6 +1166,7 @@ func _new_mp_record(player_name_text: String, node: RemotePlayer) -> Dictionary:
 		"distance": 0.0,
 		"downed": false,
 		"invuln": false,
+		"color": 0,
 		"team": GameModes.TEAM_NONE,
 		"carrying": -1,
 		"on_hill": false,
@@ -1126,6 +1181,15 @@ func _sorted_peer_ids() -> Array[int]:
 		ids.append(int(key))
 	ids.sort()
 	return ids
+
+
+## Colour palette index of a peer: its place in the sorted peer id list.
+## Every peer sorts the same lobby roster, so all screens agree on the colour.
+func _color_index_of(peer_id: int) -> int:
+	var idx := _sorted_peer_ids().find(peer_id)
+	if idx < 0:
+		idx = 0
+	return posmod(idx, GameModes.PLAYER_PALETTES.size())
 
 
 ## Team of a peer. Assigned once from the sorted peer ids (even = Red,
@@ -1523,6 +1587,7 @@ func _send_mp_state() -> void:
 		"hearts": player.hearts,
 		"downed": downed,
 		"invuln": player.invuln_time > 0.0,
+		"color": player.color_index,
 		"score": score,
 		"kos": kos,
 		"distance": distance,
@@ -1546,6 +1611,7 @@ func _send_mp_state() -> void:
 		rec["jumping"] = player.jumping
 		rec["jump_t"] = player.jump_t
 		rec["invuln"] = player.invuln_time > 0.0
+		rec["color"] = player.color_index
 		rec["carrying"] = carrying
 		rec["on_hill"] = on_hill
 		rec["hill_points"] = hill_points
@@ -1559,6 +1625,11 @@ func _on_mp_state(peer_id: int, state: Dictionary) -> void:
 	if remote == null or not is_instance_valid(remote):
 		return
 	remote.apply_state(state)
+	var new_color := int(state.get("color", rec.get("color", remote.color_index)))
+	if new_color != remote.color_index:
+		# Keep remote colours synced if a peer reports a different index.
+		rec["color"] = new_color
+		remote.apply_palette(new_color)
 	rec["pos"] = remote.target_pos
 	rec["yaw"] = remote.target_yaw
 	rec["crouched"] = remote.crouched

@@ -1,8 +1,10 @@
 extends Control
 ## Map picker overlay for the main menu (opened as a template sub-menu).
-## Shows one card per map from GameMaps (built-in arena maps and mod maps) with
-## a hand-drawn preview. A mode row switches the solo mode (Infinite Run or
-## Arena Survival); cards for maps that cannot play the mode are disabled.
+## Shows one card per map from GameMaps (built-in arena maps and mod maps).
+## A card shows the mod's own preview image when it has one, else a hand-drawn
+## preview. A mode row switches the solo mode (Infinite Run or Arena Survival);
+## cards for maps that cannot play the mode are disabled. The whole panel is
+## sized for a 720 px tall canvas (the smallest canvas the stretch mode gives).
 ## Pressing an enabled card starts a solo run on that map and mode. Backing out
 ## calls hide(), which emits Control's native "hidden" signal; the animated
 ## main menu listens for that signal (template sub-menu contract) and restores
@@ -10,7 +12,10 @@ extends Control
 
 signal map_chosen(map_id: String, mode_id: String)
 
-const CARD_SIZE := Vector2(304.0, 320.0)
+const CARD_SIZE := Vector2(288.0, 300.0)
+const PREVIEW_H := 96.0
+## Height of the cards strip: card + inner padding + slim horizontal scrollbar.
+const CARDS_STRIP_H := CARD_SIZE.y + 24.0
 const COVER_WORDS := {
 	"snowbank": "Snowbanks",
 	"car": "Cars",
@@ -40,7 +45,7 @@ class MapPreview extends Control:
 
 	func _init() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		custom_minimum_size = Vector2(0.0, 100.0)
+		custom_minimum_size = Vector2(0.0, 60.0)
 
 	func _draw() -> void:
 		var w := size.x
@@ -225,36 +230,36 @@ func _build() -> void:
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
-	panel.add_child(MenuStyle.margin(vbox, 40, 28))
-	vbox.add_child(MenuStyle.label("CHOOSE YOUR MAP", 52, MenuStyle.WHITE, Color("1d4fae"), 12, HORIZONTAL_ALIGNMENT_CENTER))
-	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Mod maps appear here too.", 20, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_theme_constant_override("separation", 8)
+	panel.add_child(MenuStyle.margin(vbox, 30, 18))
+	vbox.add_child(MenuStyle.label("CHOOSE YOUR MAP", 44, MenuStyle.WHITE, Color("1d4fae"), 10, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Mod maps with a preview image show it here.", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 
 	# Solo mode selector: Infinite Run or Arena Survival.
 	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
 	vbox.add_child(mode_panel)
 	var mode_col := VBoxContainer.new()
-	mode_col.add_theme_constant_override("separation", 2)
-	mode_panel.add_child(MenuStyle.margin(mode_col, 18, 8))
+	mode_col.add_theme_constant_override("separation", 0)
+	mode_panel.add_child(MenuStyle.margin(mode_col, 16, 6))
 	var mode_row := HBoxContainer.new()
 	mode_row.name = "ModeRow"
 	mode_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	mode_row.add_theme_constant_override("separation", 14)
+	mode_row.add_theme_constant_override("separation", 12)
 	mode_col.add_child(mode_row)
-	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(180.0, 42.0), 19)
+	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(160.0, 38.0), 18)
 	_prev_mode_button.name = "PrevModeButton"
 	_prev_mode_button.pressed.connect(_cycle_mode.bind(-1))
 	mode_row.add_child(_prev_mode_button)
-	_mode_label = MenuStyle.label("MODE:  INFINITE RUN", 26, MenuStyle.SUNNY, MenuStyle.NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_mode_label = MenuStyle.label("MODE:  INFINITE RUN", 23, MenuStyle.SUNNY, MenuStyle.NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	_mode_label.name = "ModeLabel"
-	_mode_label.custom_minimum_size = Vector2(360.0, 0.0)
+	_mode_label.custom_minimum_size = Vector2(330.0, 0.0)
 	_mode_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mode_row.add_child(_mode_label)
-	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(180.0, 42.0), 19)
+	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(160.0, 38.0), 18)
 	_next_mode_button.name = "NextModeButton"
 	_next_mode_button.pressed.connect(_cycle_mode.bind(1))
 	mode_row.add_child(_next_mode_button)
-	_mode_desc = MenuStyle.label("", 16, MenuStyle.SOFT, MenuStyle.NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
+	_mode_desc = MenuStyle.label("", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	_mode_desc.name = "ModeDescription"
 	mode_col.add_child(_mode_desc)
 
@@ -263,14 +268,25 @@ func _build() -> void:
 	_card_scroll.name = "CardScroll"
 	_card_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_card_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_card_scroll.custom_minimum_size = Vector2(0.0, CARD_SIZE.y + 18.0)
+	_card_scroll.custom_minimum_size = Vector2(0.0, CARDS_STRIP_H)
 	_card_scroll.follow_focus = true
 	vbox.add_child(_card_scroll)
+	_style_scrollbars()
+	# Inner padding keeps the card shadows and rounded corners clear of the
+	# scroll edges and the horizontal scrollbar.
+	var cards_pad := MarginContainer.new()
+	cards_pad.name = "CardsPad"
+	cards_pad.add_theme_constant_override("margin_left", 10)
+	cards_pad.add_theme_constant_override("margin_right", 10)
+	cards_pad.add_theme_constant_override("margin_top", 4)
+	cards_pad.add_theme_constant_override("margin_bottom", 6)
+	cards_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_card_scroll.add_child(cards_pad)
 	var cards := HBoxContainer.new()
 	cards.name = "Cards"
 	cards.alignment = BoxContainer.ALIGNMENT_CENTER
-	cards.add_theme_constant_override("separation", 18)
-	_card_scroll.add_child(cards)
+	cards.add_theme_constant_override("separation", 14)
+	cards_pad.add_child(cards)
 	for id: String in GameMaps.ids():
 		var card := _make_card(id)
 		cards.add_child(card)
@@ -278,14 +294,36 @@ func _build() -> void:
 
 	var footer := HBoxContainer.new()
 	footer.alignment = BoxContainer.ALIGNMENT_CENTER
+	footer.add_theme_constant_override("separation", 14)
 	vbox.add_child(footer)
-	_back_button = MenuStyle.button("Back", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(200.0, 46.0), 21)
+	_back_button = MenuStyle.button("Back", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(170.0, 42.0), 20)
 	_back_button.name = "BackButton"
 	_back_button.pressed.connect(_cancel)
 	footer.add_child(_back_button)
-	vbox.add_child(MenuStyle.label("D-pad: browse  •  A / Enter: start  •  Mode buttons: switch solo mode  •  B / Esc: back", 16, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_child(MenuStyle.label("D-pad: browse  •  A / Enter: start  •  Mode buttons: switch solo mode  •  B / Esc: back", 15, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 	_refresh_mode_row()
 	_refresh_cards()
+
+
+## Slim horizontal scrollbar so it does not cover the cards.
+func _style_scrollbars() -> void:
+	var bar := _card_scroll.get_h_scroll_bar()
+	bar.custom_minimum_size = Vector2(0.0, 8.0)
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.05, 0.10, 0.22, 0.55)
+	track.set_corner_radius_all(4)
+	track.content_margin_top = 0.0
+	track.content_margin_bottom = 0.0
+	var grabber := StyleBoxFlat.new()
+	grabber.bg_color = Color(0.62, 0.85, 1.0, 0.65)
+	grabber.set_corner_radius_all(4)
+	var grabber_hot := grabber.duplicate() as StyleBoxFlat
+	grabber_hot.bg_color = Color(0.62, 0.85, 1.0, 0.9)
+	bar.add_theme_stylebox_override("scroll", track)
+	bar.add_theme_stylebox_override("scroll_focus", track)
+	bar.add_theme_stylebox_override("grabber", grabber)
+	bar.add_theme_stylebox_override("grabber_highlight", grabber_hot)
+	bar.add_theme_stylebox_override("grabber_pressed", grabber_hot)
 
 
 func _make_card(id: String) -> Button:
@@ -328,32 +366,55 @@ func _make_card(id: String) -> Button:
 	button.pressed.connect(_choose.bind(id))
 
 	var pad := MarginContainer.new()
-	pad.add_theme_constant_override("margin_left", 16)
-	pad.add_theme_constant_override("margin_right", 16)
-	pad.add_theme_constant_override("margin_top", 14)
-	pad.add_theme_constant_override("margin_bottom", 14)
+	pad.add_theme_constant_override("margin_left", 13)
+	pad.add_theme_constant_override("margin_right", 13)
+	pad.add_theme_constant_override("margin_top", 11)
+	pad.add_theme_constant_override("margin_bottom", 11)
 	pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.add_child(pad)
 
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 6)
+	col.add_theme_constant_override("separation", 4)
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad.add_child(col)
 
-	var preview := MapPreview.new()
-	preview.name = "Preview"
-	preview.config = config
-	col.add_child(preview)
+	# Preview box: the mod's own preview image when it has one, else the
+	# hand-drawn miniature. clip_contents keeps the image inside the rounded
+	# card area.
+	var preview_box := Control.new()
+	preview_box.custom_minimum_size = Vector2(0.0, PREVIEW_H)
+	preview_box.clip_contents = true
+	preview_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(preview_box)
+	var preview_texture := GameMaps.preview_texture(id)
+	if preview_texture != null:
+		var image := TextureRect.new()
+		image.name = "Preview"
+		image.texture = preview_texture
+		image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		image.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		image.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		preview_box.add_child(image)
+		image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	else:
+		var preview := MapPreview.new()
+		preview.name = "Preview"
+		preview.config = config
+		preview_box.add_child(preview)
+		preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	col.add_child(MenuStyle.label(str(config.get("name", id)), 27, MenuStyle.WHITE, MenuStyle.NAVY, 5))
-	col.add_child(MenuStyle.label("BY " + GameMaps.author_of(id).to_upper(), 12, Color("9fd8ff"), MenuStyle.NAVY, 3))
+	var title_label := MenuStyle.label(str(config.get("name", id)), 23, MenuStyle.WHITE, MenuStyle.NAVY, 5)
+	title_label.clip_text = true
+	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	col.add_child(title_label)
+	col.add_child(MenuStyle.label("BY " + GameMaps.author_of(id).to_upper(), 11, Color("9fd8ff"), MenuStyle.NAVY, 3))
 
-	var tagline := MenuStyle.label(str(config.get("tagline", "")), 14, MenuStyle.SOFT, MenuStyle.NAVY, 2)
+	var tagline := MenuStyle.label(str(config.get("tagline", "")), 13, MenuStyle.SOFT, MenuStyle.NAVY, 2)
 	tagline.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	tagline.max_lines_visible = 2
 	tagline.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	tagline.custom_minimum_size = Vector2(0.0, 38.0)
+	tagline.custom_minimum_size = Vector2(0.0, 32.0)
 	col.add_child(tagline)
 
 	var spacer := Control.new()
@@ -361,8 +422,8 @@ func _make_card(id: String) -> Button:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(spacer)
 
-	col.add_child(MenuStyle.label("COVER:  " + _cover_summary(config), 13, Color("b9d7f5"), MenuStyle.NAVY, 3))
-	var footer := MenuStyle.label("PLAY SOLO  »", 20, accent.lightened(0.25), MenuStyle.NAVY, 5)
+	col.add_child(MenuStyle.label("COVER:  " + _cover_summary(config), 12, Color("b9d7f5"), MenuStyle.NAVY, 3))
+	var footer := MenuStyle.label("PLAY SOLO  »", 18, accent.lightened(0.25), MenuStyle.NAVY, 5)
 	col.add_child(footer)
 	_card_footers[id] = footer
 	return button

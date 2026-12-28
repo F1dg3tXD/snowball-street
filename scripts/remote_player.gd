@@ -1,20 +1,13 @@
 class_name RemotePlayer
 extends Node3D
-## Another human player in a multiplayer match. Main feeds it the state that
-## arrives over the network; this node smooths the position, turns the model
-## and plays the same crouch / jump / aim / throw / knockout poses as the local
-## kid, plus a floating name tag.
+## Another human player in a multiplayer match. Uses the same reusable
+## PlayerPawn scene as the local kid, so both look and move the same in solo
+## and multiplayer. Main feeds it the state that arrives over the network; this
+## node smooths the position, turns the model and plays the same crouch / jump /
+## aim / throw / knockout poses as the local kid, plus a floating name tag.
 
 const JUMP_HEIGHT := 2.25
-
-const PALETTES := [
-	{"coat": Color("3a86ff"), "hat": Color("1d4ed8"), "scarf": Color("e0f2fe")},
-	{"coat": Color("2ec4b6"), "hat": Color("0f766e"), "scarf": Color("fef3c7")},
-	{"coat": Color("9b5de5"), "hat": Color("6d28d9"), "scarf": Color("fde68a")},
-	{"coat": Color("ff9f1c"), "hat": Color("c2410c"), "scarf": Color("e0f2fe")},
-	{"coat": Color("ff70a6"), "hat": Color("be185d"), "scarf": Color("e0f2fe")},
-	{"coat": Color("6a994e"), "hat": Color("3f6212"), "scarf": Color("fef9c3")},
-]
+const PAWN_SCENE := preload("res://scenes/player_pawn.tscn")
 
 var peer_id := 0
 var display_name := "Player"
@@ -33,7 +26,10 @@ var on_hill := false
 var hill_points := 0.0
 var move_speed := 0.0
 var throw_anim := 0.0
+## Palette index (sorted peer index) shared by every peer, so colours are synced.
+var color_index := 0
 
+var _pawn: PlayerPawn
 var _visual: Node3D
 var _shadow: MeshInstance3D
 var _throw_arm: Node3D
@@ -47,18 +43,24 @@ var _last_pos := Vector3.ZERO
 var _last_state_msec := 0
 
 
-## Call before adding to the tree.
+## Call before adding to the tree. color_index is the player's sorted peer
+## index (0-7), the same on every peer, and picks its unique palette.
 func setup(p_peer_id: int, p_name: String, palette_index: int) -> void:
 	peer_id = p_peer_id
 	display_name = p_name
-	var palette: Dictionary = PALETTES[absi(palette_index) % PALETTES.size()]
-	_tag_color = (palette["coat"] as Color).lightened(0.35)
-	var skin: Color = KidVisual.SKIN_TONES[absi(palette_index) % KidVisual.SKIN_TONES.size()]
-	var rig := KidVisual.build(self, palette["coat"] as Color, palette["hat"] as Color, palette["scarf"] as Color, skin, Color("fff7ed"))
-	_visual = rig["visual"] as Node3D
-	_shadow = rig["shadow"] as MeshInstance3D
-	_throw_arm = rig["throw_arm"] as Node3D
-	_held_ball = rig["held_snowball"] as MeshInstance3D
+	color_index = palette_index
+	_tag_color = GameModes.player_color(color_index).lightened(0.35)
+
+
+func _ready() -> void:
+	_pawn = PAWN_SCENE.instantiate() as PlayerPawn
+	_pawn.name = "Pawn"
+	add_child(_pawn)
+	_pawn.apply_palette(color_index)
+	_visual = _pawn.visual
+	_shadow = _pawn.shadow
+	_throw_arm = _pawn.throw_arm
+	_held_ball = _pawn.held_ball
 	_held_ball.visible = false
 
 	_name_label = Label3D.new()
@@ -74,8 +76,6 @@ func setup(p_peer_id: int, p_name: String, palette_index: int) -> void:
 	_name_label.position = Vector3(0.0, 2.25, 0.0)
 	add_child(_name_label)
 
-
-func _ready() -> void:
 	add_to_group("remote_players")
 	name = "RemotePlayer_%d" % peer_id
 	global_position = target_pos
@@ -114,18 +114,25 @@ func apply_state(state: Dictionary) -> void:
 		aiming = false
 
 
-## Repaint the coat and name tag for a team mode (0 = red, 1 = blue).
+## Repaint the kid in one of the eight synced player palettes.
+func apply_palette(index: int) -> void:
+	color_index = index
+	if _pawn != null:
+		_pawn.apply_palette(index)
+	_tag_color = GameModes.player_color(index).lightened(0.35)
+	if team >= 0:
+		apply_team(team)
+	else:
+		_refresh_name_label()
+
+
+## Repaint the coat and name tag for a team mode (0 = red, 1 = blue). The hat
+## and scarf keep the player's own palette colour.
 func apply_team(team_id: int) -> void:
 	team = team_id
-	if team_id < 0 or _visual == null:
-		return
-	var color := GameModes.team_color(team_id)
-	var mat := GameVisuals.mat(color, 0.82)
-	for path: String in ["Body", "ThrowArm/RightSleeve", "LeftArm/LeftSleeve"]:
-		var mi := _visual.get_node_or_null(path) as MeshInstance3D
-		if mi != null:
-			mi.material_override = mat
-	_tag_color = color.lightened(0.4)
+	if _pawn != null:
+		_pawn.apply_team(team_id)
+	_tag_color = GameModes.team_color(team_id).lightened(0.4)
 	_refresh_name_label()
 
 

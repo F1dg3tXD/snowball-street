@@ -43,6 +43,7 @@ var _gameover_title: Label
 var _final_score: Label
 var _final_details: Label
 var _gameover_prompt: Label
+var _gameover_tip: Label
 var _banner_tween: Tween
 var _toast_tween: Tween
 var _t := 0.0
@@ -168,10 +169,10 @@ func _build_sound_label() -> void:
 	_sound_label.anchor_right = 1.0
 	_sound_label.anchor_top = 0.0
 	_sound_label.anchor_bottom = 0.0
-	_sound_label.offset_left = -560.0
-	_sound_label.offset_right = -24.0
-	_sound_label.offset_top = 26.0
-	_sound_label.offset_bottom = 56.0
+	_sound_label.offset_left = -460.0
+	_sound_label.offset_right = -20.0
+	_sound_label.offset_top = 64.0
+	_sound_label.offset_bottom = 92.0
 
 
 func _build_wave_banner() -> void:
@@ -278,18 +279,23 @@ func _build_gameover_overlay() -> void:
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(_margin(vbox, 64, 38))
-	_gameover_title = _label("GAME OVER", 80, Color("ff8fa3"), Color("3a0d1f"), 14, HORIZONTAL_ALIGNMENT_CENTER)
+	vbox.add_theme_constant_override("separation", 8)
+	panel.add_child(_margin(vbox, 48, 26))
+	_gameover_title = _label("GAME OVER", 64, Color("ff8fa3"), Color("3a0d1f"), 14, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_title)
-	vbox.add_child(_label("FINAL SCORE", 22, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
-	_final_score = _label("0", 74, SUNNY, NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
+	vbox.add_child(_label("FINAL SCORE", 20, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	_final_score = _label("0", 62, SUNNY, NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_final_score)
-	_final_details = _label("DISTANCE 0 m  •  KNOCKOUTS 0", 26, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_final_details = _label("DISTANCE 0 m  •  KNOCKOUTS 0", 24, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_final_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_final_details.custom_minimum_size = Vector2(760.0, 0.0)
 	vbox.add_child(_final_details)
-	_gameover_prompt = _label("PRESS START TO PLAY AGAIN", 34, SUNNY, NAVY, 7, HORIZONTAL_ALIGNMENT_CENTER)
+	_gameover_prompt = _label("PRESS START TO PLAY AGAIN", 30, SUNNY, NAVY, 7, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_prompt)
-	vbox.add_child(_label("Tip: crouch beside cover to block snowballs, and jump over the ones you see coming.", 19, Color("cfe3ff"), NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	_gameover_tip = _label("Tip: crouch beside cover to block snowballs, and jump over the ones you see coming.", 17, Color("cfe3ff"), NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_gameover_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_gameover_tip.custom_minimum_size = Vector2(760.0, 0.0)
+	vbox.add_child(_gameover_tip)
 	_gameover_overlay.visible = false
 
 
@@ -335,21 +341,21 @@ func _build_help_panel() -> void:
 	_help_panel.anchor_right = 1.0
 	_help_panel.anchor_top = 0.0
 	_help_panel.anchor_bottom = 0.0
-	_help_panel.offset_left = -520.0
-	_help_panel.offset_right = -24.0
-	_help_panel.offset_top = 84.0
-	_help_panel.offset_bottom = 470.0
+	_help_panel.offset_left = -536.0
+	_help_panel.offset_right = -20.0
+	_help_panel.offset_top = 100.0
+	_help_panel.offset_bottom = 560.0
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 7)
-	_help_panel.add_child(_margin(vbox, 18, 14))
-	vbox.add_child(_label("HELP", 30, SUNNY, NAVY, 6, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_theme_constant_override("separation", 6)
+	_help_panel.add_child(_margin(vbox, 18, 12))
+	vbox.add_child(_label("HELP", 28, SUNNY, NAVY, 6, HORIZONTAL_ALIGNMENT_CENTER))
 	_add_help_row(vbox, ICON_ARROWS, "D-pad / WASD: move in 8 directions")
 	_add_help_row(vbox, ICON_A, "A / X: tap crouch, double-tap jump, hold run")
 	_add_help_row(vbox, ICON_B, "B / Z: tap throw, double-tap homing shot, hold to aim and release to throw")
 	_add_help_row(vbox, ICON_ENTER, "Start / Enter: pause menu and resume")
 	_add_help_row(vbox, ICON_SHIFT, "Select / Shift: mute sound and toggle this help")
-	var tip := _label("Hold B to aim: D-pad left/right looks and up/down tilts the arc over cover. Hold A too to strafe left/right while aiming. Crouch by a snowbank, car or bin for IN COVER. Jumping lets snowballs pass under you. Solo knockouts can drop health hearts.", 16, Color("cfe6ff"), NAVY, 4)
+	var tip := _label("Hold B to aim: D-pad left/right looks and up/down tilts the throw. Hold A too to sidestep left/right while D-pad up/down changes the arc distance of the lobbed throw (watch the aim dots). Crouch by a snowbank, car or bin for IN COVER. Jumping lets snowballs pass under you. Solo knockouts can drop health hearts.", 15, Color("cfe6ff"), NAVY, 4)
 	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	tip.custom_minimum_size = Vector2(450.0, 0.0)
 	vbox.add_child(tip)
@@ -368,7 +374,7 @@ func _add_help_row(parent: VBoxContainer, icon_path: String, text: String) -> vo
 	if ResourceLoader.exists(icon_path):
 		icon.texture = load(icon_path) as Texture2D
 	row.add_child(icon)
-	var l := _label(text, 17, WHITE, NAVY, 4)
+	var l := _label(text, 16, WHITE, NAVY, 4)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.custom_minimum_size = Vector2(410.0, 0.0)
 	row.add_child(l)

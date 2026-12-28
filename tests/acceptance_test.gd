@@ -15,6 +15,11 @@ extends Node
 ## B+A strafing, enemy lob origin, health heart drops/pickup, picker solo mode
 ## selector, mod loader (temp mod maps built and removed during the run),
 ## solo Arena Survival and single-peer FFA/TDM/KOTH/CTF flows.
+## Round 5: mods system (user mods folder, preview images, .pck export and
+## reload, example mod, mods menu), synced 8-colour player palettes, the
+## reusable PlayerPawn scene, over-the-shoulder aim + A + B arc distance in
+## multiplayer/solo, clear-based enemy waves, multiplayer hit invulnerability
+## rules, and on-screen UI bounds checks at the 1280x720 canvas.
 ## The two-process WebRTC (Tube) match is covered by tests/mp_test.tscn + the
 ## launcher script tests/run_mp_test.sh.
 
@@ -138,6 +143,9 @@ class AcceptanceDriver extends Node:
 	func _run() -> void:
 		_orig_username = Game.username
 		_orig_map = Game.map_id
+		# Keep the user's real mods folder out of the test run.
+		GameMaps.user_mods_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_mods")
+		DirAccess.make_dir_recursive_absolute(GameMaps.user_mods_dir_override)
 		await wait(0.25)
 		_test_config()
 		await _test_turn_relay()
@@ -147,8 +155,11 @@ class AcceptanceDriver extends Node:
 		await _test_select_pause_gameover()
 		await _test_maps()
 		await _test_new_features()
+		await _test_round5_rules()
 		await _test_multiplayer_menu()
+		await _test_round5_ui()
 		# Restore the saved settings the tests changed.
+		GameMaps.user_mods_dir_override = ""
 		Game.set_username(_orig_username)
 		Game.set_last_map(_orig_map)
 		Game.mode = Game.Mode.SOLO
@@ -361,8 +372,9 @@ class AcceptanceDriver extends Node:
 			for child: Node in box.get_children():
 				if child is Button:
 					labels.append((child as Button).text)
-			check_eq(labels, ["Play Solo", "Multiplayer", "Options", "Credits", "Exit"], "menu buttons in order")
+			check_eq(labels, ["Play Solo", "Multiplayer", "Mods", "Options", "Credits", "Exit"], "menu buttons in order")
 			check_eq(str(box.get_child(1).name), "MultiplayerButton", "Multiplayer button sits right after Play Solo")
+			check_eq(str(box.get_child(2).name), "ModsButton", "Mods button sits right after Multiplayer")
 			var intro_done := await wait_until(func() -> bool: return not box.lock, 4.5)
 			check(intro_done, "intro animation finishes and unlocks the buttons")
 			await wait(0.35)
@@ -423,7 +435,7 @@ class AcceptanceDriver extends Node:
 		check(picker != null, "Play Solo opens the map picker sub-menu")
 		if picker == null:
 			return
-		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 3, "picker shows one card per map")
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 4, "picker shows one card per built-in map and the example mod")
 		await frames(3)
 		var fo := get_viewport().gui_get_focus_owner()
 		check(fo != null and fo.name == "Card_street", "picker focuses the card for the last played map")
@@ -435,6 +447,11 @@ class AcceptanceDriver extends Node:
 				card_names.append(str(card.name))
 				check(card.find_child("Preview", true, false) != null, "card has a painted preview: " + id)
 		check_eq(card_names, ["Card_street", "Card_park", "Card_plaza"], "cards follow map order")
+		var example_card := picker.find_child("Card_example_arena", true, false) as Button
+		check(example_card != null, "picker lists the example mod from res://mods")
+		if example_card != null:
+			var example_preview := example_card.find_child("Preview", true, false)
+			check(example_preview is TextureRect and (example_preview as TextureRect).texture != null, "mod card shows the mod preview image")
 
 		# Cancel with the gamepad B button.
 		await tap_pad(JOY_BUTTON_B)
@@ -521,7 +538,7 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.get("state")), 0, "game starts in PLAYING")
 		check((hud.get("_map_label") as Label).text.contains("FROZEN PARK"), "HUD map chip shows the map name")
 		check((hud.get("_homing_state") as Label).text.begins_with("READY"), "homing HUD starts ready")
-		check(player.ots_aim, "solo player uses the shoulder aim camera")
+		check(player.aim_camera == cam, "solo player uses the shoulder aim camera")
 		_freeze_enemies(main)
 
 		# ---- Park identity: own cover mix ---------------------------------------
@@ -1101,12 +1118,19 @@ class AcceptanceDriver extends Node:
 			check_eq(Net.map_id, "plaza", "Next Map switches to Festival Plaza")
 			next_btn.pressed.emit()
 			await frames(2)
+			check_eq(Net.map_id, "example_arena", "Next Map also offers mod maps that support the mode")
+			next_btn.pressed.emit()
+			await frames(2)
 			check_eq(Net.map_id, "street", "Next Map wraps back to Snowball Street")
+			prev_btn.pressed.emit()
+			await frames(2)
+			check_eq(Net.map_id, "example_arena", "Prev Map steps back to the example mod map")
 			prev_btn.pressed.emit()
 			await frames(2)
 			check_eq(Net.map_id, "plaza", "Prev Map steps back to Festival Plaza")
 			next_btn.pressed.emit()
 			await frames(2)
+			check_eq(Net.map_id, "example_arena", "Next Map steps forward again")
 		var players_box := mp.find_child("PlayersBox", true, false) as VBoxContainer
 		check(players_box != null and players_box.get_child_count() == 1, "lobby roster lists one row")
 		var start_btn := mp.find_child("StartMatchButton", true, false) as Button
@@ -1116,7 +1140,7 @@ class AcceptanceDriver extends Node:
 		Net.in_lobby = false
 		Net.receive_roster({1: {"name": "Ace"}, 2: {"name": "LateKid"}}, "park")
 		check(not Net.in_lobby and Net.in_match, "a roster update during a match does not reopen the lobby")
-		check(Net.players.size() == 1 and Net.map_id == "street", "a roster update during a match is ignored")
+		check(Net.players.size() == 1 and Net.map_id == "example_arena", "a roster update during a match is ignored")
 		Net.in_match = false
 		Net.in_lobby = true
 		var leave_btn := mp.find_child("LeaveLobbyButton", true, false) as Button
@@ -1213,6 +1237,41 @@ class AcceptanceDriver extends Node:
 		check_eq(str(meta.get("scene", "")), "my_map.tscn", "parse_meta reads MapScene")
 		check_eq(meta.get("types", []), ["arena", "koth", "ffa"], "parse_meta reads MapTypes")
 		check(FileAccess.file_exists("res://mods/ModHelp.txt"), "mods/ModHelp.txt is present")
+		# Script-style map.gd (const lines, arrays, preview and description).
+		var script_meta := GameMaps.parse_meta("extends RefCounted\n# comment\nconst MapName = \"Script Map\"\nconst MapAuthor = \"Dev\"\nconst MapScene = \"m.tscn\"\nconst MapPreview = \"p.png\"\nconst MapDescription = \"A fort: two hills\"\nconst MapTypes = [\"arena\", \"ffa\"]\n")
+		check_eq(str(script_meta.get("name", "")), "Script Map", "parse_meta reads const MapName")
+		check_eq(str(script_meta.get("author", "")), "Dev", "parse_meta reads const MapAuthor")
+		check_eq(str(script_meta.get("scene", "")), "m.tscn", "parse_meta reads const MapScene")
+		check_eq(script_meta.get("types", []), ["arena", "ffa"], "parse_meta reads array MapTypes")
+		check_eq(str(script_meta.get("preview", "")), "p.png", "parse_meta reads MapPreview")
+		check_eq(str(script_meta.get("description", "")), "A fort: two hills", "parse_meta reads MapDescription with a colon")
+		# Shipped example mod in res://mods (single map with preview and description).
+		check(GameMaps.has_map("example_arena") and GameMaps.is_mod("example_arena"), "example mod is loaded from res://mods")
+		check_eq(GameMaps.display_name("example_arena"), "Snow Fort Arena", "example mod name")
+		check_eq(GameMaps.author_of("example_arena"), "F1dg3t", "example mod author")
+		check_eq(GameMaps.modes_for_map("example_arena"), ["arena", "koth", "ctf", "tdm", "ffa"], "example mod supports arena and every multiplayer mode")
+		check(GameMaps.description_of("example_arena").length() > 10, "example mod has a description")
+		check(GameMaps.source_of("example_arena") == "project", "example mod is loaded as a project mod")
+		check(GameMaps.can_export("example_arena"), "project mods can be exported as .pck")
+		# Canonical mod ids: a folder "My Map" and its pack "my_map.pck" share one id.
+		check_eq(GameMaps.canonical_mod_id("My Map"), "my_map", "canonical mod id lower-cases and uses underscores")
+		check_eq(GameMaps.canonical_mod_id("my_map"), GameMaps.canonical_mod_id("My Map"), "folder name and exported pack name give the same mod id")
+		check_eq(GameMaps.canonical_mod_id("street"), "mod_street", "a mod named like a built-in map gets a mod_ prefix")
+		# A foreign .pck with the same name in the user mods folder is never overwritten.
+		var foreign_pck := GameMaps.user_mods_dir().path_join("example_arena.pck")
+		var foreign_file := FileAccess.open(foreign_pck, FileAccess.WRITE)
+		foreign_file.store_string("not a real pack")
+		foreign_file.close()
+		check(not GameMaps.can_export("example_arena"), "export is blocked while a different example_arena.pck sits in the mods folder")
+		check(GameMaps.export_block_reason("example_arena").contains("already exists"), "export block reason explains the existing pack")
+		var blocked := GameMaps.export_mod_pck("example_arena")
+		check(not bool(blocked.get("ok", true)), "export refuses to overwrite a foreign .pck")
+		check(FileAccess.get_file_as_string(foreign_pck) == "not a real pack", "the foreign .pck keeps its bytes after the refused export")
+		DirAccess.remove_absolute(foreign_pck)
+		check(GameMaps.can_export("example_arena"), "export is allowed again once the foreign .pck is gone")
+		var ex_tex := GameMaps.preview_texture("example_arena")
+		check(ex_tex != null and ex_tex.get_width() == 960 and ex_tex.get_height() > 400, "example mod preview image loads from the PNG bytes")
+		check(GameMaps.preview_of("street") == "" and GameMaps.preview_texture("street") == null, "built-in maps have no mod preview image")
 
 	func _test_hand_throws_cover_and_hearts() -> void:
 		print("== hand throws, aim pitch, strafe, cover arcs, hearts ==")
@@ -1290,7 +1349,7 @@ class AcceptanceDriver extends Node:
 		check(not player.strafe_holding, "strafe mode is off while only B is held")
 		await wait(0.15)
 
-		# ---- Hold B + A: strafe with left/right, aim up/down with up/down ------
+		# ---- Hold B + A: strafe with left/right, arc distance with up/down -----
 		cam.set("_aim_pitch", 0.0)
 		send_key(KEY_X, true)
 		await wait(0.1)
@@ -1309,39 +1368,66 @@ class AcceptanceDriver extends Node:
 		check_near(cam.get_aim_yaw(), yaw_s, 0.001, "left/right does not turn the look while strafing")
 		check(player.aiming and cam.is_aiming_view(), "kid keeps aiming while strafing")
 		var pitch0 := cam.get_aim_pitch()
+		var dist0 := player.aim_distance
 		send_key(KEY_UP, true)
 		await wait(0.35)
 		send_key(KEY_UP, false)
 		await frames(2)
-		var pitch_up := cam.get_aim_pitch()
-		check(pitch_up > pitch0 + 0.05, "D-pad up raises the aim pitch while strafing (%.2f rad)" % pitch_up)
-		check(player.aim_pitch > 0.05 and player.aim_dir.y > 0.05, "aim direction tilts upward with the pitch")
-		check(cam.get_aim_forward().y > 0.05, "shoulder camera forward follows the aim pitch")
+		check(player.aim_distance > dist0 + 1.0, "A + B + up increases the arc travel distance (%.1f -> %.1f m)" % [dist0, player.aim_distance])
+		check_near(cam.get_aim_pitch(), pitch0, 0.02, "up/down changes the arc distance, not the camera pitch while strafing (%.2f rad)" % cam.get_aim_pitch())
+		check(absf(player.aim_pitch - pitch0) < 0.02, "aim pitch stays put in strafe mode")
+		check(player.aim_dir.y > 0.1 and player.aim_dir.y < 0.8, "A + B throw becomes a lob to the chosen distance (dir y=%.2f)" % player.aim_dir.y)
 		var max_dot_y := 0.0
+		var far_along := -99.0
+		var far_dot_y := 9.0
+		var start_local := player.to_local(player.hand_position())
+		var face2 := Vector2(player.facing.x, player.facing.z).normalized()
 		for dot: Node in player.get("_aim_dots") as Array:
 			var mi := dot as MeshInstance3D
 			if mi != null and mi.visible:
 				max_dot_y = maxf(max_dot_y, mi.position.y)
-		check(max_dot_y > 1.8, "aim dots trace the high arc when aiming up (top dot %.2f m)" % max_dot_y)
+				var along := Vector2(mi.position.x - start_local.x, mi.position.z - start_local.z).dot(face2)
+				if along > far_along:
+					far_along = along
+					far_dot_y = mi.position.y
+		check(max_dot_y > 1.0, "aim dots trace the lob arc when strafing (top dot %.2f m)" % max_dot_y)
+		check(far_dot_y < 0.9 and far_along > 3.0, "aim dots come down near the chosen arc distance (dot %.1f m out, y=%.2f)" % [far_along, far_dot_y])
 		send_key(KEY_DOWN, true)
-		await wait(0.6)
+		await wait(0.9)
 		send_key(KEY_DOWN, false)
 		await frames(2)
-		check(cam.get_aim_pitch() < pitch_up - 0.05, "D-pad down lowers the aim pitch")
-		cam.set("_aim_pitch", FollowCamera.AIM_PITCH_MIN + 0.03)
+		check(player.aim_distance < dist0, "D-pad down lowers the arc travel distance (%.1f m)" % player.aim_distance)
+		check_near(cam.get_aim_pitch(), pitch0, 0.02, "camera pitch still unchanged after D-pad down in strafe mode")
+		player.aim_distance = Player.AIM_DISTANCE_MIN + 0.2
 		send_key(KEY_DOWN, true)
-		await wait(0.2)
+		await wait(0.25)
 		send_key(KEY_DOWN, false)
 		await frames(2)
-		check_near(cam.get_aim_pitch(), FollowCamera.AIM_PITCH_MIN, 0.001, "aim pitch is clamped at the down limit")
+		check_near(player.aim_distance, Player.AIM_DISTANCE_MIN, 0.01, "arc distance is clamped at the minimum")
+		player.aim_distance = Player.AIM_DISTANCE_MAX - 0.2
+		send_key(KEY_UP, true)
+		await wait(0.25)
+		send_key(KEY_UP, false)
+		await frames(2)
+		check_near(player.aim_distance, Player.AIM_DISTANCE_MAX, 0.01, "arc distance is clamped at the maximum")
 		# Release A while B is still held: strafe mode ends.
 		send_key(KEY_X, false)
 		await wait(0.12)
 		check(not player.strafe_holding, "releasing A leaves strafe mode while B is still held")
-		# Tilt the aim up a little, then release B: aimed throw carries the pitch.
+		check_near(player.aim_distance, Player.AIM_DISTANCE_DEFAULT, 0.001, "leaving strafe mode restores the default arc distance")
+		# Tilt the aim up a little with B alone (no A): release B: high arc throw.
 		cam.set("_aim_pitch", 0.25)
 		await frames(3)
-		check(player.aim_dir.y > 0.2, "aimed direction points upward after tilting the aim (y=%.2f)" % player.aim_dir.y)
+		check(player.aim_pitch > 0.2 and player.aim_dir.y > 0.2, "aimed direction points upward after tilting the aim (y=%.2f)" % player.aim_dir.y)
+		check(cam.get_aim_forward().y > 0.2, "shoulder camera forward follows the aim pitch")
+		var high_dot_y := 0.0
+		for dot: Node in player.get("_aim_dots") as Array:
+			var mi := dot as MeshInstance3D
+			if mi != null and mi.visible:
+				var along_h := Vector2(mi.position.x - start_local.x, mi.position.z - start_local.z).dot(face2)
+				if along_h > 2.0:
+					high_dot_y = maxf(high_dot_y, mi.position.y)
+		check(high_dot_y > 1.5, "aim dots fly high with the upward pitch (%.2f m)" % high_dot_y)
 		send_key(KEY_Z, false)
 		await wait(0.08)
 		check(not player.aiming and not cam.is_aiming_view(), "releasing B ends the aim view")
@@ -1349,6 +1435,26 @@ class AcceptanceDriver extends Node:
 		check((captured["dir"] as Vector3).y > 0.2, "aimed throw direction keeps the upward pitch")
 		check_near(player.aim_pitch, 0.0, 0.001, "aim pitch resets after the aimed throw")
 		await wait(0.5)
+
+		# ---- A + B lob: releasing B throws to the chosen arc distance ----------
+		send_key(KEY_Z, true)
+		await wait(0.35)
+		send_key(KEY_X, true)
+		await wait(0.1)
+		player.aim_distance = 10.0
+		await frames(4)
+		var lob_expected := Player.arc_direction(player.facing, 10.0, player.hand_position().y)
+		check_near(lob_expected.length(), 1.0, 0.001, "arc_direction returns a unit vector")
+		check(player.aim_dir.distance_to(lob_expected) < 0.08, "A + B lob direction matches the ballistic arc to 10 m")
+		send_key(KEY_Z, false)
+		await wait(0.06)
+		check_eq(str(captured["mode"]), "aimed", "releasing A + B throws an aimed lob")
+		check((captured["dir"] as Vector3).distance_to(lob_expected) < 0.1, "lob throw uses the arc direction for the set distance")
+		check_near(player.aim_distance, Player.AIM_DISTANCE_DEFAULT, 0.001, "arc distance resets to default after the lob throw")
+		send_key(KEY_X, false)
+		await wait(0.6)
+		check(not player.crouched, "letting go of A after the lob does not toggle crouch")
+		player.invuln_time = 60.0
 
 		# ---- Cover blocks a hand-level throw; an upward arc clears it -----------
 		var actor_root := main.get_node("Actors") as Node3D
@@ -1555,7 +1661,7 @@ class AcceptanceDriver extends Node:
 		GameMaps.reload_mods()
 
 	func _test_mods_loaded() -> void:
-		check_eq(GameMaps.ids(), ["street", "park", "plaza", "zz_selftest", "zz_selftest2", "zz_selftest3"], "mod maps are found in res://mods")
+		check_eq(GameMaps.ids(), ["street", "park", "plaza", "example_arena", "zz_selftest", "zz_selftest2", "zz_selftest3"], "mod maps are found in res://mods")
 		check(GameMaps.has_map("zz_selftest") and GameMaps.is_mod("zz_selftest"), "mod map is registered as a mod")
 		check_eq(GameMaps.display_name("zz_selftest"), "Selftest Arena", "mod map name comes from map.gd")
 		check_eq(GameMaps.author_of("zz_selftest"), "Test Writer", "mod map author comes from map.gd")
@@ -1587,7 +1693,7 @@ class AcceptanceDriver extends Node:
 		if picker == null:
 			return
 		await frames(3)
-		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 6, "picker lists built-in and mod maps")
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 7, "picker lists built-in and mod maps")
 		var mode_label := picker.find_child("ModeLabel", true, false) as Label
 		var prev_mode := picker.find_child("PrevModeButton", true, false) as Button
 		var next_mode := picker.find_child("NextModeButton", true, false) as Button
@@ -1684,16 +1790,38 @@ class AcceptanceDriver extends Node:
 			return false
 		, 5.0)
 		check(lob_seen, "arena rival kids throw gravity lobs that can arc over cover")
-		# Wave grows with time.
-		var count_w1 := (main.get("enemies") as Array).size()
-		main.set("run_time", 25.2)
-		await frames(3)
-		check_eq(int(main.get("wave")), 2, "Arena Survival advances to wave 2 after 25 seconds")
-		check_eq((hud.get("_wave_label") as Label).text, "WAVE 2", "HUD shows wave 2")
-		for i in 6:
-			main.set("_arena_spawn_timer", 0.01)
-			await wait(0.12)
-		check((main.get("enemies") as Array).size() > count_w1, "wave 2 raises the rival kid cap and spawns more (%d -> %d)" % [count_w1, (main.get("enemies") as Array).size()])
+		# Waves are clear-based: the next wave never starts while a rival kid of
+		# the current wave is still standing, no matter how much time passes.
+		var wave1_size := int(main.call("_wave_size", 1))
+		check_eq(wave1_size, 5, "arena wave 1 has 5 rival kids (3 + wave * 2)")
+		for i in 8:
+			main.set("_arena_spawn_timer", 0.005)
+			await wait(0.08)
+		check_eq(int(main.get("_wave_spawned")), wave1_size, "arena wave 1 spawns every rival kid of the wave")
+		main.set("run_time", 40.0)
+		await wait(0.4)
+		check_eq(int(main.get("wave")), 1, "Arena Survival does not start wave 2 while wave 1 rival kids are still up")
+		check((main.get("enemies") as Array).size() > 0, "wave 1 rival kids are still on the map")
+		# Clear every wave 1 rival kid; wave 2 begins only after the last one.
+		for e_variant: Variant in (main.get("enemies") as Array).duplicate():
+			var e := e_variant as Enemy
+			if e != null and is_instance_valid(e):
+				e.despawn()
+		await wait(0.3)
+		check_eq((main.get("enemies") as Array).size(), 0, "every wave 1 rival kid is cleared")
+		check_eq(int(main.get("wave")), 1, "wave 2 waits for the short break after wave 1 is cleared")
+		check(float(main.get("_wave_break")) > 0.0, "a short break starts when the arena wave is cleared")
+		check((hud.get("_toast_label") as Label).text.contains("WAVE 1 CLEARED"), "clearing a wave shows a WAVE CLEARED toast")
+		var wave2_started := await wait_until(func() -> bool: return int(main.get("wave")) == 2, 4.0)
+		check(wave2_started, "Arena Survival starts wave 2 after wave 1 is cleared")
+		if wave2_started:
+			check_eq((hud.get("_wave_label") as Label).text, "WAVE 2", "HUD shows wave 2")
+			check_eq(int(main.get("_wave_spawned")), 0, "wave 2 starts its own spawn count")
+			for i in 6:
+				main.set("_arena_spawn_timer", 0.005)
+				await wait(0.1)
+			var w2_size := int(main.call("_wave_size", 2))
+			check((main.get("enemies") as Array).size() > 0 and int(main.get("_wave_spawned")) <= w2_size, "wave 2 spawns fresh rival kids (%d of %d)" % [int(main.get("_wave_spawned")), w2_size])
 		# Game over in Arena Survival and restart rebuilds the arena.
 		player.invuln_time = 0.0
 		player.hearts = 1
@@ -1746,7 +1874,7 @@ class AcceptanceDriver extends Node:
 		var menu: Node = await _wait_new_scene(main_id, "MainMenu", 6.0)
 		check(menu != null and menu.name == "MainMenu" and not get_tree().paused, "leaving the mod arena returns to the main menu")
 		_cleanup_test_mods()
-		check_eq(GameMaps.ids(), ["street", "park", "plaza"], "mod loader forgets removed mods after reload")
+		check_eq(GameMaps.ids(), ["street", "park", "plaza", "example_arena"], "mod loader forgets removed mods after reload")
 		check(not GameMaps.has_map("zz_selftest"), "deleted mod map is no longer offered")
 
 	func _start_mp_scene(map_id: String, mode_id: String) -> Node:
@@ -1757,6 +1885,428 @@ class AcceptanceDriver extends Node:
 		if main != null and main.name == "Main":
 			main.call("_enable_mp_sync")
 		return main
+
+	func _start_solo_scene(map_id: String, mode_id: String) -> Node:
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = map_id
+		Game.game_mode = mode_id
+		var main: Node = await _set_scene("res://main.tscn")
+		return main
+
+	# -- Round 5: waves, palettes, multiplayer aim + invulnerability -----------
+
+	func _test_round5_rules() -> void:
+		print("== round 5: clear-based waves, 8 palettes, multiplayer aim + hit rules ==")
+		# -- Palette table: 8 unique player colours ------------------------------
+		check_eq(GameModes.MAX_PLAYERS, 8, "GameModes allows up to 8 players")
+		check_eq(GameModes.PLAYER_PALETTES.size(), 8, "eight player palettes exist")
+		check_eq(Net.MAX_PLAYERS, 8, "network lobby accepts up to 8 players")
+		var seen_colors: Array[Color] = []
+		for i in 8:
+			var c := GameModes.player_color(i)
+			check(not seen_colors.has(c), "player palette %d is a unique colour (%s)" % [i, c.to_html(false)])
+			seen_colors.append(c)
+		check_eq(GameModes.player_color(8), GameModes.player_color(0), "palette lookup wraps for safety")
+
+		# -- Solo Infinite Run: clear-based waves ---------------------------------
+		var main := await _start_solo_scene("street", "infinite")
+		check(main != null and main.name == "Main", "street infinite loads for the wave checks")
+		if main == null or main.name != "Main":
+			return
+		await wait(0.35)
+		var player := main.get("player") as Player
+		var hud := main.get("hud") as GameHUD
+		if player == null or hud == null:
+			return
+		check(player.hit_grants_invuln, "solo hits grant invulnerability (hit_grants_invuln)")
+		player.invuln_time = 60.0
+		var wave1_size := int(main.call("_wave_size", 1))
+		check_eq(wave1_size, 4, "infinite wave 1 has 4 rival kids (3 + wave)")
+		for i in 6:
+			main.set("_spawn_timer", 0.005)
+			await wait(0.1)
+		check_eq(int(main.get("_wave_spawned")), wave1_size, "infinite wave 1 spawns every rival kid of the wave")
+		check((main.get("enemies") as Array).size() >= 1, "infinite wave 1 rival kids are on the lane")
+		main.set("distance", 500.0)
+		await wait(0.4)
+		check_eq(int(main.get("wave")), 1, "Infinite Run does not start wave 2 from distance while wave 1 rival kids are still up")
+		for e_variant: Variant in (get_tree().get_nodes_in_group("enemies") as Array).duplicate():
+			var e := e_variant as Enemy
+			if e != null and is_instance_valid(e):
+				e.despawn()
+		await wait(0.3)
+		check_eq((main.get("enemies") as Array).size(), 0, "every wave 1 rival kid is cleared on the lane")
+		check_eq(int(main.get("wave")), 1, "wave 2 waits for the short break after wave 1 is cleared")
+		check(float(main.get("_wave_break")) > 0.0, "a short break starts when the infinite wave is cleared")
+		check((hud.get("_toast_label") as Label).text.contains("WAVE 1 CLEARED"), "clearing an infinite wave shows a WAVE CLEARED toast")
+		var lane_wave2 := await wait_until(func() -> bool: return int(main.get("wave")) == 2, 3.0)
+		check(lane_wave2, "Infinite Run starts wave 2 after wave 1 is cleared")
+		if lane_wave2:
+			check_eq((hud.get("_wave_label") as Label).text, "WAVE 2", "HUD shows wave 2 on the lane")
+			for i in 6:
+				main.set("_spawn_timer", 0.005)
+				await wait(0.1)
+			var lane_w2_size := int(main.call("_wave_size", 2))
+			check((main.get("enemies") as Array).size() > 0 and int(main.get("_wave_spawned")) <= lane_w2_size, "lane wave 2 spawns fresh rival kids (%d of %d)" % [int(main.get("_wave_spawned")), lane_w2_size])
+
+		# -- Solo hit invulnerability stays as before -----------------------------
+		for e_variant: Variant in (get_tree().get_nodes_in_group("enemies") as Array).duplicate():
+			var e2 := e_variant as Enemy
+			if e2 != null and is_instance_valid(e2):
+				e2.despawn()
+		player.invuln_time = 0.0
+		var solo_hearts := player.hearts
+		check(player.take_hit(1), "a solo hit costs a heart")
+		check(player.invuln_time > 1.0, "a solo hit grants brief invulnerability frames")
+		check(not player.take_hit(1), "a second solo hit right after is blocked by invulnerability")
+		check_eq(player.hearts, solo_hearts - 1, "the blocked solo hit does not cost a heart")
+		player.revive()
+		check_near(player.invuln_time, Player.RESPAWN_INVULN, 0.05, "solo revive uses the respawn protection time")
+
+		# -- Multiplayer: shoulder aim, hit rules, synced colours, PlayerPawn -----
+		var mp_main := await _start_mp_scene("street", "ffa")
+		check(mp_main != null and mp_main.name == "Main", "multiplayer match loads for the round 5 checks")
+		if mp_main == null or mp_main.name != "Main":
+			return
+		await wait(0.35)
+		var mp_player := mp_main.get("player") as Player
+		var mp_cam := mp_main.get_node_or_null("MainCamera") as FollowCamera
+		if mp_player == null or mp_cam == null:
+			check(false, "multiplayer player and camera exist")
+			return
+		check(mp_player.aim_camera == mp_cam, "multiplayer player aims with the over-the-shoulder camera")
+		check(not mp_player.hit_grants_invuln, "multiplayer hits do not grant invulnerability")
+		check(mp_player.get_node_or_null("Pawn") is PlayerPawn, "local kid is built from the reusable PlayerPawn scene")
+		mp_player.invuln_time = 0.0
+		var mp_hearts := mp_player.hearts
+		check(mp_player.take_hit(1), "a multiplayer hit costs a heart")
+		check(mp_player.hearts == mp_hearts - 1, "multiplayer hit removes one heart (%d -> %d)" % [mp_hearts, mp_player.hearts])
+		check(mp_player.invuln_time == 0.0, "a multiplayer hit adds no invulnerability frames")
+		mp_player.invuln_time = 0.0
+		check(mp_player.take_hit(1) == true and mp_player.hearts == mp_hearts - 2, "a second multiplayer hit right after also lands (no i-frames)")
+		mp_player.revive()
+		check_near(mp_player.invuln_time, Player.RESPAWN_INVULN, 0.05, "multiplayer respawn grants spawn protection")
+		check(not mp_player.take_hit(1), "spawn protection blocks hits right after a multiplayer respawn")
+		mp_player.invuln_time = 0.0
+		mp_player.hearts = Player.MAX_HEARTS
+		mp_player.downed = false
+		mp_player.active = true
+
+		# Holding B in multiplayer swings the camera over the shoulder (like solo).
+		var pitch_mp0 := 0.0
+		mp_cam.set("_aim_pitch", pitch_mp0)
+		send_key(KEY_Z, true)
+		await wait(0.5)
+		check(mp_player.aiming and mp_cam.is_aiming_view(), "holding B in multiplayer starts the shoulder aim view")
+		check(mp_cam.get_aim_blend() > 0.6, "multiplayer camera blends to the over-the-shoulder view (blend %.2f)" % mp_cam.get_aim_blend())
+		var mp_pivot := mp_player.global_position + Vector3(0.0, 1.45, 0.0)
+		check(mp_cam.global_position.distance_to(mp_pivot) < 6.0, "multiplayer aim camera sits near the kid's shoulder (%.1f m)" % mp_cam.global_position.distance_to(mp_pivot))
+		check(mp_player.aim_dir.distance_to(mp_cam.get_aim_forward()) < 0.05, "multiplayer aim direction comes from the shoulder camera")
+		var mp_yaw0 := mp_cam.get_aim_yaw()
+		send_key(KEY_D, true)
+		await wait(0.3)
+		send_key(KEY_D, false)
+		await frames(2)
+		check(mp_cam.get_aim_yaw() != mp_yaw0, "D-pad left/right turns the multiplayer aim look")
+		var mp_pos0 := mp_player.global_position
+		check(mp_player.global_position.distance_to(mp_pos0) < 0.05, "B alone in multiplayer is look only")
+		send_key(KEY_X, true)
+		await wait(0.12)
+		check(mp_player.strafe_holding, "A + B in multiplayer switches to strafe mode")
+		var mp_dist0 := mp_player.aim_distance
+		var mp_pitch_before := mp_cam.get_aim_pitch()
+		send_key(KEY_UP, true)
+		await wait(0.3)
+		send_key(KEY_UP, false)
+		await frames(2)
+		check(mp_player.aim_distance > mp_dist0 + 1.0, "A + B + up changes the arc travel distance in multiplayer")
+		check_near(mp_cam.get_aim_pitch(), mp_pitch_before, 0.02, "A + B up/down does not tilt the multiplayer camera pitch")
+		check(mp_player.aim_dir.y > 0.1, "A + B lob lifts the multiplayer throw")
+		send_key(KEY_X, false)
+		send_key(KEY_Z, false)
+		await wait(0.25)
+		check(not mp_player.aiming and not mp_cam.is_aiming_view(), "releasing B ends the multiplayer aim view")
+
+		# Synced colours: palette index = sorted peer index, remote kids use the pawn.
+		check_eq(mp_player.color_index, 0, "first peer (lowest id) gets palette 0")
+		check_eq(int(mp_main.call("_color_index_of", 1)), 0, "colour index of peer 1 is 0")
+		# Colour index = place in the sorted peer list of the current roster.
+		var fake_records: Dictionary = mp_main.get("mp_players") as Dictionary
+		for peer_id in range(2, 9):
+			fake_records[peer_id] = {"name": "Kid %d" % peer_id}
+		check_eq(int(mp_main.call("_color_index_of", 2)), 1, "colour index of peer 2 is 1")
+		check_eq(int(mp_main.call("_color_index_of", 8)), 7, "colour index of peer 8 is 7 in an 8-player roster")
+		for peer_id in range(2, 9):
+			fake_records.erase(peer_id)
+		var local_body := mp_player.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
+		var local_mat := local_body.material_override as StandardMaterial3D if local_body != null else null
+		check(local_mat != null and local_mat.albedo_color.is_equal_approx(GameModes.player_color(0)), "local kid coat uses palette 0")
+		var local_rec: Dictionary = (mp_main.get("mp_players") as Dictionary).get(1, {}) as Dictionary
+		check_eq(int(local_rec.get("color", -1)), 0, "player record stores the colour index")
+		var actors := mp_main.get_node("Actors") as Node3D
+		var buddy := RemotePlayer.new()
+		buddy.setup(2, "Buddy", 1)
+		actors.add_child(buddy)
+		await frames(2)
+		check(buddy.get_node_or_null("Pawn") is PlayerPawn, "remote kid uses the reusable PlayerPawn scene")
+		var rbody := buddy.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
+		var rmat := rbody.material_override as StandardMaterial3D if rbody != null else null
+		check(rmat != null and rmat.albedo_color.is_equal_approx(GameModes.player_color(1)), "remote kid coat uses its synced palette (index 1)")
+		check(not rmat.albedo_color.is_equal_approx(local_mat.albedo_color), "remote kid colour differs from the local kid")
+		var rtag := buddy.find_child("NameTag", true, false) as Label3D
+		check(rtag != null and rtag.modulate.is_equal_approx(GameModes.player_color(1).lightened(0.35)), "remote name tag uses the player colour")
+		buddy.apply_palette(4)
+		await frames(2)
+		rmat = rbody.material_override as StandardMaterial3D if rbody != null else null
+		check(buddy.color_index == 4 and rmat != null and rmat.albedo_color.is_equal_approx(GameModes.player_color(4)), "a palette update repaints the remote kid")
+		buddy.apply_team(GameModes.TEAM_BLUE)
+		await frames(2)
+		var team_mat := rbody.material_override as StandardMaterial3D if rbody != null else null
+		var hat := buddy.get_node_or_null("Pawn/Visual/Hat") as MeshInstance3D
+		var hat_mat := hat.material_override as StandardMaterial3D if hat != null else null
+		check(team_mat != null and team_mat.albedo_color.is_equal_approx(GameModes.team_color(GameModes.TEAM_BLUE)), "team mode paints the remote coat in the team colour")
+		check(hat_mat != null and hat_mat.albedo_color.is_equal_approx((GameModes.player_palette(4)["hat"] as Color)), "team mode keeps the personal hat colour for teammates")
+		buddy.queue_free()
+		await frames(2)
+		mp_player.apply_team_color(GameModes.TEAM_RED)
+		await frames(2)
+		local_mat = local_body.material_override as StandardMaterial3D if local_body != null else null
+		check(local_mat != null and local_mat.albedo_color.is_equal_approx(GameModes.team_color(GameModes.TEAM_RED)), "team mode paints the local coat in the team colour")
+
+	# -- Round 5 UI: everything fits the 1280x720 canvas ------------------------
+
+	func _inside_scroll(c: Control, root: Node) -> bool:
+		var p := c.get_parent()
+		while p != null and p != root:
+			if p is ScrollContainer:
+				return true
+			p = p.get_parent()
+		return false
+
+	func _offscreen_controls(root: Node) -> Array[String]:
+		var vis := get_viewport().get_visible_rect()
+		var out: Array[String] = []
+		for node: Node in root.find_children("*", "Control", true, false):
+			var c := node as Control
+			if c == null or not c.is_visible_in_tree():
+				continue
+			if _inside_scroll(c, root):
+				continue
+			var r := c.get_global_rect()
+			if r.size.x <= 0.0 or r.size.y <= 0.0:
+				continue
+			if r.position.x < vis.position.x - 0.5 or r.position.y < vis.position.y - 0.5 or r.end.x > vis.end.x + 0.5 or r.end.y > vis.end.y + 0.5:
+				out.append("%s %s" % [str(c.name), str(r)])
+		return out
+
+	func _test_round5_ui() -> void:
+		print("== round 5: UI bounds at 1280x720 (menus, mods, 8-player lobby, HUD) ==")
+		var window := get_window()
+		var old_size := window.size
+		window.size = Vector2i(1280, 720)
+		await frames(3)
+		var vis := get_viewport().get_visible_rect()
+		check_near(vis.size.x, 1280.0, 1.0, "UI test canvas is 1280 px wide")
+		check_near(vis.size.y, 720.0, 1.0, "UI test canvas is 720 px tall (smallest canvas with expand stretch)")
+
+		# -- Main menu: six buttons + footer on screen -----------------------------
+		Game.map_id = "street"
+		var menu: Node = await _set_scene(MENU_SCENE)
+		check(menu != null and menu.name == "MainMenu", "main menu loads for the UI bounds test")
+		if menu == null or menu.name != "MainMenu":
+			window.size = old_size
+			return
+		await wait(0.35)
+		var box := menu.find_child("MenuButtonsBoxContainer", true, false) as BoxContainer
+		if box != null:
+			await wait_until(func() -> bool: return not box.lock, 4.5)
+		await wait(0.3)
+		var menu_off := _offscreen_controls(menu)
+		check(menu_off.is_empty(), "main menu controls all stay on screen (%s)" % str(menu_off))
+		var last_button_bottom := 0.0
+		var button_count := 0
+		if box != null:
+			for child: Node in box.get_children():
+				var b := child as Button
+				if b != null and b.visible:
+					button_count += 1
+					last_button_bottom = maxf(last_button_bottom, b.get_global_rect().end.y)
+		check_eq(button_count, 6, "main menu shows six buttons (Play Solo, Multiplayer, Mods, Options, Credits, Exit)")
+		check(last_button_bottom <= vis.size.y - 40.0, "all six main menu buttons stay above the footer (bottom %.0f)" % last_button_bottom)
+		var hint := menu.get("_hint_label") as Label
+		check(hint != null and hint.get_global_rect().position.y >= last_button_bottom - 1.0 and hint.get_global_rect().end.y <= vis.size.y, "menu footer hint sits below the buttons and on screen")
+
+		# -- Map picker: cards, scrollbar and Back stay on screen ------------------
+		menu.call("new_game")
+		await wait(0.35)
+		var picker := menu.get_node_or_null("MapPicker") as Control
+		check(picker != null, "map picker opens for the UI bounds test")
+		if picker != null:
+			await frames(3)
+			var picker_off := _offscreen_controls(picker)
+			check(picker_off.is_empty(), "map picker controls all stay on screen (%s)" % str(picker_off))
+			var scroll := picker.get("_card_scroll") as ScrollContainer
+			var back := picker.find_child("BackButton", true, false) as Button
+			var street_card := picker.find_child("Card_street", true, false) as Button
+			check(scroll != null and back != null and street_card != null, "picker scroll, cards and Back button exist")
+			if scroll != null and back != null and street_card != null:
+				var srect := scroll.get_global_rect()
+				var brect := back.get_global_rect()
+				var crect := street_card.get_global_rect()
+				check(srect.end.y <= brect.position.y + 1.0, "card strip ends above the Back button (%.0f <= %.0f)" % [srect.end.y, brect.position.y])
+				check(brect.end.y <= vis.size.y - 8.0 and brect.position.x >= 8.0 and brect.end.x <= vis.size.x - 8.0, "picker Back button is on screen with padding")
+				check(crect.end.y <= srect.end.y - 9.0, "cards are not covered by the horizontal scrollbar (card bottom %.0f, strip bottom %.0f)" % [crect.end.y, srect.end.y])
+				check(crect.position.y >= srect.position.y + 2.0, "cards have top padding inside the strip")
+			picker.call("_cancel")
+			await wait(0.35)
+			check(menu.get_node_or_null("MapPicker") == null, "picker closes back to the main menu")
+
+		# -- Mods menu: preview image, details and buttons on screen ---------------
+		await wait(0.25)
+		menu.call("_on_mods_button_pressed")
+		await wait(0.35)
+		var mods_menu := menu.get_node_or_null("ModsMenu") as Control
+		check(mods_menu != null, "Mods button opens the mods menu")
+		if mods_menu != null:
+			await frames(3)
+			var mods_off := _offscreen_controls(mods_menu)
+			check(mods_off.is_empty(), "mods menu controls all stay on screen (%s)" % str(mods_off))
+			var mod_btn := mods_menu.find_child("ModButton_example_arena", true, false) as Button
+			check(mod_btn != null, "mods menu lists the example mod")
+			if mod_btn != null:
+				mod_btn.pressed.emit()
+				await frames(3)
+			var name_label := mods_menu.find_child("ModNameLabel", true, false) as Label
+			var preview := mods_menu.find_child("ModPreview", true, false) as TextureRect
+			var desc := mods_menu.find_child("ModDescriptionLabel", true, false) as Label
+			var modes_label := mods_menu.find_child("ModModesLabel", true, false) as Label
+			var export_btn := mods_menu.find_child("ExportModButton", true, false) as Button
+			var play_btn := mods_menu.find_child("PlayModButton", true, false) as Button
+			var open_btn := mods_menu.find_child("OpenModsFolderButton", true, false) as Button
+			var mods_back := mods_menu.find_child("BackButton", true, false) as Button
+			check(name_label != null and name_label.text == "Snow Fort Arena", "mods menu shows the mod name")
+			check(preview != null and preview.visible and preview.texture != null, "mods menu shows the mod preview image")
+			check(desc != null and desc.text.length() > 10, "mods menu shows the mod description")
+			check(modes_label != null and modes_label.text.contains("ARENA SURVIVAL") and modes_label.text.contains("CAPTURE THE FLAG"), "mods menu lists the modes the mod can play")
+			check(play_btn != null and not play_btn.disabled, "Play is enabled for a mod that supports Arena Survival")
+			check(export_btn != null and not export_btn.disabled, "Export .pck is enabled for a project mod")
+			check(open_btn != null and mods_back != null, "Open Mods Folder and Back buttons exist")
+			for b_variant: Variant in [play_btn, export_btn, open_btn, mods_back]:
+				var b := b_variant as Button
+				if b != null:
+					var br := b.get_global_rect()
+					check(br.end.y <= vis.size.y - 8.0 and br.position.x >= 8.0 and br.end.x <= vis.size.x - 8.0, "mods menu button is on screen with padding: " + str(b.name))
+			if export_btn != null and not export_btn.disabled:
+				export_btn.pressed.emit()
+				await wait(0.25)
+				var status_label := mods_menu.find_child("ModStatusLabel", true, false) as Label
+				check(status_label != null and status_label.text.begins_with("Exported"), "Export .pck button packs the mod (%s)" % (status_label.text if status_label != null else "missing"))
+				var pck_path := GameMaps.user_mods_dir().path_join("example_arena.pck")
+				check(FileAccess.file_exists(pck_path), "exported .pck lands in the user mods folder")
+				# Remove the test export so the next run starts clean. The pack stays
+				# mounted for this process (Godot cannot unload one), so do not rescan
+				# res://mods after deleting its file.
+				DirAccess.remove_absolute(pck_path)
+				check(not FileAccess.file_exists(pck_path), "test export removed from the temp mods folder")
+			mods_menu.call("_cancel")
+			await frames(4)
+			check(menu.get_node_or_null("ModsMenu") == null, "Back closes the mods menu")
+
+		# -- Multiplayer lobby with 8 players: roster scrolls, buttons stay on screen
+		var fake_players: Dictionary = {}
+		for i in 8:
+			fake_players[i + 1] = {"name": "Snow Kid %d" % (i + 1)}
+		Net.players = fake_players
+		Net.in_lobby = true
+		Net.in_match = false
+		Net.is_host = true
+		Net.session_id = "ABCDE"
+		Net.map_id = "street"
+		Net.mode_id = "ffa"
+		var mp: Node = await _set_scene(MP_MENU_SCENE)
+		check(mp != null and mp.name == "MultiplayerMenu", "multiplayer menu loads for the 8-player lobby bounds test")
+		if mp != null:
+			await wait(0.4)
+			var count_label := mp.find_child("CountLabel", true, false) as Label
+			check(count_label != null and count_label.text == "8 / 8 PLAYERS", "lobby shows 8 / 8 players (%s)" % (count_label.text if count_label != null else "missing"))
+			var players_box := mp.find_child("PlayersBox", true, false) as VBoxContainer
+			check(players_box != null and players_box.get_child_count() == 8, "lobby roster lists all 8 players")
+			var dot_colors: Array[Color] = []
+			if players_box != null:
+				for row: Node in players_box.get_children():
+					var dot := row.find_child("ColorDot", true, false) as Panel
+					var sb := dot.get_theme_stylebox("panel") as StyleBoxFlat if dot != null else null
+					if sb != null:
+						dot_colors.append(sb.bg_color)
+			var unique_dots: Array[Color] = []
+			for c: Color in dot_colors:
+				if not unique_dots.has(c):
+					unique_dots.append(c)
+			check(dot_colors.size() == 8 and unique_dots.size() == 8, "lobby gives each of the 8 players a unique colour dot")
+			var lobby_off := _offscreen_controls(mp)
+			check(lobby_off.is_empty(), "multiplayer lobby controls all stay on screen with 8 players (%s)" % str(lobby_off))
+			var start_btn := mp.find_child("StartMatchButton", true, false) as Button
+			var leave_btn := mp.find_child("LeaveLobbyButton", true, false) as Button
+			var pscroll := mp.find_child("PlayersScroll", true, false) as ScrollContainer
+			check(start_btn != null and leave_btn != null and start_btn.visible and not start_btn.disabled, "Start Match is visible and enabled with 8 players")
+			if start_btn != null and leave_btn != null:
+				var sr := start_btn.get_global_rect()
+				var lr := leave_btn.get_global_rect()
+				check(sr.end.y <= vis.size.y - 30.0 and lr.end.y <= vis.size.y - 30.0, "lobby buttons stay on screen with padding (bottoms %.0f / %.0f)" % [sr.end.y, lr.end.y])
+				check(pscroll != null and pscroll.get_global_rect().end.y <= sr.position.y + 1.0, "roster scroll ends above the lobby buttons")
+			# Reset the fake lobby state.
+			Net.players = {}
+			Net.in_lobby = false
+			Net.is_host = false
+			Net.session_id = ""
+
+		# -- HUD, help, game over, match result and 8-player scoreboard -------------
+		var hud := GameHUD.new()
+		hud.name = "UITestHUD"
+		add_child(hud)
+		await frames(2)
+		hud.set_mode(true, "Snowball Street", 8, "FFA")
+		hud.set_score(1234, 5, 0.0, "FIRST TO 10 KOs")
+		hud.set_hearts(2)
+		await frames(2)
+		var hud_off := _offscreen_controls(hud)
+		check(hud_off.is_empty(), "HUD controls all stay on screen (%s)" % str(hud_off))
+		hud.toggle_help()
+		await frames(2)
+		var help_panel := hud.get("_help_panel") as Control
+		check(help_panel != null and help_panel.visible, "help panel opens")
+		if help_panel != null:
+			var hr := help_panel.get_global_rect()
+			check(hr.end.y <= vis.size.y - 8.0 and hr.position.x >= 8.0 and hr.end.x <= vis.size.x - 8.0 and hr.position.y >= 8.0, "help panel fits on screen with padding (rect %s)" % str(hr))
+			var tip_label: Label = null
+			for node: Node in help_panel.find_children("*", "Label", true, false):
+				var l := node as Label
+				if l != null and l.text.contains("arc") and l.text.contains("sidestep"):
+					tip_label = l
+			check(tip_label != null, "help text explains A + B sidestep and arc travel distance")
+		hud.toggle_help()
+		await frames(1)
+		hud.show_game_over(1234, 5, 321.0)
+		await frames(2)
+		var go_off := _offscreen_controls(hud)
+		check(go_off.is_empty(), "game over overlay stays on screen (%s)" % str(go_off))
+		hud.show_match_over("PLAYER WITH A LONG NAME WINS", "First to 10 knockouts  •  A much longer result line that wraps onto a second line to check the padding of the multiplayer result panel", 1234, true)
+		await frames(2)
+		var mo_off := _offscreen_controls(hud)
+		check(mo_off.is_empty(), "multiplayer match result overlay stays on screen with long text (%s)" % str(mo_off))
+		var rows: Array[Dictionary] = []
+		for i in 8:
+			rows.append({"name": "Snow Kid %d" % (i + 1), "team": "—", "kos": 9 - i, "downs": i, "hearts": 3, "score": (9 - i) * 100, "team_id": -1, "is_me": i == 0})
+		hud.show_playing()
+		hud.set_scoreboard_rows(rows)
+		hud.set_scoreboard_visible(true)
+		await frames(2)
+		var sb_off := _offscreen_controls(hud)
+		check(sb_off.is_empty(), "8-player scoreboard stays on screen (%s)" % str(sb_off))
+		hud.queue_free()
+		await frames(2)
+		window.size = old_size
+		await frames(2)
 
 	func _test_single_peer_modes() -> void:
 		print("== single-peer multiplayer modes: ffa, tdm, koth, ctf ==")
@@ -1843,7 +2393,7 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.get("my_team")), GameModes.TEAM_RED, "first peer is on the Red team in TDM")
 		check_eq((hud.get("_wave_label") as Label).text, "TDM", "HUD round label shows TDM")
 		check((hud.get("_ko_label") as Label).text.contains("RED") and (hud.get("_ko_label") as Label).text.contains("BLUE"), "TDM HUD shows both team KO counts")
-		var body := player.get_node_or_null("Visual/Body") as MeshInstance3D
+		var body := player.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
 		var team_mat: StandardMaterial3D = null
 		if body != null:
 			team_mat = body.material_override as StandardMaterial3D

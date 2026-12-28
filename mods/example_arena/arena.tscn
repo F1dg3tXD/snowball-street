@@ -1,0 +1,306 @@
+[gd_scene load_steps=24 format=3]
+
+[ext_resource type="Script" path="res://scripts/cover.gd" id="1_cover"]
+[ext_resource type="PackedScene" path="res://ent/hill.tscn" id="2_hill"]
+[ext_resource type="Script" path="res://ent/hill.gd" id="3_hill_script"]
+[ext_resource type="PackedScene" path="res://ent/flag.tscn" id="4_flag"]
+[ext_resource type="Script" path="res://ent/flag.gd" id="5_flag_script"]
+[ext_resource type="PackedScene" path="res://ent/team_spawn.tscn" id="6_team_spawn"]
+[ext_resource type="Script" path="res://ent/team_spawn.gd" id="7_team_spawn_script"]
+[ext_resource type="PackedScene" path="res://ent/ffa_spawn.tscn" id="8_ffa_spawn"]
+[ext_resource type="Script" path="res://ent/ffa_spawn.gd" id="9_ffa_spawn_script"]
+
+[sub_resource type="BoxShape3D" id="Shape_ground"]
+size = Vector3(44, 1, 44)
+
+[sub_resource type="StandardMaterial3D" id="Mat_snow"]
+albedo_color = Color(0.93, 0.96, 1, 1)
+roughness = 0.95
+
+[sub_resource type="PlaneMesh" id="Mesh_ground"]
+material = SubResource("Mat_snow")
+size = Vector2(44, 44)
+
+[sub_resource type="BoxShape3D" id="Shape_wall_x"]
+size = Vector3(40, 3, 1)
+
+[sub_resource type="BoxShape3D" id="Shape_wall_z"]
+size = Vector3(1, 3, 40)
+
+[sub_resource type="BoxMesh" id="Mesh_wall_x"]
+material = SubResource("Mat_snow")
+size = Vector3(40, 3, 1)
+
+[sub_resource type="BoxMesh" id="Mesh_wall_z"]
+material = SubResource("Mat_snow")
+size = Vector3(1, 3, 40)
+
+[sub_resource type="CylinderMesh" id="Mesh_ice"]
+top_radius = 5.5
+bottom_radius = 5.5
+height = 0.04
+
+[sub_resource type="StandardMaterial3D" id="Mat_ice"]
+albedo_color = Color(0.66, 0.86, 0.96, 1)
+roughness = 0.25
+
+[sub_resource type="CylinderMesh" id="Mesh_trunk"]
+top_radius = 0.18
+bottom_radius = 0.26
+height = 1.4
+
+[sub_resource type="StandardMaterial3D" id="Mat_trunk"]
+albedo_color = Color(0.54, 0.35, 0.24, 1)
+roughness = 0.9
+
+[sub_resource type="CylinderMesh" id="Mesh_pine"]
+top_radius = 0.0
+bottom_radius = 1.5
+height = 3.2
+
+[sub_resource type="StandardMaterial3D" id="Mat_pine"]
+albedo_color = Color(0.2, 0.55, 0.43, 1)
+roughness = 0.85
+
+[sub_resource type="CylinderMesh" id="Mesh_pine_cap"]
+top_radius = 0.0
+bottom_radius = 1.0
+height = 1.4
+
+[node name="SnowFortArena" type="Node3D"]
+
+[node name="Ground" type="StaticBody3D" parent="."]
+collision_mask = 0
+
+[node name="GroundShape" type="CollisionShape3D" parent="Ground"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+shape = SubResource("Shape_ground")
+
+[node name="SnowGround" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
+cast_shadow = 0
+mesh = SubResource("Mesh_ground")
+
+[node name="FrozenPond" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.4, 0)
+cast_shadow = 0
+mesh = SubResource("Mesh_ice")
+surface_material_override/0 = SubResource("Mat_ice")
+
+[node name="Boundary" type="StaticBody3D" parent="."]
+
+[node name="WallNSShape" type="CollisionShape3D" parent="Boundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, -19)
+shape = SubResource("Shape_wall_x")
+
+[node name="WallSSShape" type="CollisionShape3D" parent="Boundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 19)
+shape = SubResource("Shape_wall_x")
+
+[node name="WallWShape" type="CollisionShape3D" parent="Boundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.5, 0)
+shape = SubResource("Shape_wall_z")
+
+[node name="WallEShape" type="CollisionShape3D" parent="Boundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.5, 0)
+shape = SubResource("Shape_wall_z")
+
+[node name="SnowWallN" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, -19)
+mesh = SubResource("Mesh_wall_x")
+
+[node name="SnowWallS" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 19)
+mesh = SubResource("Mesh_wall_x")
+
+[node name="SnowWallW" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.5, 0)
+mesh = SubResource("Mesh_wall_z")
+
+[node name="SnowWallE" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.5, 0)
+mesh = SubResource("Mesh_wall_z")
+
+[node name="Pines" type="Node3D" parent="."]
+
+[node name="Pine1" type="Node3D" parent="Pines"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.5, 0, -15.5)
+
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
+mesh = SubResource("Mesh_trunk")
+surface_material_override/0 = SubResource("Mat_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
+mesh = SubResource("Mesh_pine")
+surface_material_override/0 = SubResource("Mat_pine")
+
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+mesh = SubResource("Mesh_pine_cap")
+surface_material_override/0 = SubResource("Mat_snow")
+
+[node name="Pine2" type="Node3D" parent="Pines"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15.5, 0, -15.5)
+
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
+mesh = SubResource("Mesh_trunk")
+surface_material_override/0 = SubResource("Mat_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
+mesh = SubResource("Mesh_pine")
+surface_material_override/0 = SubResource("Mat_pine")
+
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+mesh = SubResource("Mesh_pine_cap")
+surface_material_override/0 = SubResource("Mat_snow")
+
+[node name="Pine3" type="Node3D" parent="Pines"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.5, 0, 15.5)
+
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
+mesh = SubResource("Mesh_trunk")
+surface_material_override/0 = SubResource("Mat_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
+mesh = SubResource("Mesh_pine")
+surface_material_override/0 = SubResource("Mat_pine")
+
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+mesh = SubResource("Mesh_pine_cap")
+surface_material_override/0 = SubResource("Mat_snow")
+
+[node name="Pine4" type="Node3D" parent="Pines"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15.5, 0, 15.5)
+
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
+mesh = SubResource("Mesh_trunk")
+surface_material_override/0 = SubResource("Mat_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
+mesh = SubResource("Mesh_pine")
+surface_material_override/0 = SubResource("Mat_pine")
+
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+mesh = SubResource("Mesh_pine_cap")
+surface_material_override/0 = SubResource("Mat_snow")
+
+[node name="Covers" type="Node3D" parent="."]
+
+[node name="Cover_Snowbank_01" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.5, 0, 5.5)
+script = ExtResource("1_cover")
+kind = 0
+
+[node name="Cover_Snowbank_02" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(0.7071, 0, -0.7071, 0, 1, 0, 0.7071, 0, 0.7071, 5.5, 0, -5.5)
+script = ExtResource("1_cover")
+kind = 0
+
+[node name="Cover_Snowbank_03" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(0.7071, 0, 0.7071, 0, 1, 0, -0.7071, 0, 0.7071, 5.5, 0, 5.5)
+script = ExtResource("1_cover")
+kind = 0
+
+[node name="Cover_Fort_01" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.5, 0, -7.0)
+script = ExtResource("1_cover")
+kind = 4
+
+[node name="Cover_Fort_02" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.5, 0, 7.0)
+script = ExtResource("1_cover")
+kind = 4
+
+[node name="Cover_Bin_01" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 0, 0)
+script = ExtResource("1_cover")
+kind = 2
+
+[node name="Cover_Bin_02" type="StaticBody3D" parent="Covers"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9.5, 0, 0)
+script = ExtResource("1_cover")
+kind = 2
+
+[node name="Entities" type="Node3D" parent="."]
+
+[node name="Hill" type="Area3D" parent="Entities" instance=ExtResource("2_hill")]
+script = ExtResource("3_hill_script")
+
+[node name="FlagRed" type="Area3D" parent="Entities" instance=ExtResource("4_flag")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, 0)
+script = ExtResource("5_flag_script")
+
+[node name="FlagBlue" type="Area3D" parent="Entities" instance=ExtResource("4_flag")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, 0)
+script = ExtResource("5_flag_script")
+team = 1
+
+[node name="TeamSpawnRed1" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, 4)
+script = ExtResource("7_team_spawn_script")
+
+[node name="TeamSpawnBlue1" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, 4)
+script = ExtResource("7_team_spawn_script")
+team = 1
+
+[node name="TeamSpawnRed2" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, -4)
+script = ExtResource("7_team_spawn_script")
+
+[node name="TeamSpawnBlue2" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, -4)
+script = ExtResource("7_team_spawn_script")
+team = 1
+
+[node name="TeamSpawnRed3" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 0, 0)
+script = ExtResource("7_team_spawn_script")
+
+[node name="TeamSpawnBlue3" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 0, 0)
+script = ExtResource("7_team_spawn_script")
+team = 1
+
+[node name="FfaSpawn1" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.5, 0, 0)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn2" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.13, 0, 8.13)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn3" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 11.5)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn4" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.13, 0, 8.13)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn5" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -11.5, 0, 0)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn6" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.13, 0, -8.13)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn7" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -11.5)
+script = ExtResource("9_ffa_spawn_script")
+
+[node name="FfaSpawn8" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.13, 0, -8.13)
+script = ExtResource("9_ffa_spawn_script")

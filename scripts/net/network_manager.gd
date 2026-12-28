@@ -31,7 +31,7 @@ signal turn_ready(ok: bool)
 
 const TUBE_CONTEXT_PATH := "res://scripts/net/tube_context.tres"
 const TURN_URL := "https://api.androodev.com/turn_complete"
-const MAX_PLAYERS := 6
+const MAX_PLAYERS := GameModes.MAX_PLAYERS
 const HOST_TIMEOUT := 10.0
 const JOIN_TIMEOUT := 25.0
 const CREATE_FAIL_TEXT := "Could not create a session. Check your internet connection and try again."

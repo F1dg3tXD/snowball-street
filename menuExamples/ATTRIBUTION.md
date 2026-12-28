@@ -1,17 +1,23 @@
 # Attribution
 ## Collaborators
 
-### Role
-Person 1  
-Person 2  
-[Person w/ Link]()  
+### Heart model
+F1dg3t — [linktr.ee/F1dg3t](https://linktr.ee/F1dg3t)
+The health heart 3D model in `ent/` (`Heart.blend`, `Heart.blend1`,
+`Heart.glb`), made by hand in Blender. The only human-made 3D model in the
+game.
+
+### Game icon
+Meta Muse.ai
+The Snowball Street icon (`icon.svg`) was made with Meta's Muse AI, the same
+tool that made the first HTML prototype of the game.
+
+### Programming
+F1dg3t with Freebuff
+All game code, maps, menus, tests and tools were written by the AI
+(Freebuff) in a chat with F1dg3t, round by round. See `DOCUMENTATION.md`.
 
 ## Sourced
-### Asset Type
-#### Use Case
-Author: [Name]()  
-Source: [Domain : webpage.html]()  
-License: [License]()
 
 #### Godot Engine Logo
 Author: Andrea Calabró  

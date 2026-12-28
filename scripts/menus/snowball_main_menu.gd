@@ -3,10 +3,12 @@ extends "res://menuExamples/scenes/menus/main_menu/main_menu_with_animations.gd"
 ## - the template's BackgroundTextureRect is hidden and replaced by a live 3D
 ##   AI-vs-AI snowball fight (MenuBackdrop + MenuBattle) drawn behind the menu
 ## - the menu is laid out on the left over a soft gradient scrim
-## - "Play Solo" opens the map picker; "Multiplayer" opens the WebRTC lobby menu
+## - "Play Solo" opens the map picker; "Multiplayer" opens the WebRTC lobby menu;
+##   "Mods" opens the mods menu (list mods, play a mod map, export a mod .pck)
 ## - Options (input, audio, video) and Credits reuse the template windows.
 
 const MAP_PICKER_SCENE := "res://scenes/menus/map_picker.tscn"
+const MODS_MENU_SCENE := "res://scenes/menus/mods_menu.tscn"
 const OPTIONS_SCENE := "res://menuExamples/scenes/windows/main_menu_options_window.tscn"
 const CREDITS_SCENE := "res://menuExamples/scenes/windows/main_menu_credits_window.tscn"
 const HINT_TEXT := "D-pad / Arrows: select    •    A / Enter: confirm    •    B / Esc: back"
@@ -14,7 +16,9 @@ const HINT_TEXT := "D-pad / Arrows: select    •    A / Enter: confirm    •  
 var _backdrop: SubViewportContainer
 var _battle: Node = null
 var _picker: Control = null
+var _mods_menu: Control = null
 var _multiplayer_button: Button
+var _mods_button: Button
 var _title_label: Label
 var _subtitle_label: Label
 var _hint_label: Label
@@ -100,7 +104,7 @@ func _layout_menu() -> void:
 		_subtitle_label.add_theme_constant_override("outline_size", 8)
 
 	if buttons_margin != null:
-		buttons_margin.add_theme_constant_override("margin_top", 262)
+		buttons_margin.add_theme_constant_override("margin_top", 252)
 		buttons_margin.add_theme_constant_override("margin_bottom", 0)
 	var box := menu_buttons_box_container as BoxContainer
 	box.anchor_left = 0.0
@@ -110,35 +114,48 @@ func _layout_menu() -> void:
 	box.offset_left = 68.0
 	box.offset_top = 0.0
 	box.offset_right = 448.0
-	box.offset_bottom = 330.0
+	box.offset_bottom = 360.0
 	box.grow_horizontal = Control.GROW_DIRECTION_END
 	box.grow_vertical = Control.GROW_DIRECTION_END
 	box.alignment = BoxContainer.ALIGNMENT_BEGIN
-	box.add_theme_constant_override("separation", 12)
+	# Six buttons (Play Solo, Multiplayer, Mods, Options, Credits, Exit) share
+	# 338 px so they always stay on screen, with room for the footer hint.
+	box.add_theme_constant_override("separation", 10)
 
 
 func _style_buttons() -> void:
+	var button_h := 48.0
 	new_game_button.text = "Play Solo"
-	new_game_button.custom_minimum_size = Vector2(0.0, 52.0)
+	new_game_button.custom_minimum_size = Vector2(0.0, button_h)
 	new_game_button.tooltip_text = "Pick a map and start a solo snowball run (enemies, waves, score)."
-	MenuStyle.style_button(new_game_button, MenuStyle.SUNNY, Color(0.15, 0.36, 0.74, 0.96), 25)
+	MenuStyle.style_button(new_game_button, MenuStyle.SUNNY, Color(0.15, 0.36, 0.74, 0.96), 23)
 
 	_multiplayer_button = Button.new()
 	_multiplayer_button.name = "MultiplayerButton"
 	_multiplayer_button.text = "Multiplayer"
-	_multiplayer_button.custom_minimum_size = Vector2(0.0, 52.0)
-	_multiplayer_button.tooltip_text = "Host or join a player-vs-player snowball fight over WebRTC with a session ID."
-	MenuStyle.style_button(_multiplayer_button, Color("2ec4b6"), Color(0.08, 0.22, 0.42, 0.95), 25)
+	_multiplayer_button.custom_minimum_size = Vector2(0.0, button_h)
+	_multiplayer_button.tooltip_text = "Host or join a player-vs-player snowball fight over WebRTC with a session ID. Up to 8 players."
+	MenuStyle.style_button(_multiplayer_button, Color("2ec4b6"), Color(0.08, 0.22, 0.42, 0.95), 23)
 	_multiplayer_button.pressed.connect(_on_multiplayer_button_pressed)
 	menu_buttons_box_container.add_child(_multiplayer_button)
 	menu_buttons_box_container.move_child(_multiplayer_button, 1)
 
-	options_button.custom_minimum_size = Vector2(0.0, 52.0)
-	MenuStyle.style_button(options_button, MenuStyle.ICE, Color(0.09, 0.20, 0.42, 0.95), 25)
-	credits_button.custom_minimum_size = Vector2(0.0, 52.0)
-	MenuStyle.style_button(credits_button, MenuStyle.ICE, Color(0.09, 0.20, 0.42, 0.95), 25)
-	exit_button.custom_minimum_size = Vector2(0.0, 52.0)
-	MenuStyle.style_button(exit_button, MenuStyle.ROSE, Color(0.24, 0.11, 0.19, 0.95), 25)
+	_mods_button = Button.new()
+	_mods_button.name = "ModsButton"
+	_mods_button.text = "Mods"
+	_mods_button.custom_minimum_size = Vector2(0.0, button_h)
+	_mods_button.tooltip_text = "See your mod maps, play them, and export a mod as a .pck file to share."
+	MenuStyle.style_button(_mods_button, Color("c4b5fd"), Color(0.17, 0.12, 0.36, 0.95), 23)
+	_mods_button.pressed.connect(_on_mods_button_pressed)
+	menu_buttons_box_container.add_child(_mods_button)
+	menu_buttons_box_container.move_child(_mods_button, 2)
+
+	options_button.custom_minimum_size = Vector2(0.0, button_h)
+	MenuStyle.style_button(options_button, MenuStyle.ICE, Color(0.09, 0.20, 0.42, 0.95), 23)
+	credits_button.custom_minimum_size = Vector2(0.0, button_h)
+	MenuStyle.style_button(credits_button, MenuStyle.ICE, Color(0.09, 0.20, 0.42, 0.95), 23)
+	exit_button.custom_minimum_size = Vector2(0.0, button_h)
+	MenuStyle.style_button(exit_button, MenuStyle.ROSE, Color(0.24, 0.11, 0.19, 0.95), 23)
 
 
 func _add_footer_labels() -> void:
@@ -219,8 +236,31 @@ func _on_map_chosen(map_id: String, mode_id: String = "infinite") -> void:
 	_start_solo.call_deferred(map_id, mode_id)
 
 
+func _on_mods_button_pressed() -> void:
+	_open_mods_menu()
+
+
+func _open_mods_menu() -> void:
+	if _mods_menu != null and is_instance_valid(_mods_menu):
+		return
+	if _is_in_intro():
+		intro_done()
+	var packed := load(MODS_MENU_SCENE) as PackedScene
+	if packed == null:
+		return
+	_mods_menu = _open_sub_menu(packed) as Control
+	if _mods_menu == null:
+		return
+	_mods_menu.connect("play_requested", _on_mod_play_requested)
+
+
+func _on_mod_play_requested(map_id: String, mode_id: String) -> void:
+	_start_solo.call_deferred(map_id, mode_id)
+
+
 func _start_solo(map_id: String, mode_id: String = "infinite") -> void:
 	_picker = null
+	_mods_menu = null
 	_close_sub_menu()
 	Game.start_solo(map_id, mode_id)
 

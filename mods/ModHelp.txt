@@ -1,10 +1,54 @@
-To make a modded map to be loaded, create a new folder in the mods folder to store the map assets and create a scene.
-Then create map.gd with this info.
+SNOWBALL STREET MODS
+====================
 
-```
-MapName: "name of the map"
-MapAuthor: "name of the map creator"
-MapScene: "name of scene file in this mods folder"
-MapTypes: "infinite, arena, koth, ctf, tdm, ffa"
-MapPreview: "preview image of the map.png"
-```
+Mods are single maps (no map packs). One mod = one folder with:
+  map.gd         map info (name, author, scene, preview, description, modes)
+  <scene>.tscn   the map scene
+  preview.png    a preview image shown in the Mods menu and map picker
+
+MAKE A MOD IN THE EDITOR
+1. Copy the example mod in the project at res://mods/example_arena to a new
+   folder in res://mods (for example res://mods/my_map).
+2. Edit my_map/map.gd. Keep the fields as const lines:
+
+   const MapName = "My Snow Map"
+   const MapAuthor = "Your name"
+   const MapScene = "my_map.tscn"
+   const MapPreview = "preview.png"
+   const MapDescription = "One sentence about the map."
+   const MapTypes = ["arena", "koth", "ctf", "tdm", "ffa"]
+
+   MapTypes may also be a string: MapTypes: "arena, ffa". If MapPreview is
+   left out, a preview.png (or .jpg/.webp) next to map.gd is used.
+3. Build my_map/my_map.tscn in the same folder. Drag entities from res://ent/
+   into the scene: FfaSpawn, TeamSpawn (team 0 red / 1 blue), FlagPoint
+   (team 0 red / 1 blue), HillZone and Cover. A mode is offered only when it
+   is listed in MapTypes AND the scene has its entities:
+     arena, ffa    at least 1 FfaSpawn
+     koth          HillZone + FfaSpawn
+     tdm           TeamSpawn red and blue + FfaSpawn
+     ctf           FlagPoint red and blue + TeamSpawn red and blue + FfaSpawn
+   Infinite Run only runs on the built-in streamed maps.
+
+PLAY YOUR MOD
+Press F5 and open Mods on the main menu, or pick your map in the map picker.
+The Mods menu shows your mod with its preview image, description and modes.
+
+SHARE YOUR MOD AS A .pck FILE
+1. Open Mods on the main menu, select your mod from res://mods and press
+   "Export .pck". The game packs the folder into a .pck file in your mods
+   folder (the Open Mods Folder button shows where it is).
+2. Send the .pck file to other players. They drop it into their own mods
+   folder and it shows up in Mods and in the map picker. A .pck file must keep
+   the mod folder name inside it (res://mods/<mod folder>/...); the export
+   button names the file to match.
+
+YOUR MODS FOLDER
+The game creates it on first start:
+  <user data>/mods  (the game's user data folder is named snowball_street)
+On Linux:   ~/.local/share/snowball_street/mods
+On Windows: %APPDATA%/snowball_street/mods
+It can hold .pck files exported by you or other players, and plain folders
+with map.gd + scene + preview for quick testing in the editor (when testing a
+folder that uses imported textures or models, press "Export .pck" first and
+use that, or copy the .import files too).

@@ -5,13 +5,23 @@ extends RefCounted
 ## arena scene stored in res://maps/<id>.tscn (the free-area map used by
 ## multiplayer and arena survival).
 ##
-## Mod maps live in res://mods/<folder>/ and follow mods/ModHelp.txt: a scene
-## file plus a map.gd text file with MapName, MapAuthor, MapScene and MapTypes.
+## Mods are single maps (no map packs), adapted from the Corpse Tools modding
+## system: each mod is one folder with a map scene, a map.gd info file, a
+## preview image and a description. Mods can live in:
+##   - the user mods folder (<user data>/mods, where the user data folder is
+##     snowball_street), created by the game on first start
+##     (ensure_user_mods_dir) and holding shared .pck files
+##     exported from the editor or plain folders for testing;
+##   - the project folder res://mods/<folder>/ (the editor template and your
+##     work-in-progress mods), which can be exported with export_mod_pck.
 ## A mod map is offered for a mode when the mode is listed in MapTypes AND the
 ## scene holds the entities that mode needs (see GameModes.required_features).
 
 const ORDER: Array[String] = ["street", "park", "plaza"]
 const MODS_DIR := "res://mods"
+## Folder inside the user data dir (snowball_street) that holds the user's mods.
+const USER_MODS_FOLDER := "mods"
+const MOD_HELP_FILE := "ModHelp.txt"
 
 const MAPS := {
 	"street": {
@@ -121,10 +131,76 @@ const EMPTY_FEATURES := {
 	"covers": 0,
 }
 
+## Text written into the user mods folder (ModHelp.txt) so the folder explains
+## itself. Keep it in sync with mods/ModHelp.txt.
+const MOD_HELP_TEXT := """SNOWBALL STREET MODS
+====================
+
+Mods are single maps (no map packs). One mod = one folder with:
+  map.gd         map info (name, author, scene, preview, description, modes)
+  <scene>.tscn   the map scene
+  preview.png    a preview image shown in the Mods menu and map picker
+
+MAKE A MOD IN THE EDITOR
+1. Copy the example mod in the project at res://mods/example_arena to a new
+   folder in res://mods (for example res://mods/my_map).
+2. Edit my_map/map.gd. Keep the fields as const lines:
+
+   const MapName = \"My Snow Map\"
+   const MapAuthor = \"Your name\"
+   const MapScene = \"my_map.tscn\"
+   const MapPreview = \"preview.png\"
+   const MapDescription = \"One sentence about the map.\"
+   const MapTypes = [\"arena\", \"koth\", \"ctf\", \"tdm\", \"ffa\"]
+
+   MapTypes may also be a string: MapTypes: \"arena, ffa\". If MapPreview is
+   left out, a preview.png (or .jpg/.webp) next to map.gd is used.
+3. Build my_map/my_map.tscn in the same folder. Drag entities from res://ent/
+   into the scene: FfaSpawn, TeamSpawn (team 0 red / 1 blue), FlagPoint
+   (team 0 red / 1 blue), HillZone and Cover. A mode is offered only when it
+   is listed in MapTypes AND the scene has its entities:
+     arena, ffa    at least 1 FfaSpawn
+     koth          HillZone + FfaSpawn
+     tdm           TeamSpawn red and blue + FfaSpawn
+     ctf           FlagPoint red and blue + TeamSpawn red and blue + FfaSpawn
+   Infinite Run only runs on the built-in streamed maps.
+
+PLAY YOUR MOD
+Press F5 and open Mods on the main menu, or pick your map in the map picker.
+The Mods menu shows your mod with its preview image, description and modes.
+
+SHARE YOUR MOD AS A .pck FILE
+1. Open Mods on the main menu, select your mod from res://mods and press
+   \"Export .pck\". The game packs the folder into a .pck file in your mods
+   folder (the Open Mods Folder button shows where it is).
+2. Send the .pck file to other players. They drop it into their own mods
+   folder and it shows up in Mods and in the map picker. A .pck file must keep
+   the mod folder name inside it (res://mods/<mod folder>/...); the export
+   button names the file to match.
+
+YOUR MODS FOLDER
+The game creates it on first start:
+  <user data>/mods  (the game's user data folder is named snowball_street)
+On Linux:   ~/.local/share/snowball_street/mods
+On Windows: %APPDATA%/snowball_street/mods
+It can hold .pck files exported by you or other players, and plain folders
+with map.gd + scene + preview for quick testing in the editor (when testing a
+folder that uses imported textures or models, press \"Export .pck\" first and
+use that, or copy the .import files too).
+"""
+
 static var _mods: Dictionary = {}
 static var _mod_order: Array[String] = []
 static var _mods_loaded := false
 static var _features_cache: Dictionary = {}
+static var _preview_cache: Dictionary = {}
+static var _loaded_packs: Dictionary = {}
+static var _loaded_folders: Dictionary = {}
+## Packs written by export_mod_pck in this session: target .pck path -> source
+## folder (absolute). Only these packs may be overwritten by a later export.
+static var _own_exports: Dictionary = {}
+## Tests point this at a temp folder so they never touch the real mods folder.
+static var user_mods_dir_override := ""
 
 
 # -- Built-in access ----------------------------------------------------------
@@ -187,11 +263,7 @@ static func get_map(id: String) -> Dictionary:
 	if MAPS.has(key):
 		return MAPS[key]
 	if _mods.has(key):
-		var merged := _default_theme()
-		var mod_cfg: Dictionary = _mods[key]
-		for k: Variant in mod_cfg.keys():
-			merged[k] = mod_cfg[k]
-		return merged
+		return _mods[key]
 	return MAPS[ORDER[0]]
 
 
@@ -206,6 +278,66 @@ static func author_of(id: String) -> String:
 
 static func scene_path(id: String) -> String:
 	return str(get_map(id).get("scene", ""))
+
+
+## One-line description shown in the Mods menu and map picker.
+static func description_of(id: String) -> String:
+	return str(get_map(id).get("description", ""))
+
+
+## File path of the mod's preview image (empty when the mod has none).
+static func preview_of(id: String) -> String:
+	return str(get_map(id).get("preview", ""))
+
+
+## How a mod was found: "builtin", "project" (res://mods), "pck" or "folder"
+## (user mods folder). Built-in maps return "builtin".
+static func source_of(id: String) -> String:
+	_ensure_mods()
+	if MAPS.has(id):
+		return "builtin"
+	if _mods.has(id):
+		return str(_mods[id].get("source", "project"))
+	return ""
+
+
+## Where export_mod_pck(id) writes the shared pack.
+static func _export_target(id: String) -> String:
+	return ensure_user_mods_dir().path_join(id + ".pck")
+
+
+## Empty string when the mod can be packed into a .pck file, otherwise the
+## reason why the Export button is off (also used as its tooltip).
+static func export_block_reason(id: String) -> String:
+	_ensure_mods()
+	if MAPS.has(id):
+		return "Built-in maps cannot be exported."
+	if not _mods.has(id):
+		return "This mod is not loaded."
+	var cfg: Dictionary = _mods[id]
+	var source := str(cfg.get("source", ""))
+	var target := _export_target(id)
+	var own_export := _own_exports.has(target) and source == "pck"
+	if own_export:
+		if DirAccess.dir_exists_absolute(str(_own_exports[target])):
+			return ""
+		return "The source folder of this export is gone."
+	if source != "project" and source != "folder":
+		if source == "pck":
+			return "Shared .pck mods from the mods folder cannot be packed again."
+		return "This mod cannot be exported."
+	# Never overwrite a .pck this session did not write itself (a pack from
+	# another player can have the same folder name as a project mod).
+	if FileAccess.file_exists(target):
+		return "A different %s.pck already exists in the mods folder." % id
+	return ""
+
+
+## True when the mod can be packed into a .pck file (project or user folder
+## mods, and packs this session exported itself). Shared packs received from
+## other players can only be played, never overwritten by an export.
+static func can_export(id: String) -> bool:
+	return export_block_reason(id) == ""
 
 
 static func color_of(config: Dictionary, key: String, fallback: Color = Color.WHITE) -> Color:
@@ -267,7 +399,7 @@ static func features_of(id: String) -> Dictionary:
 ## Instantiate a map scene once and count its gameplay entities.
 static func analyze_scene(path: String) -> Dictionary:
 	var out := EMPTY_FEATURES.duplicate()
-	if path == "" or not ResourceLoader.exists(path):
+	if path == "" or not (ResourceLoader.exists(path) or FileAccess.file_exists(path)):
 		return out
 	var packed := load(path) as PackedScene
 	if packed == null:
@@ -297,32 +429,83 @@ static func analyze_scene(path: String) -> Dictionary:
 	return out
 
 
+# -- Preview images -----------------------------------------------------------
+
+## Texture for a map's preview image, or null when it has none. The image is
+## loaded straight from the file bytes (PNG, JPG or WebP), so it works for
+## project mods, user folders and .pck files without needing Godot's import
+## cache.
+static func preview_texture(id: String) -> Texture2D:
+	var path := preview_of(id)
+	if path == "":
+		return null
+	if _preview_cache.has(path):
+		return _preview_cache[path] as Texture2D
+	var tex := _load_image_texture(path)
+	_preview_cache[path] = tex
+	return tex
+
+
+static func _load_image_texture(path: String) -> Texture2D:
+	if path == "" or not FileAccess.file_exists(path):
+		return null
+	var bytes := FileAccess.get_file_as_bytes(path)
+	if bytes.is_empty():
+		return null
+	var img := Image.new()
+	var lower := path.to_lower()
+	var err := ERR_UNAVAILABLE
+	if lower.ends_with(".png"):
+		err = img.load_png_from_buffer(bytes)
+	elif lower.ends_with(".jpg") or lower.ends_with(".jpeg"):
+		err = img.load_jpg_from_buffer(bytes)
+	elif lower.ends_with(".webp"):
+		err = img.load_webp_from_buffer(bytes)
+	else:
+		err = img.load_png_from_buffer(bytes)
+		if err != OK:
+			err = img.load_jpg_from_buffer(bytes)
+	if err != OK:
+		return null
+	return ImageTexture.create_from_image(img)
+
+
 # -- Mod loading --------------------------------------------------------------
 
-## Read a mod map.gd text file in the ModHelp.txt format:
-##   MapName: "name"
-##   MapAuthor: "author"
-##   MapScene: "scene.tscn"
-##   MapTypes: "infinite, arena, koth, ctf, tdm, ffa"
+## Read a mod map.gd info file. Two styles are accepted:
+##   MapName: "My Map"                      (plain text, as in ModHelp.txt)
+##   const MapName = "My Map"               (script style)
+##   var MapTypes = ["arena", "ffa"]        (arrays are accepted too)
+## Keys: MapName, MapAuthor, MapScene, MapTypes, MapPreview, MapDescription.
 static func parse_meta(text: String) -> Dictionary:
-	var meta := {"name": "", "author": "", "scene": "", "types": []}
+	var meta := {"name": "", "author": "", "scene": "", "types": [], "preview": "", "description": ""}
 	var types: Array[String] = []
 	for raw_line: String in text.split("\n"):
 		var line := raw_line.strip_edges()
 		if line == "" or line.begins_with("#") or line.begins_with("//") or line.begins_with("```"):
 			continue
-		if line.begins_with("const "):
-			line = line.substr(6).strip_edges()
-		var sep := line.find(":")
-		if sep <= 0:
+		if line.begins_with("extends ") or line.begins_with("class_name ") or line.begins_with("@"):
 			continue
-		var key := line.substr(0, sep).strip_edges().to_lower()
-		var value := line.substr(sep + 1).strip_edges()
-		if value.begins_with("="):
-			value = value.substr(1).strip_edges()
-		if value.ends_with(","):
-			value = value.substr(0, value.length() - 1).strip_edges()
-		value = value.trim_prefix("\"").trim_suffix("\"").strip_edges()
+		for prefix: String in ["static var ", "export var ", "const ", "var "]:
+			if line.begins_with(prefix):
+				line = line.substr(prefix.length()).strip_edges()
+				break
+		var key := ""
+		var value := ""
+		var eq := line.find("=")
+		if eq > 0:
+			var lhs := line.substr(0, eq).strip_edges()
+			var colon := lhs.find(":")
+			key = (lhs.substr(0, colon) if colon > 0 else lhs).strip_edges()
+			value = line.substr(eq + 1).strip_edges()
+		else:
+			var sep := line.find(":")
+			if sep <= 0:
+				continue
+			key = line.substr(0, sep).strip_edges()
+			value = line.substr(sep + 1).strip_edges()
+		key = key.trim_suffix(":").strip_edges().to_lower()
+		value = _clean_value(value)
 		match key:
 			"mapname":
 				meta["name"] = value
@@ -330,6 +513,10 @@ static func parse_meta(text: String) -> Dictionary:
 				meta["author"] = value
 			"mapscene":
 				meta["scene"] = value
+			"mappreview":
+				meta["preview"] = value
+			"mapdescription":
+				meta["description"] = value
 			"maptypes":
 				for item: String in value.split(","):
 					var mode_id := item.strip_edges().to_lower()
@@ -339,60 +526,196 @@ static func parse_meta(text: String) -> Dictionary:
 	return meta
 
 
+static func _clean_value(raw: String) -> String:
+	var value := _strip_comment(raw).strip_edges()
+	if value.ends_with(","):
+		value = value.substr(0, value.length() - 1).strip_edges()
+	if value.begins_with("[") and value.ends_with("]"):
+		# Array style: ["arena", "koth"] -> arena, koth (quotes removed).
+		return value.substr(1, value.length() - 2).replace("\"", "").replace("'", "").strip_edges()
+	if value.begins_with("\"") and value.ends_with("\"") and value.length() >= 2:
+		return value.substr(1, value.length() - 2)
+	if value.begins_with("'") and value.ends_with("'") and value.length() >= 2:
+		return value.substr(1, value.length() - 2)
+	return value
+
+
+## Drop a trailing "# comment" that is not inside quotes.
+static func _strip_comment(value: String) -> String:
+	var quote := ""
+	for i in value.length():
+		var c := value[i]
+		if quote == "":
+			if c == "\"" or c == "'":
+				quote = c
+			elif c == "#":
+				return value.substr(0, i)
+		elif c == quote:
+			quote = ""
+	return value
+
+
 static func _ensure_mods() -> void:
 	if not _mods_loaded:
 		reload_mods()
 
 
-## Scan res://mods (and a mods folder next to the game executable) for mods.
+# -- User mods folder ---------------------------------------------------------
+
+## The user's mods folder: <user data>/snowball_street/mods. The game sets it
+## up by itself; users drop .pck files from other players in here.
+static func user_mods_dir() -> String:
+	if user_mods_dir_override != "":
+		return user_mods_dir_override
+	return OS.get_user_data_dir().path_join(USER_MODS_FOLDER)
+
+
+## Create the user mods folder if it is missing and write ModHelp.txt into it.
+## Returns the folder path.
+static func ensure_user_mods_dir() -> String:
+	var dir_path := user_mods_dir()
+	if not DirAccess.dir_exists_absolute(dir_path):
+		DirAccess.make_dir_recursive_absolute(dir_path)
+	var help_path := dir_path.path_join(MOD_HELP_FILE)
+	if not FileAccess.file_exists(help_path):
+		var file := FileAccess.open(help_path, FileAccess.WRITE)
+		if file != null:
+			file.store_string(MOD_HELP_TEXT)
+			file.close()
+	return dir_path
+
+
+## Open the user mods folder in the system file manager (Mods menu button).
+static func open_user_mods_folder() -> void:
+	var dir_path := ensure_user_mods_dir()
+	OS.shell_open(dir_path)
+
+
+# -- Scanning -----------------------------------------------------------------
+
+## Scan the user mods folder (.pck files first, then plain folders) and the
+## project's res://mods folder for mods.
 static func reload_mods() -> void:
 	_mods_loaded = true
 	_mods.clear()
 	_mod_order.clear()
 	_features_cache.clear()
-	var roots: Array[String] = []
-	if DirAccess.dir_exists_absolute(MODS_DIR):
-		roots.append(MODS_DIR)
-	var exe_mods := OS.get_executable_path().get_base_dir().path_join("mods")
-	if exe_mods != MODS_DIR and DirAccess.dir_exists_absolute(exe_mods):
-		roots.append(exe_mods)
-	for root_dir: String in roots:
-		_scan_mod_root(root_dir)
+	_preview_cache.clear()
+	_loaded_folders.clear()
+	ensure_user_mods_dir()
+	_scan_user_mods()
+	_scan_project_mods()
 	_mod_order.sort()
 
 
-static func _scan_mod_root(root_dir: String) -> void:
-	var dir := DirAccess.open(root_dir)
+static func _scan_user_mods() -> void:
+	var root := user_mods_dir()
+	_unload_user_packs(root)
+	var dir := DirAccess.open(root)
+	if dir == null:
+		return
+	# Read the folder first, then load .pck files (sorted) before plain
+	# folders, so a shared pack wins over a folder with the same mod name.
+	var pack_files: Array[String] = []
+	var folders: Array[String] = []
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		if not entry.begins_with(".") and not entry.begins_with("_"):
+			if dir.current_is_dir():
+				folders.append(entry)
+			elif entry.to_lower().ends_with(".pck"):
+				pack_files.append(entry)
+		entry = dir.get_next()
+	dir.list_dir_end()
+	pack_files.sort()
+	folders.sort()
+	for pack_name: String in pack_files:
+		_load_pck_mod(root.path_join(pack_name))
+	for folder_name: String in folders:
+		_load_mod(root.path_join(folder_name), folder_name, "folder")
+
+
+## A .pck exported by the game stores its files under res://mods/<mod folder>/.
+## The file is named <mod folder>.pck, so the folder is found from the file name.
+static func _load_pck_mod(pck_path: String) -> bool:
+	var abs_path := ProjectSettings.globalize_path(pck_path) if pck_path.begins_with("res://") else pck_path
+	if not FileAccess.file_exists(abs_path):
+		return false
+	if not _loaded_packs.has(abs_path):
+		if not ProjectSettings.load_resource_pack(abs_path, true):
+			push_warning("Snowball Street: could not load mod pack %s" % abs_path)
+			return false
+		_loaded_packs[abs_path] = true
+	var pck_id := abs_path.get_file().get_basename().to_lower().replace(" ", "_")
+	var folder := MODS_DIR.path_join(pck_id)
+	if not FileAccess.file_exists(folder.path_join("map.gd")):
+		push_warning("Snowball Street: %s has no res://mods/%s/map.gd" % [abs_path, pck_id])
+		return false
+	return _load_mod(folder, pck_id, "pck", abs_path)
+
+
+static func _unload_user_packs(root: String) -> void:
+	# Packs stay loaded for the life of the process (Godot cannot unload one);
+	# forget packs whose files were removed so a re-added file loads again.
+	for pck_path: String in _loaded_packs.keys():
+		if not FileAccess.file_exists(pck_path) or not pck_path.begins_with(root):
+			_loaded_packs.erase(pck_path)
+
+
+static func _scan_project_mods() -> void:
+	var dir := DirAccess.open(MODS_DIR)
 	if dir == null:
 		return
 	dir.list_dir_begin()
 	var entry := dir.get_next()
 	while entry != "":
-		if dir.current_is_dir() and not entry.begins_with(".") and not entry.begins_with("__"):
-			_load_mod(root_dir.path_join(entry), entry)
+		if dir.current_is_dir() and not entry.begins_with(".") and not entry.begins_with("_") and not entry.begins_with("__"):
+			_load_mod(MODS_DIR.path_join(entry), entry, "project")
 		entry = dir.get_next()
 	dir.list_dir_end()
 
 
-static func _load_mod(folder: String, folder_name: String) -> void:
+## Canonical mod id for a folder name: lower case with spaces turned into
+## underscores. A name that matches a built-in map gets a "mod_" prefix. A
+## project folder "My Map" and its exported pack "my_map.pck" give the same id,
+## so the project copy and the shared copy dedupe into one mod.
+static func canonical_mod_id(folder_name: String) -> String:
+	var id := folder_name.strip_edges().to_lower().replace(" ", "_")
+	if id == "":
+		return ""
+	if MAPS.has(id):
+		id = "mod_" + id
+	return id
+
+
+## Load one mod folder. `folder` is a res:// path (project mod or pack) or an
+## absolute path (user mods folder). Returns true when the mod was registered.
+static func _load_mod(folder: String, folder_name: String, source: String, pck_path: String = "") -> bool:
 	var meta_path := folder.path_join("map.gd")
 	if not FileAccess.file_exists(meta_path):
-		return
+		return false
 	var file := FileAccess.open(meta_path, FileAccess.READ)
 	if file == null:
-		return
+		return false
 	var meta := parse_meta(file.get_as_text())
 	file.close()
 	var map_name := str(meta.get("name", ""))
 	var scene_file := str(meta.get("scene", ""))
 	if map_name == "" or scene_file == "":
-		return
+		return false
 	var scene_path_value := folder.path_join(scene_file)
 	if not ResourceLoader.exists(scene_path_value) and not FileAccess.file_exists(scene_path_value):
-		return
-	var id := folder_name.to_lower().replace(" ", "_")
-	if MAPS.has(id) or _mods.has(id):
-		id = "mod_" + id
+		return false
+	# The same mod folder name from two places is one mod: the user copy wins
+	# (shared .pck or user folder first, then the project copy). Space and
+	# underscore names compare equal so "My Map" and "my_map.pck" dedupe too.
+	var folder_key := folder_name.strip_edges().to_lower().replace(" ", "_")
+	if _loaded_folders.has(folder_key):
+		return false
+	var id := canonical_mod_id(folder_name)
+	if id == "" or _mods.has(id) or MAPS.has(id):
+		return false
 	var features := analyze_scene(scene_path_value)
 	features["stream"] = false
 	var declared: Array = meta.get("types", [])
@@ -400,16 +723,127 @@ static func _load_mod(folder: String, folder_name: String) -> void:
 	for mode_id: String in declared:
 		if GameModes.is_id(mode_id) and GameModes.supported_by_features(mode_id, features):
 			types.append(mode_id)
+	var author := str(meta.get("author", ""))
+	var preview_file := str(meta.get("preview", ""))
+	var preview_path := ""
+	if preview_file != "":
+		var candidate := folder.path_join(preview_file)
+		if FileAccess.file_exists(candidate):
+			preview_path = candidate
+	if preview_path == "":
+		for fallback_name: String in ["preview.png", "preview.jpg", "preview.jpeg", "preview.webp"]:
+			var candidate := folder.path_join(fallback_name)
+			if FileAccess.file_exists(candidate):
+				preview_path = candidate
+				break
+	var description := str(meta.get("description", ""))
+	if description == "":
+		description = "Single-map mod by %s." % (author if author != "" else "Unknown")
 	var config := _default_theme()
 	config["name"] = map_name
-	config["tagline"] = "Mod map by %s." % (str(meta.get("author", "")) if str(meta.get("author", "")) != "" else "Unknown")
-	config["author"] = str(meta.get("author", ""))
+	config["tagline"] = description
+	config["description"] = description
+	config["author"] = author
 	config["scene"] = scene_path_value
+	config["preview"] = preview_path
 	config["types"] = types
 	config["declared_types"] = declared
 	config["is_mod"] = true
+	config["source"] = source
+	config["folder_name"] = folder_name
 	config["mod_dir"] = folder
+	config["pck_path"] = pck_path
 	config["features"] = features
 	_mods[id] = config
 	_features_cache[id] = features
 	_mod_order.append(id)
+	_loaded_folders[folder_key] = true
+	return true
+
+
+# -- PCK export ---------------------------------------------------------------
+
+## Pack a project mod (res://mods/<folder>) or a user folder mod into
+## <user mods folder>/<id>.pck so it can be shared. The pack stores files as
+## res://mods/<id>/... so other players just drop it into their mods folder.
+## A pack this session exported can be exported again (overwritten); any other
+## .pck with the same name in the mods folder is left alone.
+## Returns {ok, path, error, files}.
+static func export_mod_pck(id: String) -> Dictionary:
+	var reason := export_block_reason(id)
+	if reason != "":
+		return {"ok": false, "error": reason, "path": "", "files": 0}
+	var cfg: Dictionary = _mods[id]
+	var target := _export_target(id)
+	var abs_source := ""
+	if _own_exports.has(target) and str(cfg.get("source", "")) == "pck":
+		# Exporting our own earlier pack again: pack its source folder.
+		abs_source = str(_own_exports[target])
+	else:
+		abs_source = ProjectSettings.globalize_path(str(cfg.get("mod_dir", "")))
+	if not DirAccess.dir_exists_absolute(abs_source):
+		return {"ok": false, "error": "The mod folder was not found on disk: %s" % abs_source, "path": "", "files": 0}
+	if not FileAccess.file_exists(abs_source.path_join("map.gd")):
+		return {"ok": false, "error": "map.gd is missing in %s." % abs_source, "path": "", "files": 0}
+	ensure_user_mods_dir()
+	if FileAccess.file_exists(target):
+		DirAccess.remove_absolute(target)
+	var packer := PCKPacker.new()
+	var start_err := packer.pck_start(target, 32)
+	if start_err != OK:
+		return {"ok": false, "error": "Could not create %s (error %d)." % [target, start_err], "path": target, "files": 0}
+	var packed_files := _pck_add_folder(packer, abs_source, MODS_DIR.path_join(id))
+	var flush_err := packer.flush(false)
+	if flush_err != OK:
+		if FileAccess.file_exists(target):
+			DirAccess.remove_absolute(target)
+		return {"ok": false, "error": "Could not write %s (error %d)." % [target, flush_err], "path": target, "files": 0}
+	# Remember this pack as our own export (a later export may overwrite it),
+	# then load it and rescan so the shared mod shows up at once.
+	_own_exports[target] = abs_source
+	_loaded_packs.erase(target)
+	reload_mods()
+	return {"ok": true, "error": "", "path": target, "files": packed_files}
+
+
+static func _pck_add_folder(packer: PCKPacker, abs_dir: String, res_base: String, sub: String = "") -> int:
+	var dir := DirAccess.open(abs_dir)
+	if dir == null:
+		return 0
+	var count := 0
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		if entry.begins_with("."):
+			entry = dir.get_next()
+			continue
+		var abs_path := abs_dir.path_join(entry)
+		var res_path := res_base.path_join(entry) if sub == "" else res_base.path_join(sub).path_join(entry)
+		if dir.current_is_dir():
+			count += _pck_add_folder(packer, abs_path, res_base, entry if sub == "" else sub + "/" + entry)
+		else:
+			packer.add_file(res_path, abs_path)
+			count += 1
+			if entry.to_lower().ends_with(".import"):
+				count += _pck_add_import_target(packer, abs_path)
+		entry = dir.get_next()
+	dir.list_dir_end()
+	return count
+
+
+## When a mod uses an imported file (texture, model, sound), also add the
+## imported result from .godot/imported so the scene still loads from the pack.
+static func _pck_add_import_target(packer: PCKPacker, import_path: String) -> int:
+	var text := FileAccess.get_file_as_string(import_path)
+	for raw_line: String in text.split("\n"):
+		var line := raw_line.strip_edges()
+		if not line.begins_with("path="):
+			continue
+		var target_res := line.substr(5).strip_edges().trim_prefix("\"").trim_suffix("\"")
+		if not target_res.begins_with("res://"):
+			continue
+		var target_abs := ProjectSettings.globalize_path(target_res)
+		if FileAccess.file_exists(target_abs):
+			packer.add_file(target_res, target_abs)
+			return 1
+	return 0

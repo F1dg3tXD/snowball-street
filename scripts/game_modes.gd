@@ -29,6 +29,20 @@ const TDM_KO_TARGET := 20
 const KOTH_TARGET := 20.0
 const CTF_CAPTURE_TARGET := 3
 
+## Largest multiplayer lobby. Every player gets one of these palettes, picked
+## from the player's sorted peer index so all peers show the same colours.
+const MAX_PLAYERS := 8
+const PLAYER_PALETTES: Array[Dictionary] = [
+	{"coat": Color("e63946"), "hat": Color("b5172b"), "scarf": Color("ffd166")},  # red
+	{"coat": Color("3a86ff"), "hat": Color("1d4ed8"), "scarf": Color("e0f2fe")},  # blue
+	{"coat": Color("2ec4b6"), "hat": Color("0f766e"), "scarf": Color("fef3c7")},  # teal
+	{"coat": Color("9b5de5"), "hat": Color("6d28d9"), "scarf": Color("fde68a")},  # purple
+	{"coat": Color("ff9f1c"), "hat": Color("c2410c"), "scarf": Color("e0f2fe")},  # orange
+	{"coat": Color("ff70a6"), "hat": Color("be185d"), "scarf": Color("e0f2fe")},  # pink
+	{"coat": Color("6a994e"), "hat": Color("3f6212"), "scarf": Color("fef9c3")},  # green
+	{"coat": Color("ffd166"), "hat": Color("b45309"), "scarf": Color("1d4ed8")},  # gold
+]
+
 const DESCRIPTIONS := {
 	INFINITE: "Endless streamed street. Survive waves of rival kids and run as far as you can.",
 	ARENA: "Free-area arena survival. Fight waves of rival kids around the whole map.",
@@ -130,6 +144,15 @@ static func round_title(id: String) -> String:
 
 static func team_for_index(index: int) -> int:
 	return TEAM_RED if (index % 2) == 0 else TEAM_BLUE
+
+
+## Coat/hat/scarf colours for a player's sorted peer index (0-7).
+static func player_palette(index: int) -> Dictionary:
+	return PLAYER_PALETTES[posmod(index, PLAYER_PALETTES.size())]
+
+
+static func player_color(index: int) -> Color:
+	return player_palette(index)["coat"] as Color
 
 
 static func team_name(team: int) -> String:

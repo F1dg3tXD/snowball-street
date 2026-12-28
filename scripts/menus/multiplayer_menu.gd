@@ -1,9 +1,12 @@
 extends Control
 ## Multiplayer menu + lobby for Snowball Street (WebRTC through the Tube addon).
 ## Setup view: username, create a session or join one with a 5-character
-## session ID. Lobby view: session ID + Copy button, roster, host-only map and
-## mode pickers (ffa, tdm, koth, ctf; only modes the map supports), Start Match
+## session ID. Lobby view: session ID + Copy button, roster (scrolling list for
+## up to 8 players, each with their synced colour dot), host-only map and mode
+## pickers (ffa, tdm, koth, ctf; only modes the map supports), Start Match
 ## (host) / waiting note. In team modes the roster shows each player's team.
+## The layout fits a 720 px tall canvas (the smallest canvas the stretch mode
+## gives) with margins on every side.
 ## On Net.match_started every peer runs Game.begin_multiplayer_match(map_id,
 ## mode_id), which loads main.tscn through the custom loading screen.
 
@@ -38,6 +41,7 @@ var _mode_controls: HBoxContainer
 var _prev_mode_button: Button
 var _next_mode_button: Button
 var _players_box: VBoxContainer
+var _players_scroll: ScrollContainer
 var _start_button: Button
 var _wait_label: Label
 var _lobby_hint: Label
@@ -87,21 +91,21 @@ func _build() -> void:
 	root_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_margin.add_theme_constant_override("margin_left", 44)
 	root_margin.add_theme_constant_override("margin_right", 44)
-	root_margin.add_theme_constant_override("margin_top", 24)
-	root_margin.add_theme_constant_override("margin_bottom", 16)
+	root_margin.add_theme_constant_override("margin_top", 12)
+	root_margin.add_theme_constant_override("margin_bottom", 10)
 
 	var page := VBoxContainer.new()
-	page.add_theme_constant_override("separation", 8)
+	page.add_theme_constant_override("separation", 6)
 	root_margin.add_child(page)
 
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 16)
 	page.add_child(header)
-	var title := MenuStyle.label("MULTIPLAYER", 52, MenuStyle.WHITE, Color("1d4fae"), 12)
+	var title := MenuStyle.label("MULTIPLAYER", 42, MenuStyle.WHITE, Color("1d4fae"), 10)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(title)
-	_back_button = MenuStyle.button("Back to Menu", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(220.0, 48.0), 21)
+	_back_button = MenuStyle.button("Back to Menu", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(200.0, 42.0), 19)
 	_back_button.name = "BackToMenuButton"
 	_back_button.pressed.connect(_on_back_pressed)
 	header.add_child(_back_button)
@@ -114,15 +118,15 @@ func _build() -> void:
 	panel.custom_minimum_size = Vector2(1040.0, 0.0)
 	center.add_child(panel)
 	var content := VBoxContainer.new()
-	content.add_theme_constant_override("separation", 10)
-	panel.add_child(MenuStyle.margin(content, 36, 24))
+	content.add_theme_constant_override("separation", 6)
+	panel.add_child(MenuStyle.margin(content, 28, 14))
 
 	_setup_view = _build_setup_view()
 	content.add_child(_setup_view)
 	_lobby_view = _build_lobby_view()
 	content.add_child(_lobby_view)
 
-	page.add_child(MenuStyle.label("D-pad: move    •    A / Enter: confirm    •    B / Esc: back", 16, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	page.add_child(MenuStyle.label("D-pad: move    •    A / Enter: confirm    •    B / Esc: back", 15, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 
 
 func _build_setup_view() -> VBoxContainer:
@@ -172,7 +176,7 @@ func _build_host_card() -> PanelContainer:
 	col.add_theme_constant_override("separation", 7)
 	card.add_child(MenuStyle.margin(col, 22, 14))
 	col.add_child(MenuStyle.label("CREATE A SESSION", 28, MenuStyle.SUNNY, MenuStyle.NAVY, 6))
-	var desc := MenuStyle.label("Open a session on this PC. Friends join with the 5-character session ID. Up to 6 snowball fighters. Pick the map and mode in the lobby.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	var desc := MenuStyle.label("Open a session on this PC. Friends join with the 5-character session ID. Up to 8 snowball fighters. Pick the map and mode in the lobby.", 16, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.custom_minimum_size = Vector2(0.0, 48.0)
 	col.add_child(desc)
@@ -199,7 +203,7 @@ func _build_host_card() -> PanelContainer:
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(spacer)
 
-	_host_button = MenuStyle.button("Create Session", MenuStyle.SUNNY, BUTTON_PRIMARY_BG, Vector2(0.0, 52.0), 24)
+	_host_button = MenuStyle.button("Create Session", MenuStyle.SUNNY, BUTTON_PRIMARY_BG, Vector2(0.0, 46.0), 22)
 	_host_button.name = "HostButton"
 	_host_button.pressed.connect(_on_host_pressed)
 	col.add_child(_host_button)
@@ -245,7 +249,7 @@ func _build_join_card() -> PanelContainer:
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(spacer)
 
-	_join_button = MenuStyle.button("Join Session", Color("2ec4b6"), BUTTON_JOIN_BG, Vector2(0.0, 52.0), 24)
+	_join_button = MenuStyle.button("Join Session", Color("2ec4b6"), BUTTON_JOIN_BG, Vector2(0.0, 46.0), 22)
 	_join_button.name = "JoinButton"
 	_join_button.disabled = true
 	_join_button.pressed.connect(_on_join_pressed)
@@ -256,118 +260,134 @@ func _build_join_card() -> PanelContainer:
 func _build_lobby_view() -> VBoxContainer:
 	var view := VBoxContainer.new()
 	view.name = "LobbyView"
-	view.add_theme_constant_override("separation", 10)
+	view.add_theme_constant_override("separation", 6)
 
 	var top := HBoxContainer.new()
 	view.add_child(top)
-	_count_label = MenuStyle.label("1 / 6 PLAYERS", 20, MenuStyle.ICE, MenuStyle.NAVY, 4)
+	_count_label = MenuStyle.label("1 / %d PLAYERS" % Net.MAX_PLAYERS, 17, MenuStyle.ICE, MenuStyle.NAVY, 4)
 	_count_label.name = "CountLabel"
 	_count_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(_count_label)
-	_lobby_hint = MenuStyle.label("", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_lobby_hint = MenuStyle.label("", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	_lobby_hint.name = "LobbyHint"
 	top.add_child(_lobby_hint)
 
-	var session_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	var session_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 16, 0)
 	view.add_child(session_panel)
 	var session_row := HBoxContainer.new()
-	session_row.add_theme_constant_override("separation", 14)
-	session_panel.add_child(MenuStyle.margin(session_row, 20, 8))
-	var session_caption := MenuStyle.label("SESSION ID", 21, MenuStyle.SUNNY, MenuStyle.NAVY, 5)
+	session_row.add_theme_constant_override("separation", 12)
+	session_panel.add_child(MenuStyle.margin(session_row, 18, 5))
+	var session_caption := MenuStyle.label("SESSION ID", 18, MenuStyle.SUNNY, MenuStyle.NAVY, 5)
 	session_caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	session_row.add_child(session_caption)
-	_session_label = MenuStyle.label("-----", 32, MenuStyle.WHITE, MenuStyle.NAVY, 6)
+	_session_label = MenuStyle.label("-----", 24, MenuStyle.WHITE, MenuStyle.NAVY, 6)
 	_session_label.name = "SessionIdLabel"
 	_session_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	session_row.add_child(_session_label)
-	_copy_button = MenuStyle.button("Copy", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(110.0, 42.0), 20)
+	_copy_button = MenuStyle.button("Copy", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(100.0, 34.0), 17)
 	_copy_button.name = "CopySessionButton"
 	_copy_button.pressed.connect(_on_copy_pressed)
 	session_row.add_child(_copy_button)
-	_copy_hint = MenuStyle.label("Share this ID with your friends.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_copy_hint = MenuStyle.label("Share this ID with your friends.", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	_copy_hint.name = "SessionHintLabel"
 	_copy_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_copy_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_copy_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_copy_hint.clip_text = true
 	session_row.add_child(_copy_hint)
 
-	var map_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	var map_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 16, 0)
 	view.add_child(map_panel)
 	var map_row := HBoxContainer.new()
-	map_row.add_theme_constant_override("separation", 12)
-	map_panel.add_child(MenuStyle.margin(map_row, 20, 10))
-	_map_label = MenuStyle.label("MAP:  SNOWBALL STREET", 28, MenuStyle.WHITE, MenuStyle.NAVY, 6)
+	map_row.add_theme_constant_override("separation", 10)
+	map_panel.add_child(MenuStyle.margin(map_row, 18, 6))
+	_map_label = MenuStyle.label("MAP:  SNOWBALL STREET", 22, MenuStyle.WHITE, MenuStyle.NAVY, 6)
 	_map_label.name = "LobbyMapLabel"
 	_map_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_map_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_map_label.clip_text = true
+	_map_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	map_row.add_child(_map_label)
 	_map_controls = HBoxContainer.new()
-	_map_controls.add_theme_constant_override("separation", 10)
+	_map_controls.add_theme_constant_override("separation", 8)
 	map_row.add_child(_map_controls)
-	_prev_map_button = MenuStyle.button("Prev Map", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_prev_map_button = MenuStyle.button("Prev Map", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(116.0, 34.0), 17)
 	_prev_map_button.name = "PrevMapButton"
 	_prev_map_button.pressed.connect(_on_map_step.bind(-1))
 	_map_controls.add_child(_prev_map_button)
-	_next_map_button = MenuStyle.button("Next Map", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_next_map_button = MenuStyle.button("Next Map", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(116.0, 34.0), 17)
 	_next_map_button.name = "NextMapButton"
 	_next_map_button.pressed.connect(_on_map_step.bind(1))
 	_map_controls.add_child(_next_map_button)
-	_map_hint_label = MenuStyle.label("The host picks the map.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_map_hint_label = MenuStyle.label("The host picks the map.", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	_map_hint_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	map_row.add_child(_map_hint_label)
 
 	# Mode row: Free For All, Team Deathmatch, King of the Hill, Capture the Flag.
-	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 16, 0)
 	view.add_child(mode_panel)
 	var mode_col := VBoxContainer.new()
-	mode_col.add_theme_constant_override("separation", 2)
-	mode_panel.add_child(MenuStyle.margin(mode_col, 20, 10))
+	mode_col.add_theme_constant_override("separation", 0)
+	mode_panel.add_child(MenuStyle.margin(mode_col, 18, 6))
 	var mode_heading_row := HBoxContainer.new()
-	mode_heading_row.add_theme_constant_override("separation", 12)
+	mode_heading_row.add_theme_constant_override("separation", 10)
 	mode_col.add_child(mode_heading_row)
-	_mode_label = MenuStyle.label("MODE:  FREE FOR ALL", 28, MenuStyle.WHITE, MenuStyle.NAVY, 6)
+	_mode_label = MenuStyle.label("MODE:  FREE FOR ALL", 22, MenuStyle.WHITE, MenuStyle.NAVY, 6)
 	_mode_label.name = "LobbyModeLabel"
 	_mode_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_mode_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mode_heading_row.add_child(_mode_label)
 	_mode_controls = HBoxContainer.new()
-	_mode_controls.add_theme_constant_override("separation", 10)
+	_mode_controls.add_theme_constant_override("separation", 8)
 	mode_heading_row.add_child(_mode_controls)
-	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(116.0, 34.0), 17)
 	_prev_mode_button.name = "PrevModeButton"
 	_prev_mode_button.pressed.connect(_on_mode_step.bind(-1))
 	_mode_controls.add_child(_prev_mode_button)
-	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(116.0, 34.0), 17)
 	_next_mode_button.name = "NextModeButton"
 	_next_mode_button.pressed.connect(_on_mode_step.bind(1))
 	_mode_controls.add_child(_next_mode_button)
-	_mode_desc_label = MenuStyle.label("", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_mode_desc_label = MenuStyle.label("", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	_mode_desc_label.name = "LobbyModeDescription"
 	_mode_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mode_col.add_child(_mode_desc_label)
 
-	var players_panel := MenuStyle.panel(Color(0.07, 0.14, 0.31, 0.82), Color(0.62, 0.85, 1.0, 0.25), 2, 18, 0)
+	# Roster: scrolls when all 8 players are in, so the buttons below stay on screen.
+	var players_panel := MenuStyle.panel(Color(0.07, 0.14, 0.31, 0.82), Color(0.62, 0.85, 1.0, 0.25), 2, 16, 0)
 	players_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	players_panel.custom_minimum_size = Vector2(0.0, 200.0)
-	view.add_child(players_panel)
+	players_panel.custom_minimum_size = Vector2(0.0, 140.0)
+	var players_pad := MenuStyle.margin(players_panel, 2, 2)
+	players_pad.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	view.add_child(players_pad)
+	players_pad.add_theme_constant_override("margin_left", 16)
+	players_pad.add_theme_constant_override("margin_right", 8)
+	_players_scroll = ScrollContainer.new()
+	_players_scroll.name = "PlayersScroll"
+	_players_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_players_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_players_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_players_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	players_pad.add_child(_players_scroll)
 	_players_box = VBoxContainer.new()
 	_players_box.name = "PlayersBox"
-	_players_box.add_theme_constant_override("separation", 6)
-	players_panel.add_child(MenuStyle.margin(_players_box, 22, 12))
+	_players_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_players_box.add_theme_constant_override("separation", 2)
+	_players_scroll.add_child(_players_box)
 
 	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 14)
+	actions.add_theme_constant_override("separation", 12)
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	view.add_child(actions)
-	_leave_button = MenuStyle.button("Leave Lobby", MenuStyle.ROSE, BUTTON_LEAVE_BG, Vector2(220.0, 52.0), 23)
+	_leave_button = MenuStyle.button("Leave Lobby", MenuStyle.ROSE, BUTTON_LEAVE_BG, Vector2(190.0, 42.0), 20)
 	_leave_button.name = "LeaveLobbyButton"
 	_leave_button.pressed.connect(_on_leave_lobby_pressed)
 	actions.add_child(_leave_button)
-	_start_button = MenuStyle.button("Start Match", MenuStyle.SUNNY, BUTTON_PRIMARY_BG, Vector2(260.0, 52.0), 24)
+	_start_button = MenuStyle.button("Start Match", MenuStyle.SUNNY, BUTTON_PRIMARY_BG, Vector2(230.0, 42.0), 21)
 	_start_button.name = "StartMatchButton"
 	_start_button.pressed.connect(_on_start_pressed)
 	actions.add_child(_start_button)
-	_wait_label = MenuStyle.label("Waiting for the host to start the match...", 19, MenuStyle.ICE, MenuStyle.NAVY, 4)
+	_wait_label = MenuStyle.label("Waiting for the host to start the match...", 16, MenuStyle.ICE, MenuStyle.NAVY, 4)
 	_wait_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	actions.add_child(_wait_label)
 	return view
@@ -469,26 +489,29 @@ func _refresh_lobby() -> void:
 		_lobby_hint.text = "Waiting for the host"
 	for child: Node in _players_box.get_children():
 		child.queue_free()
-	var palette: Array[Color] = [Color("3a86ff"), Color("2ec4b6"), Color("ffd166"), Color("ef476f"), Color("9b5de5"), Color("ff9f1c")]
 	var index := 0
 	for entry: Dictionary in list:
 		var team := GameModes.team_for_index(index) if GameModes.is_team_mode(Net.mode_id) else GameModes.TEAM_NONE
-		_players_box.add_child(_make_player_row(entry, palette[index % palette.size()], team))
+		# Colour dot uses the same 8-colour palette the match uses, picked from
+		# the player's place in the roster (sorted peer ids).
+		_players_box.add_child(_make_player_row(entry, GameModes.player_color(index), team))
 		index += 1
+	_players_scroll.scroll_vertical = 0
 
 
 func _make_player_row(entry: Dictionary, color: Color, team: int = GameModes.TEAM_NONE) -> HBoxContainer:
 	var id := int(entry.get("id", 0))
 	var row := HBoxContainer.new()
 	row.name = "PlayerRow%d" % id
-	row.add_theme_constant_override("separation", 12)
-	row.custom_minimum_size = Vector2(0.0, 36.0)
+	row.add_theme_constant_override("separation", 10)
+	row.custom_minimum_size = Vector2(0.0, 26.0)
 	var dot := Panel.new()
-	dot.custom_minimum_size = Vector2(16.0, 16.0)
+	dot.name = "ColorDot"
+	dot.custom_minimum_size = Vector2(13.0, 13.0)
 	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var dot_style := StyleBoxFlat.new()
 	dot_style.bg_color = color
-	dot_style.set_corner_radius_all(8)
+	dot_style.set_corner_radius_all(7)
 	dot.add_theme_stylebox_override("panel", dot_style)
 	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(dot)
@@ -496,13 +519,15 @@ func _make_player_row(entry: Dictionary, color: Color, team: int = GameModes.TEA
 	var text := str(entry.get("name", "Player"))
 	if host_player:
 		text += "   (Host)"
-	var name_label := MenuStyle.label(text, 25, MenuStyle.SUNNY if host_player else MenuStyle.WHITE, MenuStyle.NAVY, 5)
+	var name_label := MenuStyle.label(text, 19, MenuStyle.SUNNY if host_player else MenuStyle.WHITE, MenuStyle.NAVY, 5)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.clip_text = true
+	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(name_label)
 	if team >= 0:
-		row.add_child(MenuStyle.label("TEAM " + GameModes.team_name(team), 19, GameModes.team_color(team).lightened(0.35), MenuStyle.NAVY, 4))
+		row.add_child(MenuStyle.label("TEAM " + GameModes.team_name(team), 15, GameModes.team_color(team).lightened(0.35), MenuStyle.NAVY, 4))
 	if id == Net.my_id():
-		row.add_child(MenuStyle.label("YOU", 19, MenuStyle.ICE, MenuStyle.NAVY, 4))
+		row.add_child(MenuStyle.label("YOU", 15, MenuStyle.ICE, MenuStyle.NAVY, 4))
 	return row
 
 
