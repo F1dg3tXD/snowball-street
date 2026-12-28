@@ -1,0 +1,696 @@
+extends Control
+## Multiplayer menu + lobby for Snowball Street (WebRTC through the Tube addon).
+## Setup view: username, create a session or join one with a 5-character
+## session ID. Lobby view: session ID + Copy button, roster, host-only map and
+## mode pickers (ffa, tdm, koth, ctf; only modes the map supports), Start Match
+## (host) / waiting note. In team modes the roster shows each player's team.
+## On Net.match_started every peer runs Game.begin_multiplayer_match(map_id,
+## mode_id), which loads main.tscn through the custom loading screen.
+
+const NAVY_PANEL := MenuStyle.NAVY_PANEL
+const CARD_BG := Color(0.08, 0.16, 0.34, 0.82)
+const BUTTON_ICE_BG := Color(0.10, 0.20, 0.40, 0.95)
+const BUTTON_PRIMARY_BG := Color(0.15, 0.36, 0.74, 0.96)
+const BUTTON_JOIN_BG := Color(0.08, 0.42, 0.40, 0.96)
+const BUTTON_LEAVE_BG := Color(0.24, 0.11, 0.19, 0.95)
+
+var _setup_view: VBoxContainer
+var _lobby_view: VBoxContainer
+var _username_edit: LineEdit
+var _join_session_edit: LineEdit
+var _host_hint_label: Label
+var _turn_toggle: CheckButton
+var _status_label: Label
+var _host_button: Button
+var _join_button: Button
+var _count_label: Label
+var _session_label: Label
+var _copy_button: Button
+var _copy_hint: Label
+var _map_label: Label
+var _map_hint_label: Label
+var _map_controls: HBoxContainer
+var _prev_map_button: Button
+var _next_map_button: Button
+var _mode_label: Label
+var _mode_desc_label: Label
+var _mode_controls: HBoxContainer
+var _prev_mode_button: Button
+var _next_mode_button: Button
+var _players_box: VBoxContainer
+var _start_button: Button
+var _wait_label: Label
+var _lobby_hint: Label
+var _back_button: Button
+var _leave_button: Button
+var _busy := false
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	get_tree().auto_accept_quit = true
+	Game.mode = Game.Mode.MULTIPLAYER
+
+	MenuBackdrop.create(self, 2)
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.03, 0.07, 0.17, 0.66)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dim)
+	move_child(dim, 1)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_build()
+	_start_music()
+
+	Net.roster_changed.connect(_on_roster_changed)
+	Net.lobby_joined.connect(_on_lobby_joined)
+	Net.join_failed.connect(_on_join_failed)
+	Net.lobby_left.connect(_on_lobby_left)
+	Net.match_started.connect(_on_match_started)
+	Net.connection_lost.connect(_on_connection_lost)
+	Net.turn_ready.connect(_on_turn_ready)
+
+	if Net.in_lobby:
+		_show_lobby()
+	else:
+		_show_setup()
+
+
+# -- Construction -------------------------------------------------------------
+
+func _build() -> void:
+	var root_margin := MarginContainer.new()
+	add_child(root_margin)
+	root_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root_margin.add_theme_constant_override("margin_left", 44)
+	root_margin.add_theme_constant_override("margin_right", 44)
+	root_margin.add_theme_constant_override("margin_top", 24)
+	root_margin.add_theme_constant_override("margin_bottom", 16)
+
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 8)
+	root_margin.add_child(page)
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 16)
+	page.add_child(header)
+	var title := MenuStyle.label("MULTIPLAYER", 52, MenuStyle.WHITE, Color("1d4fae"), 12)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(title)
+	_back_button = MenuStyle.button("Back to Menu", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(220.0, 48.0), 21)
+	_back_button.name = "BackToMenuButton"
+	_back_button.pressed.connect(_on_back_pressed)
+	header.add_child(_back_button)
+
+	var center := CenterContainer.new()
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(center)
+
+	var panel := MenuStyle.panel(NAVY_PANEL, Color(0.62, 0.85, 1.0, 0.75), 4, 28)
+	panel.custom_minimum_size = Vector2(1040.0, 0.0)
+	center.add_child(panel)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 10)
+	panel.add_child(MenuStyle.margin(content, 36, 24))
+
+	_setup_view = _build_setup_view()
+	content.add_child(_setup_view)
+	_lobby_view = _build_lobby_view()
+	content.add_child(_lobby_view)
+
+	page.add_child(MenuStyle.label("D-pad: move    •    A / Enter: confirm    •    B / Esc: back", 16, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+
+
+func _build_setup_view() -> VBoxContainer:
+	var view := VBoxContainer.new()
+	view.name = "SetupView"
+	view.add_theme_constant_override("separation", 10)
+	view.add_child(MenuStyle.label("Set your name, then create a session or join one with a friend's session ID.", 20, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+
+	var name_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	view.add_child(name_panel)
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 14)
+	name_panel.add_child(MenuStyle.margin(name_row, 20, 10))
+	var name_caption := MenuStyle.label("YOUR NAME", 21, MenuStyle.SUNNY, MenuStyle.NAVY, 5)
+	name_caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	name_row.add_child(name_caption)
+	_username_edit = LineEdit.new()
+	_username_edit.name = "UsernameEdit"
+	_username_edit.max_length = 16
+	_username_edit.placeholder_text = Game.DEFAULT_USERNAME
+	_username_edit.text = Game.username
+	_username_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	MenuStyle.style_line_edit(_username_edit, 320.0)
+	name_row.add_child(_username_edit)
+	var name_note := MenuStyle.label("Shown in the lobby and on the scoreboard.", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	name_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	name_row.add_child(name_note)
+
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation", 18)
+	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	view.add_child(columns)
+	columns.add_child(_build_host_card())
+	columns.add_child(_build_join_card())
+
+	_status_label = MenuStyle.label("", 18, MenuStyle.SUNNY, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_status_label.name = "StatusLabel"
+	_status_label.custom_minimum_size = Vector2(0.0, 26.0)
+	view.add_child(_status_label)
+	return view
+
+
+func _build_host_card() -> PanelContainer:
+	var card := MenuStyle.panel(CARD_BG, Color(0.62, 0.85, 1.0, 0.28), 2, 18, 0)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 7)
+	card.add_child(MenuStyle.margin(col, 22, 14))
+	col.add_child(MenuStyle.label("CREATE A SESSION", 28, MenuStyle.SUNNY, MenuStyle.NAVY, 6))
+	var desc := MenuStyle.label("Open a session on this PC. Friends join with the 5-character session ID. Up to 6 snowball fighters. Pick the map and mode in the lobby.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.custom_minimum_size = Vector2(0.0, 48.0)
+	col.add_child(desc)
+
+	_host_hint_label = MenuStyle.label("The session ID and a Copy button appear in the lobby.", 17, MenuStyle.ICE, MenuStyle.NAVY, 4)
+	_host_hint_label.name = "HostHintLabel"
+	_host_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_host_hint_label.custom_minimum_size = Vector2(0.0, 48.0)
+	col.add_child(_host_hint_label)
+
+	_turn_toggle = CheckButton.new()
+	_turn_toggle.name = "TurnToggle"
+	_turn_toggle.text = "Use relay (TURN) for strict networks"
+	_turn_toggle.button_pressed = Net.turn_enabled
+	_turn_toggle.add_theme_font_size_override("font_size", 17)
+	for color_name: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		_turn_toggle.add_theme_color_override(color_name, MenuStyle.ICE)
+	_turn_toggle.add_theme_color_override("font_outline_color", MenuStyle.NAVY)
+	_turn_toggle.add_theme_constant_override("outline_size", 4)
+	_turn_toggle.toggled.connect(_on_turn_toggled)
+	col.add_child(_turn_toggle)
+
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(spacer)
+
+	_host_button = MenuStyle.button("Create Session", MenuStyle.SUNNY, BUTTON_PRIMARY_BG, Vector2(0.0, 52.0), 24)
+	_host_button.name = "HostButton"
+	_host_button.pressed.connect(_on_host_pressed)
+	col.add_child(_host_button)
+	return card
+
+
+func _build_join_card() -> PanelContainer:
+	var card := MenuStyle.panel(CARD_BG, Color(0.62, 0.85, 1.0, 0.28), 2, 18, 0)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 7)
+	card.add_child(MenuStyle.margin(col, 22, 14))
+	col.add_child(MenuStyle.label("JOIN A SESSION", 28, MenuStyle.SUNNY, MenuStyle.NAVY, 6))
+	var desc := MenuStyle.label("Type the 5-character session ID from the host. Letters and numbers only.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.custom_minimum_size = Vector2(0.0, 48.0)
+	col.add_child(desc)
+
+	var id_row := HBoxContainer.new()
+	id_row.add_theme_constant_override("separation", 10)
+	id_row.custom_minimum_size = Vector2(0.0, 48.0)
+	col.add_child(id_row)
+	var id_caption := MenuStyle.label("Session ID", 19, MenuStyle.WHITE, MenuStyle.NAVY, 4)
+	id_caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	id_row.add_child(id_caption)
+	_join_session_edit = LineEdit.new()
+	_join_session_edit.name = "JoinSessionEdit"
+	_join_session_edit.text = ""
+	_join_session_edit.placeholder_text = "ABCDE"
+	_join_session_edit.max_length = 5
+	_join_session_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	MenuStyle.style_line_edit(_join_session_edit, 220.0)
+	_join_session_edit.custom_minimum_size = Vector2(220.0, 46.0)
+	_join_session_edit.text_changed.connect(_on_join_text_changed)
+	id_row.add_child(_join_session_edit)
+
+	var id_note := MenuStyle.label("Ask the host for the ID shown in their lobby.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	id_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	id_note.custom_minimum_size = Vector2(0.0, 48.0)
+	col.add_child(id_note)
+
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(spacer)
+
+	_join_button = MenuStyle.button("Join Session", Color("2ec4b6"), BUTTON_JOIN_BG, Vector2(0.0, 52.0), 24)
+	_join_button.name = "JoinButton"
+	_join_button.disabled = true
+	_join_button.pressed.connect(_on_join_pressed)
+	col.add_child(_join_button)
+	return card
+
+
+func _build_lobby_view() -> VBoxContainer:
+	var view := VBoxContainer.new()
+	view.name = "LobbyView"
+	view.add_theme_constant_override("separation", 10)
+
+	var top := HBoxContainer.new()
+	view.add_child(top)
+	_count_label = MenuStyle.label("1 / 6 PLAYERS", 20, MenuStyle.ICE, MenuStyle.NAVY, 4)
+	_count_label.name = "CountLabel"
+	_count_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(_count_label)
+	_lobby_hint = MenuStyle.label("", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_lobby_hint.name = "LobbyHint"
+	top.add_child(_lobby_hint)
+
+	var session_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	view.add_child(session_panel)
+	var session_row := HBoxContainer.new()
+	session_row.add_theme_constant_override("separation", 14)
+	session_panel.add_child(MenuStyle.margin(session_row, 20, 8))
+	var session_caption := MenuStyle.label("SESSION ID", 21, MenuStyle.SUNNY, MenuStyle.NAVY, 5)
+	session_caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	session_row.add_child(session_caption)
+	_session_label = MenuStyle.label("-----", 32, MenuStyle.WHITE, MenuStyle.NAVY, 6)
+	_session_label.name = "SessionIdLabel"
+	_session_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	session_row.add_child(_session_label)
+	_copy_button = MenuStyle.button("Copy", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(110.0, 42.0), 20)
+	_copy_button.name = "CopySessionButton"
+	_copy_button.pressed.connect(_on_copy_pressed)
+	session_row.add_child(_copy_button)
+	_copy_hint = MenuStyle.label("Share this ID with your friends.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_copy_hint.name = "SessionHintLabel"
+	_copy_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_copy_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_copy_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	session_row.add_child(_copy_hint)
+
+	var map_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	view.add_child(map_panel)
+	var map_row := HBoxContainer.new()
+	map_row.add_theme_constant_override("separation", 12)
+	map_panel.add_child(MenuStyle.margin(map_row, 20, 10))
+	_map_label = MenuStyle.label("MAP:  SNOWBALL STREET", 28, MenuStyle.WHITE, MenuStyle.NAVY, 6)
+	_map_label.name = "LobbyMapLabel"
+	_map_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_map_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	map_row.add_child(_map_label)
+	_map_controls = HBoxContainer.new()
+	_map_controls.add_theme_constant_override("separation", 10)
+	map_row.add_child(_map_controls)
+	_prev_map_button = MenuStyle.button("Prev Map", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_prev_map_button.name = "PrevMapButton"
+	_prev_map_button.pressed.connect(_on_map_step.bind(-1))
+	_map_controls.add_child(_prev_map_button)
+	_next_map_button = MenuStyle.button("Next Map", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_next_map_button.name = "NextMapButton"
+	_next_map_button.pressed.connect(_on_map_step.bind(1))
+	_map_controls.add_child(_next_map_button)
+	_map_hint_label = MenuStyle.label("The host picks the map.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_map_hint_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	map_row.add_child(_map_hint_label)
+
+	# Mode row: Free For All, Team Deathmatch, King of the Hill, Capture the Flag.
+	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	view.add_child(mode_panel)
+	var mode_col := VBoxContainer.new()
+	mode_col.add_theme_constant_override("separation", 2)
+	mode_panel.add_child(MenuStyle.margin(mode_col, 20, 10))
+	var mode_heading_row := HBoxContainer.new()
+	mode_heading_row.add_theme_constant_override("separation", 12)
+	mode_col.add_child(mode_heading_row)
+	_mode_label = MenuStyle.label("MODE:  FREE FOR ALL", 28, MenuStyle.WHITE, MenuStyle.NAVY, 6)
+	_mode_label.name = "LobbyModeLabel"
+	_mode_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mode_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mode_heading_row.add_child(_mode_label)
+	_mode_controls = HBoxContainer.new()
+	_mode_controls.add_theme_constant_override("separation", 10)
+	mode_heading_row.add_child(_mode_controls)
+	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_prev_mode_button.name = "PrevModeButton"
+	_prev_mode_button.pressed.connect(_on_mode_step.bind(-1))
+	_mode_controls.add_child(_prev_mode_button)
+	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(130.0, 44.0), 20)
+	_next_mode_button.name = "NextModeButton"
+	_next_mode_button.pressed.connect(_on_mode_step.bind(1))
+	_mode_controls.add_child(_next_mode_button)
+	_mode_desc_label = MenuStyle.label("", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_mode_desc_label.name = "LobbyModeDescription"
+	_mode_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mode_col.add_child(_mode_desc_label)
+
+	var players_panel := MenuStyle.panel(Color(0.07, 0.14, 0.31, 0.82), Color(0.62, 0.85, 1.0, 0.25), 2, 18, 0)
+	players_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	players_panel.custom_minimum_size = Vector2(0.0, 200.0)
+	view.add_child(players_panel)
+	_players_box = VBoxContainer.new()
+	_players_box.name = "PlayersBox"
+	_players_box.add_theme_constant_override("separation", 6)
+	players_panel.add_child(MenuStyle.margin(_players_box, 22, 12))
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 14)
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	view.add_child(actions)
+	_leave_button = MenuStyle.button("Leave Lobby", MenuStyle.ROSE, BUTTON_LEAVE_BG, Vector2(220.0, 52.0), 23)
+	_leave_button.name = "LeaveLobbyButton"
+	_leave_button.pressed.connect(_on_leave_lobby_pressed)
+	actions.add_child(_leave_button)
+	_start_button = MenuStyle.button("Start Match", MenuStyle.SUNNY, BUTTON_PRIMARY_BG, Vector2(260.0, 52.0), 24)
+	_start_button.name = "StartMatchButton"
+	_start_button.pressed.connect(_on_start_pressed)
+	actions.add_child(_start_button)
+	_wait_label = MenuStyle.label("Waiting for the host to start the match...", 19, MenuStyle.ICE, MenuStyle.NAVY, 4)
+	_wait_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	actions.add_child(_wait_label)
+	return view
+
+
+func _start_music() -> void:
+	var player := AudioStreamPlayer.new()
+	player.name = "MenuMusic"
+	player.bus = "Music" if AudioServer.get_bus_index("Music") != -1 else "Master"
+	player.stream = GameAudio.make_menu_music()
+	player.volume_db = -9.0
+	add_child(player)
+	player.play()
+
+
+# -- View switching -----------------------------------------------------------
+
+func _show_setup() -> void:
+	_setup_view.visible = true
+	_lobby_view.visible = false
+	if not _busy:
+		_username_edit.text = Game.username
+	_refresh_join_button()
+	if is_inside_tree():
+		_username_edit.grab_focus.call_deferred()
+		_username_edit.caret_column = _username_edit.text.length()
+
+
+func _show_lobby() -> void:
+	_setup_view.visible = false
+	_lobby_view.visible = true
+	_refresh_lobby()
+	if not is_inside_tree():
+		return
+	if Net.is_host:
+		if _start_button.disabled:
+			_next_map_button.grab_focus.call_deferred()
+		else:
+			_start_button.grab_focus.call_deferred()
+	else:
+		_leave_button.grab_focus.call_deferred()
+
+
+func _set_busy(value: bool) -> void:
+	_busy = value
+	_host_button.disabled = value
+	_username_edit.editable = not value
+	_turn_toggle.disabled = value
+	_refresh_join_button()
+	if value and is_inside_tree() and _back_button != null:
+		# Keep B / Esc working while a request runs: a focused LineEdit would
+		# keep those keys for text editing.
+		_back_button.grab_focus.call_deferred()
+
+
+func _refresh_join_button() -> void:
+	if _join_button == null or _join_session_edit == null:
+		return
+	_join_button.disabled = _busy or _join_session_edit.text.strip_edges() == ""
+
+
+func _set_status(text: String, is_error: bool) -> void:
+	_status_label.text = text
+	_status_label.add_theme_color_override("font_color", MenuStyle.ROSE if is_error else MenuStyle.SUNNY)
+
+
+func _copy_session_id() -> bool:
+	if Net.session_id == "":
+		return false
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		return false
+	DisplayServer.clipboard_set(Net.session_id)
+	return true
+
+
+func _refresh_lobby() -> void:
+	if not Net.in_lobby:
+		return
+	_session_label.text = Net.session_id if Net.session_id != "" else "-----"
+	var list: Array[Dictionary] = Net.get_player_list()
+	_count_label.text = "%d / %d PLAYERS" % [list.size(), Net.MAX_PLAYERS]
+	_map_label.text = "MAP:  " + GameMaps.display_name(Net.map_id).to_upper()
+	_map_controls.visible = Net.is_host
+	_map_hint_label.visible = not Net.is_host
+	var modes := _modes_for_current_map()
+	var mode_index := modes.find(Net.mode_id)
+	_mode_label.text = "MODE:  " + GameModes.display_name(Net.mode_id).to_upper()
+	_mode_controls.visible = Net.is_host
+	if Net.is_host and modes.size() > 1:
+		_mode_desc_label.text = "%s  (Mode %d of %d)" % [GameModes.description(Net.mode_id), maxi(0, mode_index) + 1, modes.size()]
+	else:
+		_mode_desc_label.text = GameModes.description(Net.mode_id)
+	_wait_label.visible = not Net.is_host
+	_start_button.visible = Net.is_host
+	_start_button.disabled = list.size() < 2
+	if Net.is_host:
+		_lobby_hint.text = "Waiting for at least one more player..." if list.size() < 2 else "Everyone in? Start the match!"
+	else:
+		_lobby_hint.text = "Waiting for the host"
+	for child: Node in _players_box.get_children():
+		child.queue_free()
+	var palette: Array[Color] = [Color("3a86ff"), Color("2ec4b6"), Color("ffd166"), Color("ef476f"), Color("9b5de5"), Color("ff9f1c")]
+	var index := 0
+	for entry: Dictionary in list:
+		var team := GameModes.team_for_index(index) if GameModes.is_team_mode(Net.mode_id) else GameModes.TEAM_NONE
+		_players_box.add_child(_make_player_row(entry, palette[index % palette.size()], team))
+		index += 1
+
+
+func _make_player_row(entry: Dictionary, color: Color, team: int = GameModes.TEAM_NONE) -> HBoxContainer:
+	var id := int(entry.get("id", 0))
+	var row := HBoxContainer.new()
+	row.name = "PlayerRow%d" % id
+	row.add_theme_constant_override("separation", 12)
+	row.custom_minimum_size = Vector2(0.0, 36.0)
+	var dot := Panel.new()
+	dot.custom_minimum_size = Vector2(16.0, 16.0)
+	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var dot_style := StyleBoxFlat.new()
+	dot_style.bg_color = color
+	dot_style.set_corner_radius_all(8)
+	dot.add_theme_stylebox_override("panel", dot_style)
+	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(dot)
+	var host_player := id == 1
+	var text := str(entry.get("name", "Player"))
+	if host_player:
+		text += "   (Host)"
+	var name_label := MenuStyle.label(text, 25, MenuStyle.SUNNY if host_player else MenuStyle.WHITE, MenuStyle.NAVY, 5)
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(name_label)
+	if team >= 0:
+		row.add_child(MenuStyle.label("TEAM " + GameModes.team_name(team), 19, GameModes.team_color(team).lightened(0.35), MenuStyle.NAVY, 4))
+	if id == Net.my_id():
+		row.add_child(MenuStyle.label("YOU", 19, MenuStyle.ICE, MenuStyle.NAVY, 4))
+	return row
+
+
+# -- Net signals --------------------------------------------------------------
+
+func _on_roster_changed() -> void:
+	if Net.in_lobby:
+		if not _lobby_view.visible:
+			_show_lobby()
+		_refresh_lobby()
+
+
+func _on_lobby_joined() -> void:
+	_set_busy(false)
+	_set_status("", false)
+	if Net.is_host:
+		var copied := _copy_session_id()
+		_copy_hint.text = "Session ID copied. Share it with your friends." if copied else "Share this ID with your friends."
+	else:
+		_copy_hint.text = "Share this ID with your friends."
+	_show_lobby()
+
+
+func _on_join_failed(reason: String) -> void:
+	_set_busy(false)
+	_show_setup()
+	_set_status(reason, true)
+
+
+func _on_lobby_left() -> void:
+	if is_inside_tree() and _setup_view != null and _lobby_view.visible:
+		_set_busy(false)
+		_show_setup()
+
+
+func _on_match_started(map_id: String, mode_id: String, _by_host: bool) -> void:
+	Game.begin_multiplayer_match(map_id, mode_id)
+
+
+func _on_connection_lost(_reason: String) -> void:
+	# Match losses are handled by the game scene itself.
+	if not Net.in_match:
+		_set_busy(false)
+		_show_setup()
+
+
+func _on_turn_ready(ok: bool) -> void:
+	if not Net.turn_enabled:
+		return
+	if ok:
+		_set_status("Relay server ready. You can create the session now.", false)
+	else:
+		_set_status("No relay server available. You can still create a session.", true)
+
+
+# -- Button handlers ----------------------------------------------------------
+
+func _apply_username() -> void:
+	Game.set_username(_username_edit.text)
+	_username_edit.text = Game.username
+
+
+func _on_join_text_changed(new_text: String) -> void:
+	# Same as the tutorial: session IDs are typed in upper case.
+	var upper := new_text.to_upper()
+	if _join_session_edit.text != upper:
+		var caret := _join_session_edit.caret_column
+		_join_session_edit.text = upper
+		_join_session_edit.caret_column = caret
+	_refresh_join_button()
+
+
+func _on_turn_toggled(pressed: bool) -> void:
+	Net.set_turn_enabled(pressed)
+	if pressed:
+		_set_status("Fetching relay server...", false)
+	else:
+		_set_status("", false)
+
+
+func _on_host_pressed() -> void:
+	if _busy:
+		return
+	_apply_username()
+	_set_busy(true)
+	_set_status("Creating session...", false)
+	var err := Net.host_game(Game.username)
+	if err != "":
+		_set_busy(false)
+		_set_status(err, true)
+
+
+func _on_join_pressed() -> void:
+	if _busy:
+		return
+	_apply_username()
+	var raw := _join_session_edit.text.strip_edges().to_upper()
+	if raw.is_empty():
+		_set_status("Enter the session ID from the host.", true)
+		return
+	if raw.length() != 5:
+		_set_status("Session IDs have 5 characters (A-Z and 1-9).", true)
+		return
+	if not Net.is_session_id_format_valid(raw):
+		_set_status("Session IDs use only A-Z and 1-9 (no 0 or O).", true)
+		return
+	_set_busy(true)
+	_set_status("Joining session %s..." % raw, false)
+	var err := Net.join_game(raw, Game.username)
+	if err != "":
+		_set_busy(false)
+		_set_status(err, true)
+
+
+func _on_copy_pressed() -> void:
+	if _copy_session_id():
+		_copy_hint.text = "Copied!"
+	else:
+		_copy_hint.text = "Copy is not available on this display."
+
+
+## Multiplayer modes this map can play (built-in arena maps support all four).
+func _modes_for_current_map() -> Array[String]:
+	var out: Array[String] = []
+	for candidate: String in GameModes.MULTIPLAYER_MODES:
+		if GameMaps.supports_mode(Net.map_id, candidate):
+			out.append(candidate)
+	if out.is_empty():
+		out.assign(GameModes.MULTIPLAYER_MODES)
+	return out
+
+
+func _on_map_step(step: int) -> void:
+	if not Net.is_host:
+		return
+	# Step through the maps that can play the current mode.
+	var order := GameMaps.maps_for_mode(Net.mode_id)
+	if order.is_empty():
+		order = GameMaps.ids()
+	if order.is_empty():
+		return
+	var idx := order.find(GameMaps.normalize(Net.map_id))
+	idx = (idx + step + order.size()) % order.size()
+	Net.set_map(order[idx])
+
+
+func _on_mode_step(step: int) -> void:
+	if not Net.is_host:
+		return
+	var modes := _modes_for_current_map()
+	if modes.size() < 2:
+		return
+	var idx := maxi(0, modes.find(Net.mode_id))
+	idx = (idx + step + modes.size()) % modes.size()
+	Net.set_mode(modes[idx])
+
+
+func _on_start_pressed() -> void:
+	if not Net.is_host or not Net.in_lobby:
+		return
+	if Net.get_player_list().size() < 2:
+		return
+	Net.start_match()
+
+
+func _on_leave_lobby_pressed() -> void:
+	if Net.in_lobby:
+		Net.leave_game()
+	_set_busy(false)
+	_set_status("", false)
+	_show_setup()
+
+
+func _on_back_pressed() -> void:
+	if Net.in_lobby or _busy:
+		Net.leave_game()
+	_set_busy(false)
+	Game.goto_menu()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not (event.is_action_pressed("ui_cancel") or event.is_action_pressed("button_b")):
+		return
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		# Let the text field keep B / Esc while the player is typing.
+		return
+	get_viewport().set_input_as_handled()
+	if _lobby_view != null and _lobby_view.visible:
+		_on_leave_lobby_pressed()
+	else:
+		_on_back_pressed()

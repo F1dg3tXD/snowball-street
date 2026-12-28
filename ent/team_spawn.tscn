@@ -1,0 +1,41 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://ent/team_spawn.gd" id="1_script"]
+
+[sub_resource type="CylinderShape3D" id="shape_pad"]
+height = 0.2
+radius = 0.8
+
+[sub_resource type="StandardMaterial3D" id="mat_pad"]
+transparency = 1
+shading_mode = 0
+albedo_color = Color(0.9, 0.22, 0.27, 0.55)
+
+[sub_resource type="CylinderMesh" id="mesh_pad"]
+material = SubResource("mat_pad")
+top_radius = 0.75
+bottom_radius = 0.75
+height = 0.04
+
+[node name="TeamSpawn" type="Area3D"]
+script = ExtResource("1_script")
+
+[node name="Shape" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+shape = SubResource("shape_pad")
+
+[node name="Pad" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
+cast_shadow = 0
+mesh = SubResource("mesh_pad")
+
+[node name="Label" type="Label3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
+billboard = 1
+no_depth_test = true
+modulate = Color(1, 0.62, 0.65, 1)
+outline_modulate = Color(0.2, 0.05, 0.08, 1)
+text = "RED SPAWN"
+font_size = 44
+outline_size = 10
+pixel_size = 0.006

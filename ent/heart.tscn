@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://c053i41b3iq61"]
+
+[ext_resource type="PackedScene" uid="uid://utoff1s5gu1k" path="res://ent/Heart.glb" id="1_phu2g"]
+[ext_resource type="Script" uid="uid://cuastrlh5toyw" path="res://ent/heart.gd" id="2_l4n4s"]
+
+[node name="Heart" unique_id=627477448 instance=ExtResource("1_phu2g")]
+script = ExtResource("2_l4n4s")

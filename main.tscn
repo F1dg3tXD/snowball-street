@@ -1,0 +1,21 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_h2yge"]
+[ext_resource type="Script" path="res://scripts/camera_follow.gd" id="2_1bvp3"]
+[ext_resource type="Script" path="res://scripts/hud.gd" id="3_lquwl"]
+
+[node name="Main" type="Node3D" unique_id=614141823]
+script = ExtResource("1_h2yge")
+
+[node name="MainCamera" type="Camera3D" parent="." unique_id=2097779648]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 16.5, 11)
+current = true
+fov = 48.0
+script = ExtResource("2_1bvp3")
+
+[node name="World" type="Node3D" parent="." unique_id=495293145]
+
+[node name="Actors" type="Node3D" parent="." unique_id=2101191616]
+
+[node name="HUD" type="CanvasLayer" parent="." unique_id=1165221228]
+script = ExtResource("3_lquwl")

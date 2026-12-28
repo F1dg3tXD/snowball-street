@@ -1,0 +1,460 @@
+extends Control
+## Map picker overlay for the main menu (opened as a template sub-menu).
+## Shows one card per map from GameMaps (built-in arena maps and mod maps) with
+## a hand-drawn preview. A mode row switches the solo mode (Infinite Run or
+## Arena Survival); cards for maps that cannot play the mode are disabled.
+## Pressing an enabled card starts a solo run on that map and mode. Backing out
+## calls hide(), which emits Control's native "hidden" signal; the animated
+## main menu listens for that signal (template sub-menu contract) and restores
+## its buttons.
+
+signal map_chosen(map_id: String, mode_id: String)
+
+const CARD_SIZE := Vector2(304.0, 320.0)
+const COVER_WORDS := {
+	"snowbank": "Snowbanks",
+	"car": "Cars",
+	"bin": "Bins",
+	"bench": "Benches",
+	"fort": "Forts",
+	"gift": "Gifts",
+}
+
+var _buttons: Dictionary = {}
+var _card_footers: Dictionary = {}
+var _selected := "street"
+var _selected_mode := "infinite"
+var _chosen := false
+var _back_button: Button
+var _mode_label: Label
+var _mode_desc: Label
+var _prev_mode_button: Button
+var _next_mode_button: Button
+var _card_scroll: ScrollContainer
+
+
+## Miniature painted scene for each map (sky, hills, scenery, road, center
+## markings and snow drift) drawn with plain canvas primitives.
+class MapPreview extends Control:
+	var config: Dictionary = {}
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(0.0, 100.0)
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		if w < 16.0 or h < 16.0:
+			return
+		var sky_top := _cfg_color("sky_top", Color("5aa9ff"))
+		var sky_bottom := _cfg_color("sky_horizon", Color("d7edff"))
+		var ground := _cfg_color("ground", Color("eef6ff"))
+		var road := _cfg_color("road", Color("b6c8dd"))
+		var edge := _cfg_color("edge_line", Color("f8fbff"))
+		var accent := _cfg_color("accent", Color("3a86ff"))
+		var ix := 4.0
+		var iy := 4.0
+		var iw := w - 8.0
+		var ih := h - 8.0
+
+		var base := StyleBoxFlat.new()
+		base.bg_color = sky_bottom
+		base.set_corner_radius_all(14)
+		draw_style_box(base, Rect2(0.0, 0.0, w, h))
+
+		var horizon := iy + ih * 0.50
+		for i in 6:
+			var t0 := float(i) / 6.0
+			var t1 := float(i + 1) / 6.0
+			draw_rect(Rect2(ix, iy + (horizon - iy) * t0, iw, (horizon - iy) * (t1 - t0) + 1.0), sky_top.lerp(sky_bottom, t0))
+		# Distant hills.
+		var hill := sky_bottom.lerp(Color("8fa8d8"), 0.45)
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(ix, horizon + 1.0), Vector2(ix + iw * 0.20, horizon - ih * 0.14),
+			Vector2(ix + iw * 0.42, horizon - ih * 0.03), Vector2(ix + iw * 0.68, horizon - ih * 0.13),
+			Vector2(ix + iw * 0.86, horizon - ih * 0.05), Vector2(ix + iw, horizon - ih * 0.10),
+			Vector2(ix + iw, horizon + 1.0),
+		]), hill)
+		# Snowy ground.
+		draw_rect(Rect2(ix, horizon, iw, iy + ih - horizon), ground)
+
+		# Scenery silhouettes sitting on the horizon.
+		var scenery := str(config.get("scenery", "street"))
+		if scenery == "park":
+			_draw_pine(ix + iw * 0.13, horizon + 4.0, ih * 0.40, Color("2f9270"))
+			_draw_pine(ix + iw * 0.29, horizon + 2.0, ih * 0.54, Color("3aa67f"))
+			_draw_pine(ix + iw * 0.88, horizon + 4.0, ih * 0.44, Color("2f9270"))
+			draw_set_transform(Vector2(ix + iw * 0.56, horizon + ih * 0.24), 0.0, Vector2(1.0, 0.36))
+			draw_circle(Vector2.ZERO, iw * 0.13, Color("a9dcf5"))
+			draw_circle(Vector2.ZERO, iw * 0.085, Color("d4f1ff"))
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		elif scenery == "plaza":
+			_draw_stall(ix + iw * 0.06, horizon + 2.0, iw * 0.19, ih * 0.34, Color("ffe08a"), Color("e63946"))
+			_draw_stall(ix + iw * 0.74, horizon + 2.0, iw * 0.19, ih * 0.36, Color("ffd6a5"), Color("2ec4b6"))
+			for i in 7:
+				var f := float(i) / 6.0
+				var lx := ix + iw * (0.30 + 0.40 * f)
+				var ly := horizon - ih * 0.36 - sin(f * PI) * ih * 0.09
+				draw_circle(Vector2(lx, ly), 2.4, Color("fff3c4"))
+		else:
+			_draw_house(ix + iw * 0.06, horizon + 2.0, iw * 0.23, ih * 0.34)
+			_draw_pine(ix + iw * 0.82, horizon + 3.0, ih * 0.42, Color("2f9270"))
+			_draw_pine(ix + iw * 0.93, horizon + 4.0, ih * 0.30, Color("3aa67f"))
+
+		# Road band with the map's center marking style.
+		var road_y := horizon + ih * 0.10
+		var road_h := ih * 0.25
+		draw_rect(Rect2(ix, road_y, iw, road_h), road)
+		draw_rect(Rect2(ix, road_y, iw, 1.5), edge)
+		draw_rect(Rect2(ix, road_y + road_h - 1.5, iw, 1.5), edge)
+		var style := str(config.get("center_style", "dashes"))
+		if style == "ice":
+			var ribbon := StyleBoxFlat.new()
+			ribbon.bg_color = Color(0.80, 0.94, 1.0, 0.92)
+			ribbon.border_color = Color(1.0, 1.0, 1.0, 0.85)
+			ribbon.set_border_width_all(1)
+			ribbon.set_corner_radius_all(int(road_h * 0.3))
+			draw_style_box(ribbon, Rect2(ix + iw * 0.05, road_y + road_h * 0.24, iw * 0.9, road_h * 0.52))
+			draw_rect(Rect2(ix + iw * 0.22, road_y + road_h * 0.40, iw * 0.16, 1.6), Color(1.0, 1.0, 1.0, 0.9))
+			draw_rect(Rect2(ix + iw * 0.58, road_y + road_h * 0.56, iw * 0.2, 1.6), Color(1.0, 1.0, 1.0, 0.9))
+		elif style == "pavers":
+			for row in 2:
+				for col in 8:
+					var px := ix + iw * (0.07 + float(col) * 0.108) + (iw * 0.05 if row == 1 else 0.0)
+					var py := road_y + road_h * (0.28 + float(row) * 0.30)
+					draw_rect(Rect2(px, py, iw * 0.075, road_h * 0.16), Color(1.0, 0.97, 0.92, 0.85))
+		else:
+			for i in 5:
+				draw_rect(Rect2(ix + iw * (0.08 + float(i) * 0.185), road_y + road_h * 0.5 - 1.4, iw * 0.10, road_h * 0.12), edge)
+
+		# Snow drift in front of the road.
+		var drift := StyleBoxFlat.new()
+		drift.bg_color = ground.lightened(0.25)
+		drift.corner_radius_bottom_left = 13
+		drift.corner_radius_bottom_right = 13
+		drift.corner_radius_top_left = 6
+		drift.corner_radius_top_right = 6
+		draw_style_box(drift, Rect2(2.0, iy + ih - ih * 0.15, w - 4.0, ih * 0.15))
+
+		var frame := StyleBoxFlat.new()
+		frame.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+		frame.border_color = Color(accent.r, accent.g, accent.b, 0.7)
+		frame.set_border_width_all(2)
+		frame.set_corner_radius_all(14)
+		draw_style_box(frame, Rect2(1.0, 1.0, w - 2.0, h - 2.0))
+
+	func _cfg_color(key: String, fallback: Color) -> Color:
+		var value: Variant = config.get(key, fallback)
+		if value is Color:
+			return value as Color
+		return fallback
+
+	func _draw_pine(x: float, base_y: float, tree_h: float, color: Color) -> void:
+		var trunk_h := tree_h * 0.16
+		draw_rect(Rect2(x - tree_h * 0.05, base_y - trunk_h, tree_h * 0.10, trunk_h), Color("8a5a3c"))
+		for tier in 3:
+			var f := float(tier) / 3.0
+			var half_w := tree_h * (0.24 - f * 0.055)
+			var y0 := base_y - trunk_h - tree_h * 0.74 * f
+			var y1 := y0 - tree_h * 0.36
+			draw_colored_polygon(PackedVector2Array([Vector2(x - half_w, y0), Vector2(x, y1), Vector2(x + half_w, y0)]), color)
+			var cap_w := half_w * 0.42
+			var cap_y := y0 - (y0 - y1) * 0.5
+			draw_colored_polygon(PackedVector2Array([Vector2(x - cap_w, cap_y), Vector2(x, y1), Vector2(x + cap_w, cap_y)]), Color("f6faff"))
+
+	func _draw_house(x: float, base_y: float, house_w: float, house_h: float) -> void:
+		var wall_h := house_h * 0.56
+		draw_rect(Rect2(x, base_y - wall_h, house_w, wall_h), Color("f4a6a0"))
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(x - house_w * 0.08, base_y - wall_h + 1.0),
+			Vector2(x + house_w * 0.5, base_y - house_h * 1.08),
+			Vector2(x + house_w * 1.08, base_y - wall_h + 1.0),
+		]), Color("d1495b"))
+		draw_rect(Rect2(x + house_w * 0.40, base_y - wall_h * 0.62, house_w * 0.20, wall_h * 0.62), Color("6b4226"))
+		draw_rect(Rect2(x + house_w * 0.12, base_y - wall_h * 0.82, house_w * 0.18, wall_h * 0.30), Color("ffe7a0"))
+		draw_rect(Rect2(x + house_w * 0.70, base_y - wall_h * 0.82, house_w * 0.18, wall_h * 0.30), Color("ffe7a0"))
+
+	func _draw_stall(x: float, base_y: float, stall_w: float, stall_h: float, body: Color, canopy: Color) -> void:
+		draw_rect(Rect2(x, base_y - stall_h * 0.62, stall_w, stall_h * 0.62), body)
+		draw_rect(Rect2(x + stall_w * 0.36, base_y - stall_h * 0.36, stall_w * 0.28, stall_h * 0.36), body.darkened(0.35))
+		var aw := stall_w * 1.12
+		var ax := x - stall_w * 0.06
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(ax + aw * 0.14, base_y - stall_h * 1.12),
+			Vector2(ax + aw * 0.86, base_y - stall_h * 1.12),
+			Vector2(ax + aw, base_y - stall_h * 0.62),
+			Vector2(ax, base_y - stall_h * 0.62),
+		]), canopy)
+		for i in 3:
+			var sx := ax + aw * (0.16 + 0.26 * float(i))
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(sx, base_y - stall_h * 1.12),
+				Vector2(sx + aw * 0.12, base_y - stall_h * 1.12),
+				Vector2(sx + aw * 0.16, base_y - stall_h * 0.62),
+				Vector2(sx + aw * 0.04, base_y - stall_h * 0.62),
+			]), Color("fff4e6"))
+		draw_circle(Vector2(x + stall_w * 0.5, base_y - stall_h * 1.24), 2.6, Color("ffd166"))
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	_build()
+
+
+## Called by the main menu after the picker is added. Focuses the last map.
+func setup(selected_id: String) -> void:
+	_selected = GameMaps.normalize(selected_id)
+	_focus_selected.call_deferred()
+
+
+func _build() -> void:
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.05, 0.14, 0.60)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var panel := MenuStyle.panel(MenuStyle.NAVY_PANEL, Color(0.62, 0.85, 1.0, 0.75), 4, 30)
+	center.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	panel.add_child(MenuStyle.margin(vbox, 40, 28))
+	vbox.add_child(MenuStyle.label("CHOOSE YOUR MAP", 52, MenuStyle.WHITE, Color("1d4fae"), 12, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Mod maps appear here too.", 20, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+
+	# Solo mode selector: Infinite Run or Arena Survival.
+	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
+	vbox.add_child(mode_panel)
+	var mode_col := VBoxContainer.new()
+	mode_col.add_theme_constant_override("separation", 2)
+	mode_panel.add_child(MenuStyle.margin(mode_col, 18, 8))
+	var mode_row := HBoxContainer.new()
+	mode_row.name = "ModeRow"
+	mode_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	mode_row.add_theme_constant_override("separation", 14)
+	mode_col.add_child(mode_row)
+	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(180.0, 42.0), 19)
+	_prev_mode_button.name = "PrevModeButton"
+	_prev_mode_button.pressed.connect(_cycle_mode.bind(-1))
+	mode_row.add_child(_prev_mode_button)
+	_mode_label = MenuStyle.label("MODE:  INFINITE RUN", 26, MenuStyle.SUNNY, MenuStyle.NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_mode_label.name = "ModeLabel"
+	_mode_label.custom_minimum_size = Vector2(360.0, 0.0)
+	_mode_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mode_row.add_child(_mode_label)
+	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(180.0, 42.0), 19)
+	_next_mode_button.name = "NextModeButton"
+	_next_mode_button.pressed.connect(_cycle_mode.bind(1))
+	mode_row.add_child(_next_mode_button)
+	_mode_desc = MenuStyle.label("", 16, MenuStyle.SOFT, MenuStyle.NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
+	_mode_desc.name = "ModeDescription"
+	mode_col.add_child(_mode_desc)
+
+	# Cards live in a horizontal scroll box so mod maps fit beside built-ins.
+	_card_scroll = ScrollContainer.new()
+	_card_scroll.name = "CardScroll"
+	_card_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_card_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_card_scroll.custom_minimum_size = Vector2(0.0, CARD_SIZE.y + 18.0)
+	_card_scroll.follow_focus = true
+	vbox.add_child(_card_scroll)
+	var cards := HBoxContainer.new()
+	cards.name = "Cards"
+	cards.alignment = BoxContainer.ALIGNMENT_CENTER
+	cards.add_theme_constant_override("separation", 18)
+	_card_scroll.add_child(cards)
+	for id: String in GameMaps.ids():
+		var card := _make_card(id)
+		cards.add_child(card)
+		_buttons[id] = card
+
+	var footer := HBoxContainer.new()
+	footer.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_child(footer)
+	_back_button = MenuStyle.button("Back", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(200.0, 46.0), 21)
+	_back_button.name = "BackButton"
+	_back_button.pressed.connect(_cancel)
+	footer.add_child(_back_button)
+	vbox.add_child(MenuStyle.label("D-pad: browse  •  A / Enter: start  •  Mode buttons: switch solo mode  •  B / Esc: back", 16, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	_refresh_mode_row()
+	_refresh_cards()
+
+
+func _make_card(id: String) -> Button:
+	var config := GameMaps.get_map(id)
+	var accent := GameMaps.color_of(config, "accent", Color("3a86ff"))
+	var button := Button.new()
+	button.name = "Card_" + id
+	button.custom_minimum_size = CARD_SIZE
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var base := MenuStyle.CARD_BG
+	for state: String in ["normal", "hover", "pressed", "focus", "disabled"]:
+		var sb := StyleBoxFlat.new()
+		sb.set_corner_radius_all(20)
+		sb.bg_color = base
+		sb.border_color = Color(accent.r, accent.g, accent.b, 0.55)
+		sb.set_border_width_all(2)
+		sb.shadow_color = Color(0.0, 0.03, 0.1, 0.35)
+		sb.shadow_size = 8
+		sb.shadow_offset = Vector2(0.0, 4.0)
+		if state == "hover":
+			sb.bg_color = base.lightened(0.08)
+			sb.border_color = accent
+		elif state == "pressed":
+			sb.bg_color = base.darkened(0.12)
+			sb.border_color = accent.lightened(0.2)
+		elif state == "focus":
+			sb.bg_color = base.lightened(0.10)
+			sb.border_color = MenuStyle.SUNNY
+			sb.set_border_width_all(5)
+		elif state == "disabled":
+			sb.bg_color = base.darkened(0.28)
+			sb.border_color = Color(accent.r, accent.g, accent.b, 0.18)
+		button.add_theme_stylebox_override(state, sb)
+	button.focus_entered.connect(func() -> void: _selected = id)
+	button.mouse_entered.connect(func() -> void:
+		if not button.disabled:
+			button.grab_focus()
+	)
+	button.pressed.connect(_choose.bind(id))
+
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 16)
+	pad.add_theme_constant_override("margin_right", 16)
+	pad.add_theme_constant_override("margin_top", 14)
+	pad.add_theme_constant_override("margin_bottom", 14)
+	pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button.add_child(pad)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pad.add_child(col)
+
+	var preview := MapPreview.new()
+	preview.name = "Preview"
+	preview.config = config
+	col.add_child(preview)
+
+	col.add_child(MenuStyle.label(str(config.get("name", id)), 27, MenuStyle.WHITE, MenuStyle.NAVY, 5))
+	col.add_child(MenuStyle.label("BY " + GameMaps.author_of(id).to_upper(), 12, Color("9fd8ff"), MenuStyle.NAVY, 3))
+
+	var tagline := MenuStyle.label(str(config.get("tagline", "")), 14, MenuStyle.SOFT, MenuStyle.NAVY, 2)
+	tagline.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tagline.max_lines_visible = 2
+	tagline.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	tagline.custom_minimum_size = Vector2(0.0, 38.0)
+	col.add_child(tagline)
+
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(spacer)
+
+	col.add_child(MenuStyle.label("COVER:  " + _cover_summary(config), 13, Color("b9d7f5"), MenuStyle.NAVY, 3))
+	var footer := MenuStyle.label("PLAY SOLO  »", 20, accent.lightened(0.25), MenuStyle.NAVY, 5)
+	col.add_child(footer)
+	_card_footers[id] = footer
+	return button
+
+
+func _cover_summary(config: Dictionary) -> String:
+	var words: Array[String] = []
+	var kinds: Variant = config.get("cover_kinds", {})
+	if kinds is Dictionary:
+		for key_variant: Variant in (kinds as Dictionary).keys():
+			var key := str(key_variant)
+			var word: String = str(COVER_WORDS.get(key, key.capitalize()))
+			words.append(word)
+			if words.size() >= 3:
+				break
+	return "  •  ".join(PackedStringArray(words))
+
+
+## Switch the solo mode (Infinite Run <-> Arena Survival).
+func _cycle_mode(step: int) -> void:
+	var modes: Array[String] = GameModes.SOLO_MODES
+	var idx := maxi(0, modes.find(_selected_mode))
+	idx = (idx + step + modes.size()) % modes.size()
+	_selected_mode = modes[idx]
+	_refresh_mode_row()
+	_refresh_cards()
+
+
+func _refresh_mode_row() -> void:
+	if _mode_label != null:
+		_mode_label.text = "MODE:  " + GameModes.display_name(_selected_mode).to_upper()
+	if _mode_desc != null:
+		var modes := GameMaps.maps_for_mode(_selected_mode)
+		_mode_desc.text = "%s  •  %d map%s ready" % [GameModes.description(_selected_mode), modes.size(), "" if modes.size() == 1 else "s"]
+
+
+## Enable cards that support the selected mode, disable the rest.
+func _refresh_cards() -> void:
+	for id_variant: Variant in _buttons.keys():
+		var id := str(id_variant)
+		var button := _buttons[id] as Button
+		if button == null:
+			continue
+		var ok := GameMaps.supports_mode(id, _selected_mode)
+		button.disabled = not ok
+		var footer := _card_footers.get(id) as Label
+		if footer != null:
+			footer.text = ("PLAY %s  »" % GameModes.display_name(_selected_mode).to_upper()) if ok else "NOT AVAILABLE IN THIS MODE"
+			footer.modulate.a = 1.0 if ok else 0.55
+	# If the focused card is now disabled, move focus to an enabled card.
+	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if focus_owner is Button and _buttons.values().has(focus_owner) and (focus_owner as Button).disabled:
+		_focus_selected.call_deferred()
+
+
+func _focus_selected() -> void:
+	if not is_inside_tree():
+		return
+	var button := _buttons.get(_selected) as Button
+	if button != null and not button.disabled:
+		button.grab_focus()
+		return
+	for id_variant: Variant in _buttons.keys():
+		var candidate := _buttons[str(id_variant)] as Button
+		if candidate != null and not candidate.disabled:
+			_selected = str(id_variant)
+			candidate.grab_focus()
+			return
+	if _back_button != null:
+		_back_button.grab_focus()
+
+
+func _choose(map_id: String) -> void:
+	if _chosen:
+		return
+	if not GameMaps.supports_mode(map_id, _selected_mode):
+		return
+	_chosen = true
+	map_chosen.emit(map_id, _selected_mode)
+
+
+func _cancel() -> void:
+	if _chosen:
+		return
+	_chosen = true
+	# Hiding emits the native CanvasItem "hidden" signal.
+	hide()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _chosen:
+		return
+	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("button_b"):
+		get_viewport().set_input_as_handled()
+		_cancel()

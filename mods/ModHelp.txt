@@ -1,0 +1,10 @@
+To make a modded map to be loaded, create a new folder in the mods folder to store the map assets and create a scene.
+Then create map.gd with this info.
+
+```
+MapName: "name of the map"
+MapAuthor: "name of the map creator"
+MapScene: "name of scene file in this mods folder"
+MapTypes: "infinite, arena, koth, ctf, tdm, ffa"
+MapPreview: "preview image of the map.png"
+```

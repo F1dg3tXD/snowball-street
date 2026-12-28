@@ -1,0 +1,231 @@
+class_name PauseMenu
+extends CanvasLayer
+## Pause menu opened with Start. Works in solo (the tree is paused by Main) and
+## in multiplayer (the match keeps running; Restart becomes hidden and Main
+## Menu becomes Leave Match). Buttons: Resume, Restart, Options, Main Menu /
+## Leave Match, Quit Game. The Options button opens the Maaack options window
+## (audio, video and input mapping).
+
+signal closed
+signal restart_requested
+signal main_menu_requested
+signal quit_requested
+
+const NAVY_PANEL := Color(0.06, 0.12, 0.27, 0.96)
+const ICE := Color("9fd8ff")
+const SUNNY := Color("ffd166")
+const WHITE := Color("f8fbff")
+const OPTIONS_SCENE := "res://menuExamples/scenes/windows/pause_menu_options_window.tscn"
+
+var _root: Control
+var _subtitle: Label
+var _resume_button: Button
+var _restart_button: Button
+var _options_button: Button
+var _main_button: Button
+var _quit_button: Button
+var _options_window: Node = null
+var _multiplayer := false
+
+
+func _ready() -> void:
+	layer = 40
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build()
+	visible = false
+
+
+func is_open() -> bool:
+	return visible
+
+
+func is_options_open() -> bool:
+	return _options_window != null and is_instance_valid(_options_window) and (_options_window as Control).visible
+
+
+func open(is_multiplayer: bool) -> void:
+	_multiplayer = is_multiplayer
+	_close_options()
+	_subtitle.text = "The match keeps running for everyone." if _multiplayer else "Take a snow break."
+	_restart_button.visible = not _multiplayer
+	_main_button.text = "Leave Match" if _multiplayer else "Main Menu"
+	visible = true
+	_resume_button.grab_focus()
+
+
+func close() -> void:
+	if not visible:
+		return
+	_close_options()
+	visible = false
+	closed.emit()
+
+
+func _close_options() -> void:
+	if _options_window != null and is_instance_valid(_options_window):
+		_options_window.queue_free()
+	_options_window = null
+
+
+# -- UI construction ----------------------------------------------------------
+
+func _label(text: String, font_size: int, color: Color, outline_color: Color = NAVY_PANEL, outline: int = 6, align: int = HORIZONTAL_ALIGNMENT_CENTER) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.horizontal_alignment = align
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_outline_color", outline_color)
+	l.add_theme_constant_override("outline_size", outline)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _panel_style(bg: Color, border: Color, border_w: int, radius: int) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.shadow_color = Color(0.0, 0.03, 0.1, 0.4)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0.0, 6.0)
+	return sb
+
+
+func _style_button(button: Button, accent: Color, base_bg: Color) -> void:
+	button.custom_minimum_size = Vector2(340.0, 54.0)
+	button.focus_mode = Control.FOCUS_ALL
+	button.add_theme_font_size_override("font_size", 24)
+	for state: String in ["normal", "hover", "pressed", "focus", "disabled"]:
+		var sb := StyleBoxFlat.new()
+		sb.set_corner_radius_all(14)
+		sb.content_margin_left = 18.0
+		sb.content_margin_right = 18.0
+		sb.content_margin_top = 8.0
+		sb.content_margin_bottom = 8.0
+		sb.bg_color = base_bg
+		sb.border_color = Color(accent.r, accent.g, accent.b, 0.35)
+		sb.set_border_width_all(2)
+		if state == "hover":
+			sb.bg_color = base_bg.lightened(0.12)
+			sb.border_color = accent
+		elif state == "pressed":
+			sb.bg_color = base_bg.darkened(0.15)
+			sb.border_color = accent
+		elif state == "focus":
+			sb.bg_color = base_bg.lightened(0.16)
+			sb.border_color = SUNNY
+			sb.set_border_width_all(4)
+		elif state == "disabled":
+			sb.bg_color = Color(base_bg.r, base_bg.g, base_bg.b, 0.45)
+			sb.border_color = Color(0.6, 0.7, 0.85, 0.2)
+		button.add_theme_stylebox_override(state, sb)
+	for color_name: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		button.add_theme_color_override(color_name, WHITE)
+	button.add_theme_color_override("font_disabled_color", Color(0.7, 0.78, 0.9, 0.5))
+
+
+func _make_button(text: String, accent: Color, base_bg: Color) -> Button:
+	var button := Button.new()
+	button.text = text
+	_style_button(button, accent, base_bg)
+	return button
+
+
+func _build() -> void:
+	_root = Control.new()
+	_root.name = "PauseRoot"
+	add_child(_root)
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.05, 0.14, 0.66)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	_root.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _panel_style(NAVY_PANEL, Color(0.62, 0.85, 1.0, 0.75), 4, 28))
+	center.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 44)
+	margin.add_theme_constant_override("margin_right", 44)
+	margin.add_theme_constant_override("margin_top", 30)
+	margin.add_theme_constant_override("margin_bottom", 30)
+	panel.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	margin.add_child(vbox)
+
+	vbox.add_child(_label("PAUSED", 68, WHITE, Color("1d4fae"), 14))
+	_subtitle = _label("Take a snow break.", 21, ICE, NAVY_PANEL, 4)
+	vbox.add_child(_subtitle)
+
+	var spacer_top := Control.new()
+	spacer_top.custom_minimum_size = Vector2(0.0, 4.0)
+	vbox.add_child(spacer_top)
+
+	_resume_button = _make_button("Resume", SUNNY, Color(0.13, 0.25, 0.48, 0.95))
+	_resume_button.pressed.connect(close)
+	vbox.add_child(_resume_button)
+
+	_restart_button = _make_button("Restart", ICE, Color(0.10, 0.20, 0.40, 0.95))
+	_restart_button.pressed.connect(func() -> void: restart_requested.emit())
+	vbox.add_child(_restart_button)
+
+	_options_button = _make_button("Options", ICE, Color(0.10, 0.20, 0.40, 0.95))
+	_options_button.pressed.connect(_open_options)
+	vbox.add_child(_options_button)
+
+	_main_button = _make_button("Main Menu", ICE, Color(0.10, 0.20, 0.40, 0.95))
+	_main_button.pressed.connect(func() -> void: main_menu_requested.emit())
+	vbox.add_child(_main_button)
+
+	_quit_button = _make_button("Quit Game", Color("ff8fa3"), Color(0.22, 0.10, 0.18, 0.95))
+	_quit_button.pressed.connect(func() -> void: quit_requested.emit())
+	vbox.add_child(_quit_button)
+
+	var hint := _label("START: resume    ESC: resume    D-pad: select    A: confirm", 16, Color("cfe3ff"), NAVY_PANEL, 4)
+	vbox.add_child(hint)
+
+
+func _open_options() -> void:
+	if _options_window != null and is_instance_valid(_options_window):
+		return
+	var packed: PackedScene = load(OPTIONS_SCENE) as PackedScene
+	if packed == null:
+		return
+	_options_window = packed.instantiate()
+	add_child(_options_window)
+	if _options_window.has_signal("closed"):
+		_options_window.connect("closed", _on_options_closed)
+
+
+func _on_options_closed() -> void:
+	_close_options()
+	if visible:
+		_resume_button.grab_focus()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or is_options_open():
+		return
+	# Keyboard Escape closes the menu. Gamepad Start closes it too; the menu
+	# template also maps Start to ui_cancel, so the Start button is matched
+	# directly and the keyboard check stays on Escape only. Enter is left to
+	# the focused button (ui_accept).
+	if event is InputEventKey and event.is_action_pressed("ui_cancel"):
+		close()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventJoypadButton and event.pressed and (event as InputEventJoypadButton).button_index == JOY_BUTTON_START:
+		close()
+		get_viewport().set_input_as_handled()
