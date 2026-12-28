@@ -146,6 +146,13 @@ class AcceptanceDriver extends Node:
 		# Keep the user's real mods folder out of the test run.
 		GameMaps.user_mods_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_mods")
 		DirAccess.make_dir_recursive_absolute(GameMaps.user_mods_dir_override)
+		# Keep the real player replays/highlights folders out of the test run.
+		ReplayStore.dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_replays")
+		ReplayStore.highlights_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_highlights")
+		_clean_dir_files(ReplayStore.dir_override)
+		_clean_dir_files(ReplayStore.highlights_dir_override)
+		DirAccess.make_dir_recursive_absolute(ReplayStore.dir_override)
+		DirAccess.make_dir_recursive_absolute(ReplayStore.highlights_dir_override)
 		await wait(0.25)
 		_test_config()
 		await _test_turn_relay()
@@ -158,7 +165,10 @@ class AcceptanceDriver extends Node:
 		await _test_round5_rules()
 		await _test_multiplayer_menu()
 		await _test_round5_ui()
+		await _test_round6()
 		# Restore the saved settings the tests changed.
+		ReplayStore.dir_override = ""
+		ReplayStore.highlights_dir_override = ""
 		GameMaps.user_mods_dir_override = ""
 		Game.set_username(_orig_username)
 		Game.set_last_map(_orig_map)
@@ -372,9 +382,10 @@ class AcceptanceDriver extends Node:
 			for child: Node in box.get_children():
 				if child is Button:
 					labels.append((child as Button).text)
-			check_eq(labels, ["Play Solo", "Multiplayer", "Mods", "Options", "Credits", "Exit"], "menu buttons in order")
+			check_eq(labels, ["Play Solo", "Multiplayer", "Mods", "Replays", "Options", "Credits", "Exit"], "menu buttons in order")
 			check_eq(str(box.get_child(1).name), "MultiplayerButton", "Multiplayer button sits right after Play Solo")
 			check_eq(str(box.get_child(2).name), "ModsButton", "Mods button sits right after Multiplayer")
+			check_eq(str(box.get_child(3).name), "ReplaysButton", "Replays button sits right after Mods")
 			var intro_done := await wait_until(func() -> bool: return not box.lock, 4.5)
 			check(intro_done, "intro animation finishes and unlocks the buttons")
 			await wait(0.35)
@@ -394,17 +405,20 @@ class AcceptanceDriver extends Node:
 			var tabs := win.find_child("MasterOptionsMenu", true, false) as TabContainer
 			check(tabs != null, "options window has a tab container")
 			if tabs != null:
-				check_eq(tabs.get_tab_count(), 4, "options has 4 tabs (one hidden)")
+				check_eq(tabs.get_tab_count(), 5, "options has 5 tabs (one hidden)")
 				check_eq(tabs.get_tab_title(0), "Controls", "input mapping tab title")
-				check_eq(tabs.get_tab_title(2), "Audio", "audio tab title")
-				check_eq(tabs.get_tab_title(3), "Video", "video tab title")
-				check(not tabs.is_tab_hidden(0) and not tabs.is_tab_hidden(2) and not tabs.is_tab_hidden(3), "Controls, Audio and Video tabs are shown")
+				check_eq(tabs.get_tab_title(2), "Controller", "controller layout tab title")
+				check_eq(tabs.get_tab_title(3), "Audio", "audio tab title")
+				check_eq(tabs.get_tab_title(4), "Video", "video tab title")
+				check(not tabs.is_tab_hidden(0) and not tabs.is_tab_hidden(2) and not tabs.is_tab_hidden(3) and not tabs.is_tab_hidden(4), "Controls, Controller, Audio and Video tabs are shown")
 				check(tabs.is_tab_hidden(1), "unused Inputs sensitivity tab stays hidden")
 				var controls := tabs.get_tab_control(0)
 				check(controls.find_children("*", "Button", true, false).size() >= 16, "input tab lists remappable actions with prompt icons")
-				var audio_tab := tabs.get_tab_control(2)
+				var controller_tab := tabs.get_tab_control(2)
+				check(controller_tab.find_children("*", "BaseButton", true, false).size() >= 3, "controller tab has layout choices")
+				var audio_tab := tabs.get_tab_control(3)
 				check(audio_tab.find_children("*", "Slider", true, false).size() >= 3, "audio tab has sliders for Master, Music and SFX")
-				var video_tab := tabs.get_tab_control(3)
+				var video_tab := tabs.get_tab_control(4)
 				check(video_tab.find_children("*", "BaseButton", true, false).size() >= 1, "video tab has video controls")
 			win.call("close")
 			await wait(0.6)
@@ -915,7 +929,7 @@ class AcceptanceDriver extends Node:
 		check(opts_open, "pause menu Options opens the options window")
 		if opts_open:
 			var tabs := (opts as Node).find_child("MasterOptionsMenu", true, false) as TabContainer
-			check(tabs != null and tabs.get_tab_count() == 4, "pause options window has the same tabs")
+			check(tabs != null and tabs.get_tab_count() == 5, "pause options window has the same tabs")
 			(opts as Node).call("close")
 			await wait(0.5)
 		# Gamepad Start closes the pause menu (and must not reopen it).
@@ -2109,7 +2123,7 @@ class AcceptanceDriver extends Node:
 		check_near(vis.size.x, 1280.0, 1.0, "UI test canvas is 1280 px wide")
 		check_near(vis.size.y, 720.0, 1.0, "UI test canvas is 720 px tall (smallest canvas with expand stretch)")
 
-		# -- Main menu: six buttons + footer on screen -----------------------------
+		# -- Main menu: seven buttons + footer on screen ---------------------------
 		Game.map_id = "street"
 		var menu: Node = await _set_scene(MENU_SCENE)
 		check(menu != null and menu.name == "MainMenu", "main menu loads for the UI bounds test")
@@ -2131,8 +2145,8 @@ class AcceptanceDriver extends Node:
 				if b != null and b.visible:
 					button_count += 1
 					last_button_bottom = maxf(last_button_bottom, b.get_global_rect().end.y)
-		check_eq(button_count, 6, "main menu shows six buttons (Play Solo, Multiplayer, Mods, Options, Credits, Exit)")
-		check(last_button_bottom <= vis.size.y - 40.0, "all six main menu buttons stay above the footer (bottom %.0f)" % last_button_bottom)
+		check_eq(button_count, 7, "main menu shows seven buttons (Play Solo, Multiplayer, Mods, Replays, Options, Credits, Exit)")
+		check(last_button_bottom <= vis.size.y - 40.0, "all seven main menu buttons stay above the footer (bottom %.0f)" % last_button_bottom)
 		var hint := menu.get("_hint_label") as Label
 		check(hint != null and hint.get_global_rect().position.y >= last_button_bottom - 1.0 and hint.get_global_rect().end.y <= vis.size.y, "menu footer hint sits below the buttons and on screen")
 
@@ -2570,3 +2584,627 @@ class AcceptanceDriver extends Node:
 		check(bool(main.get("match_over")), "third capture ends the CTF match")
 		check_eq((hud.get("_gameover_title") as Label).text, "RED TEAM WINS!", "CTF result overlay names the Red team")
 		check((hud.get("_final_details") as Label).text.contains("3 — 0 captures") and (hud.get("_final_details") as Label).text.contains("VICTORY"), "CTF result shows 3 — 0 captures and VICTORY (%s)" % (hud.get("_final_details") as Label).text)
+
+
+	# ============================================================================
+	# Round 6 tests: replay recording/highlights/storage, AVI writer, highlight
+	# render validation, controller layout + menu navigation, on-screen keyboard,
+	# mobile touch controls, solo PotG replay flow, replay viewer and replays menu.
+	# ============================================================================
+
+	func _has_joy(action: StringName, button: int) -> bool:
+		for ev: InputEvent in InputMap.action_get_events(action):
+			if ev is InputEventJoypadButton and (ev as InputEventJoypadButton).button_index == button:
+				return true
+		return false
+
+
+	func _snapshot_action(action: StringName) -> Array:
+		var out: Array = []
+		for ev: InputEvent in InputMap.action_get_events(action):
+			out.append(ev.duplicate())
+		return out
+
+
+	func _restore_action(action: StringName, saved: Array) -> void:
+		InputMap.action_erase_events(action)
+		for ev: Variant in saved:
+			InputMap.action_add_event(action, ev as InputEvent)
+
+
+	func _bytes_index_ascii(bytes: PackedByteArray, needle: String) -> int:
+		var target := needle.to_ascii_buffer()
+		if target.is_empty() or bytes.size() < target.size():
+			return -1
+		for i in range(0, bytes.size() - target.size() + 1):
+			var ok := true
+			for j in target.size():
+				if bytes[i + j] != target[j]:
+					ok = false
+					break
+			if ok:
+				return i
+		return -1
+
+
+	func _clean_dir_files(dir_path: String) -> void:
+		var dir := DirAccess.open(dir_path)
+		if dir == null:
+			return
+		dir.list_dir_begin()
+		var entry := dir.get_next()
+		while entry != "":
+			var full := dir_path.path_join(entry)
+			if dir.current_is_dir():
+				_clean_dir_files(full)
+				DirAccess.remove_absolute(full)
+			else:
+				DirAccess.remove_absolute(full)
+			entry = dir.get_next()
+		dir.list_dir_end()
+
+
+	func _test_round6() -> void:
+		var now := int(Time.get_unix_time_from_system())
+		var temp_replays := ReplayStore.replays_dir()
+		var temp_root := temp_replays.get_base_dir()
+		var orig_layout_raw: Variant = PlayerConfig.get_config(AppSettings.CUSTOM_SECTION, "GamepadLayout", "auto")
+		var had_layout_key := PlayerConfig.has_section_key(AppSettings.CUSTOM_SECTION, "GamepadLayout")
+		var warn_ui_accept := _snapshot_action("ui_accept")
+
+		# ---- 1. Replay recording, encoding, highlights, storage, expiry ----------
+		print("== round 6: replay recording, highlights, storage ==")
+		var rec := ReplayRecorder.new()
+		rec.begin({
+			"created_unix": now,
+			"replay_id": "round6_test",
+			"players": [
+				{"peer": 1, "name": "Tester", "color": 0, "team": -1, "is_local": true},
+				{"peer": 2, "name": "Rival", "color": 1, "team": -1, "is_local": false},
+			],
+		})
+		check(rec.active, "replay recorder starts active")
+		var p1_input := ReplayData.INPUT_A | ReplayData.INPUT_RIGHT
+		for i in 80:
+			rec.tick(0.05,
+				[
+					{"pos": Vector3(float(i) * 0.05, 0.0, -float(i) * 0.1), "yaw": 0.25 * float(i), "jump_t": 0.5 if i % 2 == 0 else 0.0, "input": p1_input, "hearts": 4, "flags": 2, "score": i * 10},
+					{"pos": Vector3(1.5, 0.0, float(i) * 0.03), "yaw": -0.4, "jump_t": 0.0, "input": ReplayData.INPUT_B, "hearts": 5, "flags": 0, "score": i * 5},
+				],
+				[{"id": 1, "pos": Vector3(2.0, 0.0, float(i) * 0.04), "yaw": 0.1}])
+			if i == 20:
+				rec.add_event("throw", {"peer": 1, "v": Vector3(0.0, 1.0, 0.0), "v2": Vector3(0.0, 0.0, -1.0), "mode": "normal", "speed": 14.0})
+			elif i == 28:
+				rec.add_event("hit", {"peer": 1, "victim": 2, "v": Vector3(0.5, 0.8, -1.2), "value": 2})
+			elif i == 40:
+				rec.add_event("heart", {"peer": 1, "v": Vector3(1.0, 0.0, 2.0)})
+			elif i == 50:
+				rec.add_event("capture", {"peer": 1, "victim": -1, "v": Vector3(-2.0, 0.0, 0.0), "value": 0})
+		var data := rec.finalize({
+			"map_id": "street", "map_name": "Snowball Street", "game_mode": "arena", "is_multiplayer": true,
+			"result_title": "YOU WIN!", "winner_peer": 1, "win": true, "score": 420, "kos": 4, "distance": 12.5,
+		})
+		check(data != null and data is ReplayData, "ReplayRecorder builds a ReplayData resource")
+		check_eq(data.payload.slice(0, 4).get_string_from_ascii(), "SSRP", "replay payload starts with the SSRP magic")
+		check_near(data.duration, 4.0, 0.15, "replay duration covers the recorded ticks")
+		check_eq(data.expires_unix - data.created_unix, ReplayStore.SECONDS_KEPT, "replay expires 30 days after recording")
+		check_eq(ReplayStore.SECONDS_KEPT, 30 * 24 * 60 * 60, "replay lifetime is 30 days")
+		check_eq(data.player_name(1), "Tester", "replay keeps player names")
+		check_eq(data.player_name(2), "Rival", "replay keeps the second player name")
+		check_eq(data.local_peer(), 1, "replay marks the local player")
+		var decoded_ticks := data.ticks()
+		check(decoded_ticks.size() >= 74, "replay ticks decode (count %d)" % decoded_ticks.size())
+		if not decoded_ticks.is_empty():
+			var first_tick: Dictionary = decoded_ticks[0]
+			var players0: Array = first_tick.get("players", []) as Array
+			var enemies0: Array = first_tick.get("enemies", []) as Array
+			check_eq(players0.size(), 2, "each replay tick stores all players")
+			check_eq(enemies0.size(), 1, "each replay tick stores the enemies")
+			if players0.size() == 2:
+				var pos0: Vector3 = (players0[0] as Dictionary).get("pos", Vector3.ZERO) as Vector3
+				check_near(pos0.x, 0.0, 0.001, "replay tick stores player positions")
+				check_eq(int((players0[0] as Dictionary).get("score", -1)), 0, "replay tick stores player scores")
+			if enemies0.size() == 1:
+				check_eq(int((enemies0[0] as Dictionary).get("id", -1)), 1, "replay tick stores enemy ids")
+				check_near(((enemies0[0] as Dictionary).get("pos", Vector3.ZERO) as Vector3).x, 2.0, 0.001, "replay tick stores enemy positions")
+		check_eq(data.input_at(1, 0.5) & p1_input, p1_input, "replay input_at returns the recorded player input bits")
+		check_eq(data.input_at(2, 0.5), ReplayData.INPUT_B, "replay input_at works for remote players too")
+		var decoded_events := ReplayData.decode_events(data.payload)
+		check_eq(decoded_events.size(), 4, "all four replay events round-trip through the payload")
+		if decoded_events.size() == 4:
+			var kinds: Array[String] = []
+			for ev_variant: Variant in decoded_events:
+				kinds.append(str((ev_variant as Dictionary).get("kind", "")))
+			check_eq(kinds, ["throw", "hit", "heart", "capture"], "replay events keep their order and kinds")
+			var hit_ev: Dictionary = decoded_events[1]
+			check_eq(int(hit_ev.get("victim", 0)), 2, "replay hit event keeps its victim")
+			check_eq(int(hit_ev.get("value", 0)), 2, "replay hit event keeps the knockout flag")
+			check_near((hit_ev.get("v", Vector3.ZERO) as Vector3).z, -1.2, 0.001, "replay event positions round-trip")
+			var throw_ev: Dictionary = decoded_events[0]
+			check_near((throw_ev.get("v2", Vector3.ZERO) as Vector3).z, -1.0, 0.001, "replay throw direction round-trips")
+			check_eq(str(throw_ev.get("mode", "")), "normal", "replay throw mode round-trips")
+			var cap_ev: Dictionary = decoded_events[3]
+			check_eq(int(cap_ev.get("victim", 0)), -1, "negative ids (no victim) round-trip")
+		check(data.highlights.size() >= 1, "replay highlights are auto-generated (%d)" % data.highlights.size())
+		var clip0: Dictionary = data.highlights[0] if not data.highlights.is_empty() else {}
+		if not clip0.is_empty():
+			check(float(clip0.get("start", -1.0)) >= 0.0, "highlight starts inside the replay")
+			check(float(clip0.get("end", 0.0)) <= data.duration + 0.01, "highlight ends inside the replay")
+			check(float(clip0.get("end", 0.0)) - float(clip0.get("start", 0.0)) <= ReplayData.HIGHLIGHT_MAX + 0.001, "highlight is at most 30 s long")
+			check(float(clip0.get("end", 0.0)) - float(clip0.get("start", 0.0)) >= data.duration - 0.01, "a short replay is shown as one whole clip")
+			check(str(clip0.get("title", "")) != "" and str(clip0.get("reason", "")) != "", "highlight has a title and reason")
+			check(int(clip0.get("focus_peer", 0)) == 1 or int(clip0.get("focus_peer", 0)) == 2, "highlight picks a valid focus player")
+
+		var save := ReplayStore.save_replay(data)
+		var sample_path := str(save.get("path", ""))
+		check(bool(save.get("ok", false)) and FileAccess.file_exists(sample_path), "replay saves as a .res resource in the replays folder")
+		check(sample_path.begins_with(temp_replays), "replay is saved inside the configured replays folder")
+		var loaded := ReplayStore.load_replay(sample_path)
+		check(loaded != null and loaded is ReplayData, "saved replay loads back as ReplayData")
+		if loaded != null:
+			check_eq(loaded.map_id, "street", "loaded replay keeps the map id")
+			check_eq(str(loaded.result_title), "YOU WIN!", "loaded replay keeps the result title")
+			check(loaded.is_multiplayer and loaded.win and loaded.winner_peer == 1, "loaded replay keeps match metadata")
+			check_near(loaded.duration, data.duration, 0.05, "loaded replay keeps its duration")
+			check_eq(loaded.players.size(), 2, "loaded replay keeps both players")
+			check(loaded.events.size() == 4 and loaded.highlights.size() >= 1, "loaded replay keeps events and highlights")
+		check(ReplayStore.list_replays().size() >= 1, "list_replays finds the saved replay")
+		var copy_target := temp_root.path_join("shared_copy").path_join("shared_replay.res")
+		var copied := ReplayStore.copy_replay(sample_path, copy_target)
+		check(bool(copied.get("ok", false)) and FileAccess.file_exists(copy_target), "copy_replay makes a shareable copy outside the replays folder")
+		check(FileAccess.get_file_as_bytes(copy_target) == FileAccess.get_file_as_bytes(sample_path), "shared replay copy is byte-identical")
+		check(ReplayStore.export_bytes_to_path(sample_path).size() > 100, "export_bytes_to_path returns the file bytes (web download)")
+		check(str(ReplayStore.default_export_name(data, sample_path)).ends_with(".res"), "default export name keeps the .res extension")
+
+		# Expiry: a replay recorded 31 days ago is purged; the fresh one stays.
+		var old_rec := ReplayRecorder.new()
+		old_rec.begin({"created_unix": now - ReplayStore.SECONDS_KEPT - 3600, "replay_id": "expired_test", "players": [{"peer": 1, "name": "Old", "color": 0, "team": -1, "is_local": true}]})
+		old_rec.tick(0.05, [{"pos": Vector3.ZERO, "yaw": 0.0, "input": 0, "hearts": 5, "flags": 0, "score": 0}], [])
+		old_rec.tick(0.05, [{"pos": Vector3.ZERO, "yaw": 0.0, "input": 0, "hearts": 5, "flags": 0, "score": 0}], [])
+		var old_data := old_rec.finalize({"map_id": "street"})
+		var old_save := ReplayStore.save_replay(old_data)
+		var old_path := str(old_save.get("path", ""))
+		check(bool(old_save.get("ok", false)) and FileAccess.file_exists(old_path), "old replay is saved for the expiry check")
+		var purged := ReplayStore.purge_expired(now)
+		check(purged >= 1, "purge_expired deletes replays older than 30 days (removed %d)" % purged)
+		check(not FileAccess.file_exists(old_path), "expired replay file is deleted")
+		check(FileAccess.file_exists(sample_path), "fresh replay survives the expiry purge")
+
+		# AVI writer (RIFF / AVI MJPEG container).
+		var avi := AviWriter.new()
+		var avi_path := temp_root.path_join("avi_selftest.avi")
+		check(avi.open(avi_path, 64, 36, 30), "AviWriter opens a new AVI file")
+		var fake_jpeg := PackedByteArray([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 0xff, 0xd9])
+		check(avi.add_frame(fake_jpeg) and avi.add_frame(fake_jpeg), "AviWriter accepts two JPEG frames")
+		check(avi.close(), "AviWriter closes the AVI file")
+		check_eq(avi.frame_count(), 2, "AviWriter counts two frames")
+		var avi_bytes := FileAccess.get_file_as_bytes(avi_path)
+		check(avi_bytes.size() > 200, "AVI file has content (%d bytes)" % avi_bytes.size())
+		if avi_bytes.size() > 200:
+			check_eq(avi_bytes.slice(0, 4).get_string_from_ascii(), "RIFF", "AVI starts with a RIFF header")
+			check_eq(avi_bytes.slice(8, 12).get_string_from_ascii(), "AVI ", "AVI form type is AVI")
+			check_eq(int(avi_bytes.decode_u32(4)) + 8, avi_bytes.size(), "RIFF size matches the AVI file size")
+			check(_bytes_index_ascii(avi_bytes, "avih") > 0, "AVI has an avih main header chunk")
+			check(_bytes_index_ascii(avi_bytes, "strh") > 0 and _bytes_index_ascii(avi_bytes, "strf") > 0, "AVI has stream header chunks")
+			check(_bytes_index_ascii(avi_bytes, "movi") > 0, "AVI has a movi frame list")
+			var idx_pos := _bytes_index_ascii(avi_bytes, "idx1")
+			check(idx_pos > 0, "AVI has an idx1 index")
+			if idx_pos > 0 and idx_pos + 8 <= avi_bytes.size():
+				check_eq(int(avi_bytes.decode_u32(idx_pos + 4)), 32, "AVI index lists two 16-byte frame entries")
+
+		# Highlight render validation: only 10-30 s clips up to 1080p 60 fps on desktop.
+		var hr := HighlightRenderer.new()
+		check_eq(hr.validate_clip(0.0, 10.0, 1280, 720, 30, false), "", "720p30 10 s highlight is allowed")
+		check_eq(hr.validate_clip(0.0, 30.0, 1920, 1080, 60, false), "", "1080p60 30 s highlight is allowed")
+		check(hr.validate_clip(0.0, 30.5, 1280, 720, 30, false) != "", "a clip longer than 30 s is rejected (no full replay renders)")
+		check(hr.validate_clip(0.0, 5.0, 2560, 1440, 30, false) != "", "render resolution above 1080p is rejected")
+		check(hr.validate_clip(0.0, 5.0, 1280, 720, 120, false) != "", "render fps above 60 is rejected")
+		check(hr.validate_clip(0.0, 5.0, 1280, 720, 30, true) != "", "web builds cannot render highlight videos")
+		check(hr.validate_clip(0.0, 0.1, 1280, 720, 30, false) != "", "clips shorter than 0.4 s are rejected")
+		check_eq(HighlightRenderer.PRESETS.size(), 4, "highlight renderer offers four quality presets")
+		var has_1080p60 := false
+		for preset_variant: Variant in HighlightRenderer.PRESETS:
+			var preset: Array = preset_variant as Array
+			if preset.size() >= 4 and int(preset[1]) == 1920 and int(preset[2]) == 1080 and int(preset[3]) == 60:
+				has_1080p60 = true
+		check(has_1080p60, "1080p 60 fps is one of the render presets")
+		hr.free()
+
+		# ---- 2. Controller layout + menu navigation -------------------------------
+		print("== round 6: controller layout, menus, on-screen keyboard ==")
+		check(ControllerLayout.is_nintendo_pad("Nintendo Switch Pro Controller"), "Nintendo pads are detected by name")
+		check(ControllerLayout.is_nintendo_pad("Joy-Con (L)") and not ControllerLayout.is_nintendo_pad("Xbox Wireless Controller"), "only Nintendo pads get the automatic swap")
+		check(ControllerLayout.layout_label("nintendo").contains("Nintendo") and ControllerLayout.layout_label("xbox").contains("Xbox"), "controller layout labels describe the A/B style")
+		ControllerLayout.set_layout("nintendo")
+		check(ControllerLayout.is_swapped(), "Nintendo layout swaps the face buttons")
+		check(_has_joy("button_a", JOY_BUTTON_B) and _has_joy("button_b", JOY_BUTTON_A), "Nintendo layout maps button_a to the right face button and button_b to the bottom one")
+		check(_has_joy("ui_accept", JOY_BUTTON_B) and not _has_joy("button_a", JOY_BUTTON_A), "Nintendo layout also swaps ui_accept")
+		ControllerLayout.set_layout("xbox")
+		check(not ControllerLayout.is_swapped(), "Xbox layout clears the swap")
+		check(_has_joy("button_a", JOY_BUTTON_A) and _has_joy("button_b", JOY_BUTTON_B), "Xbox layout puts A on the bottom and B on the right")
+		ControllerLayout.set_layout("nintendo")
+		ControllerLayout.set_layout("auto")
+		if not ControllerLayout.wants_nintendo_layout():
+			check(not ControllerLayout.is_swapped() and _has_joy("button_a", JOY_BUTTON_A), "auto layout restores the default buttons with no Nintendo pad connected")
+
+		# Main menu: D-pad ring, A opens Replays, B back, B exit confirmation.
+		var menu := await _set_scene(MENU_SCENE)
+		check(menu != null and menu.name == "MainMenu", "main menu loads for controller navigation checks")
+		if menu != null:
+			await wait(0.3)
+			var box := menu.find_child("MenuButtonsBoxContainer", true, false) as BoxContainer
+			if box != null:
+				await wait_until(func() -> bool: return not bool(box.get("lock")), 4.5)
+			menu.call("intro_done")
+			await frames(3)
+			await wait(0.1)
+			var focus := get_viewport().gui_get_focus_owner()
+			check(focus == menu.get("new_game_button"), "main menu puts controller focus on Play Solo when the intro ends")
+			await tap_pad(JOY_BUTTON_DPAD_DOWN)
+			focus = get_viewport().gui_get_focus_owner()
+			check(focus != null and focus.name == "MultiplayerButton", "D-pad down moves focus to Multiplayer (%s)" % (str(focus.name) if focus != null else "none"))
+			await tap_pad(JOY_BUTTON_DPAD_DOWN)
+			await tap_pad(JOY_BUTTON_DPAD_DOWN)
+			focus = get_viewport().gui_get_focus_owner()
+			check(focus != null and focus.name == "ReplaysButton", "D-pad down reaches Replays (%s)" % (str(focus.name) if focus != null else "none"))
+			await tap_pad(JOY_BUTTON_DPAD_UP)
+			focus = get_viewport().gui_get_focus_owner()
+			check(focus != null and focus.name == "ModsButton", "D-pad up moves back to Mods (%s)" % (str(focus.name) if focus != null else "none"))
+			await tap_pad(JOY_BUTTON_DPAD_DOWN)
+			await tap_pad(JOY_BUTTON_A)
+			await wait(0.45)
+			var sub_variant: Variant = menu.get("sub_menu")
+			var rm := sub_variant as ReplaysMenu
+			check(rm != null and rm.is_visible_in_tree(), "A on Replays opens the Replays menu")
+			if rm != null:
+				await frames(3)
+				var listed := ReplayStore.list_replays().size()
+				check(listed >= 1 and rm.row_count() == listed, "Replays menu lists the saved replays (%d rows)" % rm.row_count())
+				rm.select_path(sample_path)
+				await frames(3)
+				check(rm.selected_path() == sample_path and rm.selected_data() != null, "Replays menu selects a replay and loads it")
+				var detail_hl := rm.get("_detail_highlights") as Label
+				check(detail_hl != null and detail_hl.text.contains("HIGHLIGHT"), "Replays details show the auto-generated highlights (%s)" % (detail_hl.text if detail_hl != null else ""))
+				check((rm.get("_watch_button") as Button) != null and not (rm.get("_watch_button") as Button).disabled, "Watch button is enabled for the selected replay")
+				var folder_btn := rm.find_child("OpenReplaysFolderButton", true, false) as Button
+				check(folder_btn != null and folder_btn.get_global_rect().end.x <= 1280.0 and folder_btn.get_global_rect().end.y <= 720.0, "Replays menu fits 1280x720 (folder button ends at %s)" % (str(folder_btn.get_global_rect().end) if folder_btn != null else "none"))
+				var rm_hint := rm.find_child("HintLabel", true, false) as Label
+				check(rm_hint != null and rm_hint.get_global_rect().end.y <= 720.0, "Replays menu hint stays inside 720 px")
+				rm.save_copy_to(copy_target)
+				check(FileAccess.file_exists(copy_target), "Save Replay from the menu copies the replay file to a chosen path")
+				var extra_save := ReplayStore.save_replay(data, temp_replays.path_join("replay_extra_delete.res"))
+				rm.refresh_now()
+				await frames(4)
+				var rows_before := rm.row_count()
+				var extra_path := str(extra_save.get("path", ""))
+				rm.select_path(extra_path)
+				await frames(3)
+				rm.call("_on_delete_pressed")
+				await frames(4)
+				check(not FileAccess.file_exists(extra_path), "Delete removes the replay file from disk")
+				check(rm.row_count() == rows_before - 1, "Replays menu drops the deleted row (%d -> %d)" % [rows_before, rm.row_count()])
+				rm.refresh_now()
+				rm.select_path(sample_path)
+				await frames(4)
+				await tap_pad(JOY_BUTTON_B)
+				await wait(0.45)
+				check(menu.get("sub_menu") == null and menu.find_child("ReplaysMenu", true, false) == null, "B closes the Replays menu back to the main menu")
+				focus = get_viewport().gui_get_focus_owner()
+				check(focus != null and focus.name == "ReplaysButton", "closing Replays restores controller focus to its button (%s)" % (str(focus.name) if focus != null else "none"))
+				# Controller B on the main menu: shows the exit confirmation, B again cancels.
+				await tap_pad(JOY_BUTTON_B)
+				await frames(3)
+				var confirm := menu.get("exit_confirmation") as Control
+				check(confirm != null and confirm.visible, "B on the main menu opens the exit confirmation")
+				await tap_pad(JOY_BUTTON_B)
+				await frames(3)
+				check(confirm != null and not confirm.visible, "B again cancels the exit confirmation")
+				check(menu.is_inside_tree() and get_tree().current_scene == menu, "the menu stays open after cancelling exit")
+
+		# Standalone MenuInput: ring movement, slider adjust, remapped button_a synthesis.
+		# The main menu is still the current scene, so pause its own ring first.
+		var menu_nav := menu.get("_nav") as MenuInput if menu != null else null
+		if menu_nav != null:
+			menu_nav.set_enabled(false)
+		var holder := Control.new()
+		holder.name = "MenuInputTestHolder"
+		holder.size = Vector2(400.0, 300.0)
+		add_child(holder)
+		var b1 := Button.new()
+		b1.text = "One"
+		b1.focus_mode = Control.FOCUS_ALL
+		b1.position = Vector2(20.0, 20.0)
+		holder.add_child(b1)
+		var b2 := Button.new()
+		b2.text = "Two"
+		b2.focus_mode = Control.FOCUS_ALL
+		b2.position = Vector2(20.0, 70.0)
+		holder.add_child(b2)
+		var slider := HSlider.new()
+		slider.min_value = 0.0
+		slider.max_value = 10.0
+		slider.step = 1.0
+		slider.value = 5.0
+		slider.focus_mode = Control.FOCUS_ALL
+		slider.position = Vector2(20.0, 120.0)
+		slider.size = Vector2(200.0, 20.0)
+		holder.add_child(slider)
+		var press_count := [0]
+		b1.pressed.connect(func() -> void: press_count[0] += 1)
+		var nav := MenuInput.new()
+		holder.add_child(nav)
+		nav.get_ring = func() -> Array: return [b1, b2, slider]
+		b1.grab_focus()
+		await frames(2)
+		await tap_pad(JOY_BUTTON_DPAD_DOWN)
+		check(get_viewport().gui_get_focus_owner() == b2, "MenuInput D-pad down moves to the next control")
+		await tap_pad(JOY_BUTTON_DPAD_RIGHT)
+		check(get_viewport().gui_get_focus_owner() == slider, "MenuInput D-pad right moves to the slider")
+		await tap_pad(JOY_BUTTON_DPAD_LEFT)
+		check_near(slider.value, 4.0, 0.001, "D-pad left lowers a focused slider")
+		await tap_pad(JOY_BUTTON_DPAD_RIGHT)
+		check_near(slider.value, 5.0, 0.001, "D-pad right raises a focused slider instead of leaving it")
+		await tap_pad(JOY_BUTTON_DPAD_UP)
+		await tap_pad(JOY_BUTTON_DPAD_UP)
+		check(get_viewport().gui_get_focus_owner() == b1, "D-pad up moves back to the first button")
+		await tap_pad(JOY_BUTTON_A)
+		check_eq(press_count[0], 1, "pad A presses the focused button")
+		# Simulate a player remapping button_a so it is no longer ui_accept.
+		InputMap.action_erase_events("ui_accept")
+		var enter_ev := InputEventKey.new()
+		enter_ev.physical_keycode = KEY_ENTER
+		enter_ev.keycode = KEY_ENTER
+		InputMap.action_add_event("ui_accept", enter_ev)
+		b1.grab_focus()
+		await frames(2)
+		await tap_pad(JOY_BUTTON_A)
+		check_eq(press_count[0], 2, "remapped button_a still confirms through a synthesized ui_accept")
+		_restore_action("ui_accept", warn_ui_accept)
+		holder.queue_free()
+		await frames(2)
+		if menu_nav != null:
+			menu_nav.set_enabled(true)
+
+		# On-screen keyboard in the multiplayer setup screen.
+		Net.leave_game()
+		var mp := await _set_scene(MP_MENU_SCENE)
+		check(mp != null and mp.name == "MultiplayerMenu", "multiplayer menu loads for on-screen keyboard checks")
+		if mp != null:
+			await wait(0.35)
+			await frames(2)
+			var name_type := mp.find_child("NameTypeButton", true, false) as Button
+			var join_type := mp.find_child("JoinTypeButton", true, false) as Button
+			var user_edit := mp.find_child("UsernameEdit", true, false) as LineEdit
+			check(name_type != null and join_type != null and user_edit != null, "multiplayer setup has Type buttons for both text fields")
+			check(user_edit != null and user_edit.focus_mode == Control.FOCUS_CLICK, "text fields are click-only so controllers never get stuck in them")
+			var focus_ready := await wait_until(func() -> bool: return get_viewport().gui_get_focus_owner() == name_type, 2.0)
+			var mp_focus := get_viewport().gui_get_focus_owner()
+			check(focus_ready and mp_focus == name_type, "multiplayer setup starts controller focus on the name Type button (focus=%s, in_lobby=%s, in_match=%s)" % [str(mp_focus.name) if mp_focus != null else "none", str(Net.in_lobby), str(Net.in_match)])
+			await tap_pad(JOY_BUTTON_A)
+			await wait(0.3)
+			var kb := mp.get_node_or_null("OnscreenKeyboard") as OnscreenKeyboard
+			check(kb != null and kb.is_open(), "A on Type opens the on-screen keyboard")
+			if kb != null and user_edit != null:
+				var before_text := user_edit.text
+				await tap_pad(JOY_BUTTON_A)
+				await wait(0.1)
+				check(user_edit.text != before_text, "typing a key on the on-screen keyboard changes the name field (%s)" % user_edit.text)
+				await tap_pad(JOY_BUTTON_B)
+				await wait(0.35)
+				check(mp.get_node_or_null("OnscreenKeyboard") == null, "B closes the on-screen keyboard")
+				var mp_nav := mp.get("_nav") as MenuInput
+				check(mp_nav != null and mp_nav.enabled, "menu controller navigation resumes after closing the keyboard")
+				var after_focus := get_viewport().gui_get_focus_owner()
+				check(after_focus == name_type, "closing the keyboard returns focus to the Type button")
+			mp.call("_open_join_keyboard")
+			await wait(0.3)
+			var kb2 := mp.get_node_or_null("OnscreenKeyboard") as OnscreenKeyboard
+			check(kb2 != null and kb2.is_open(), "the session ID Type button opens its keyboard")
+			if kb2 != null:
+				check_eq(str(kb2.call("_sanitize", "ab0c")), "ABC", "session keyboard keeps only A-Z and 1-9")
+				kb2.close_keyboard()
+				await wait(0.3)
+
+		# ---- 3. Mobile touch controls ---------------------------------------------
+		print("== round 6: mobile touch controls ==")
+		var prev_force := MobileControls.force_for_tests
+		MobileControls.force_for_tests = true
+		var solo := await _start_solo_scene("street", "infinite")
+		check(solo != null and solo.name == "Main", "solo match loads for mobile control checks")
+		await wait(0.35)
+		var main := solo
+		var hud := main.get("hud") as GameHUD if main != null else null
+		var mc := main.get("_mobile_controls") as MobileControls if main != null else null
+		check(mc != null and mc.is_active() and mc.visible, "mobile touch controls appear while playing on a mobile device")
+		if mc != null:
+			await frames(2)
+			var b_pos := mc.button_center("b")
+			var a_pos := mc.button_center("a")
+			var start_pos := mc.button_center("start")
+			check(b_pos.x > 600.0 and b_pos.y > 400.0 and b_pos.y + 66.0 < 720.0 - 120.0, "B touch button sits in the bottom-right corner above the homing gauge")
+			check(a_pos.x < b_pos.x and start_pos.x > 600.0 and start_pos.y < 200.0, "A sits beside B and Start sits in the top-right corner")
+			check(mc.button_center("b").y + 52.0 <= 720.0 - 132.0, "touch B button clears the bottom-right homing gauge panel")
+			var touch := InputEventScreenTouch.new()
+			touch.index = 1
+			touch.position = b_pos
+			touch.pressed = true
+			Input.parse_input_event(touch)
+			await frames(2)
+			check(Input.is_action_pressed("button_b") and mc.pressed_state("b"), "touching the B button presses button_b")
+			check((mc.get("_centers") as Dictionary).size() == 4, "touch controls draw joystick + A, B, Select and Start")
+			var rel := InputEventScreenTouch.new()
+			rel.index = 1
+			rel.position = b_pos
+			rel.pressed = false
+			Input.parse_input_event(rel)
+			await frames(2)
+			check(not Input.is_action_pressed("button_b") and not mc.pressed_state("b"), "releasing the touch releases button_b")
+			var jc := mc.joystick_center()
+			var jr := mc.joystick_radius()
+			var jt := InputEventScreenTouch.new()
+			jt.index = 2
+			jt.position = jc
+			jt.pressed = true
+			Input.parse_input_event(jt)
+			await frames(1)
+			var jd := InputEventScreenDrag.new()
+			jd.index = 2
+			jd.position = jc + Vector2(jr * 0.8, 0.0)
+			jd.relative = Vector2(jr * 0.8, 0.0)
+			Input.parse_input_event(jd)
+			await frames(2)
+			check(Input.is_action_pressed("dpad_right"), "dragging the virtual joystick right presses dpad_right")
+			var ju := InputEventScreenTouch.new()
+			ju.index = 2
+			ju.position = jc + Vector2(jr * 0.8, 0.0)
+			ju.pressed = false
+			Input.parse_input_event(ju)
+			await frames(2)
+			check(not Input.is_action_pressed("dpad_right"), "releasing the joystick releases dpad_right")
+			# Joystick up/down/left too.
+			for dir_case: Array in [[Vector2(0.0, -jr * 0.8), "dpad_up"], [Vector2(0.0, jr * 0.8), "dpad_down"], [Vector2(-jr * 0.8, 0.0), "dpad_left"]]:
+				var t2 := InputEventScreenTouch.new()
+				t2.index = 4
+				t2.position = jc
+				t2.pressed = true
+				Input.parse_input_event(t2)
+				await frames(1)
+				var d2 := InputEventScreenDrag.new()
+				d2.index = 4
+				d2.position = jc + (dir_case[0] as Vector2)
+				d2.relative = dir_case[0] as Vector2
+				Input.parse_input_event(d2)
+				await frames(2)
+				check(Input.is_action_pressed(str(dir_case[1])), "joystick gesture presses %s" % str(dir_case[1]))
+				var r2 := InputEventScreenTouch.new()
+				r2.index = 4
+				r2.position = jc + (dir_case[0] as Vector2)
+				r2.pressed = false
+				Input.parse_input_event(r2)
+				await frames(2)
+				check(not Input.is_action_pressed(str(dir_case[1])), "releasing the joystick releases %s" % str(dir_case[1]))
+			# Holding a button and pausing (hidden) must release the action.
+			var hold := InputEventScreenTouch.new()
+			hold.index = 3
+			hold.position = b_pos
+			hold.pressed = true
+			Input.parse_input_event(hold)
+			await frames(2)
+			check(Input.is_action_pressed("button_b"), "B is held again for the hide check")
+			mc.set_active(false)
+			check(not Input.is_action_pressed("button_b") and not mc.pressed_state("b"), "hiding mobile controls releases held buttons")
+			await frames(2)
+		await wait(0.1)
+		await tap_key(KEY_ENTER)
+		await wait(0.25)
+		check(mc != null and not mc.is_active(), "mobile controls hide while the pause menu is open")
+		await tap_key(KEY_ESCAPE)
+		await wait(0.35)
+		check(mc != null and mc.is_active(), "mobile controls come back after closing the pause menu")
+
+		# ---- 4. Solo game over: replay saved + Play of the Game recap ------------
+		print("== round 6: solo game over -> replay + Play of the Game ==")
+		var pending_before := get_tree().get_nodes_in_group("snowball").size()
+		if main != null and main.name == "Main":
+			var player := main.get("player") as Player
+			if player != null:
+				main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "normal", player.global_position + Vector3(0.0, 1.0, 0.0))
+				await frames(2)
+			main.call("_trigger_game_over")
+		await frames(3)
+		check(int(main.get("state")) == 1 and get_tree().paused, "solo game over pauses the match")
+		check(mc != null and not mc.is_active(), "mobile controls hide on the result screen during the recap")
+		var solo_data := main.get("_replay_data") as ReplayData
+		check(solo_data != null and bool(main.get("_replay_saved")), "solo game over records and saves a replay")
+		check(FileAccess.file_exists(str(main.get("_replay_saved_path"))), "solo replay file exists on disk")
+		if solo_data != null:
+			check(solo_data.is_multiplayer == false and solo_data.players.size() == 1, "solo replay stores the single local player")
+			check(solo_data.events.size() >= 1, "solo replay records the hand throw event (%d events)" % solo_data.events.size())
+			check(solo_data.highlights.size() >= 1, "solo replay has highlights for the recap")
+		check(hud != null and (hud.get("_result_note") as Label).visible and (hud.get("_result_note") as Label).text.contains("Replay saved"), "result overlay says the replay was saved (%s)" % ((hud.get("_result_note") as Label).text if hud != null else ""))
+		check(bool(main.get("_potg_flow_active")), "Play of the Game flow is scheduled after game over")
+		await wait(2.35)
+		var potg := main.get("_potg_overlay") as PotgOverlay
+		check(potg != null, "Play of the Game overlay opens automatically after the solo game over")
+		if potg != null:
+			check(potg.title_text() != "", "Play of the Game overlay names the moment (%s)" % potg.title_text())
+			var potg_clip := potg.clip_end() - potg.clip_start()
+			check(potg_clip > 0.01 and potg_clip <= 30.0 + 0.001, "solo recap clip fits the 10-30 s limit (%.2f s)" % potg_clip)
+			check(potg.clip_start() >= 0.0 and potg.clip_end() <= solo_data.duration + 0.01, "solo recap clip lies inside the replay")
+			var potg_pb := potg.playback()
+			check(potg_pb != null and potg_pb.replay == solo_data, "Play of the Game overlay drives a replay playback")
+			await wait(0.2)
+			potg.skip_now()
+			await frames(4)
+		check(main.get("_potg_overlay") == null, "skipping the recap closes the Play of the Game overlay")
+		check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "prompt returns to PRESS START TO PLAY AGAIN after the recap")
+		check(not bool(main.get("_potg_flow_active")) and float(main.get("_return_timer")) == -1.0, "solo recap never schedules a lobby return")
+		get_tree().paused = false
+		MobileControls.force_for_tests = prev_force
+		await frames(2)
+
+		# ---- 5. Replay viewer: spectating, free-fly camera, scrubbing, highlights --
+		print("== round 6: replay viewer ==")
+		Game.replay_path = sample_path
+		var viewer := await _set_scene("res://scenes/replay_viewer.tscn") as ReplayViewer
+		await frames(4)
+		check(viewer != null and viewer.replay() != null, "replay viewer loads the selected replay")
+		if viewer != null:
+			var v_top := viewer.find_child("TopBar", true, false) as Control
+			var v_hint := viewer.find_child("HintLabel", true, false) as Label
+			check(v_top != null and v_hint != null and v_hint.get_global_rect().position.y >= v_top.get_global_rect().end.y - 1.0, "replay viewer hint sits below the top bar without overlap")
+			check(v_hint != null and v_hint.get_global_rect().end.y <= 720.0, "replay viewer hint stays on screen")
+		if viewer != null and viewer.replay() != null:
+			var pb := viewer.playback()
+			check(pb != null and pb.replay == viewer.replay(), "viewer builds a playback for the replay")
+			check_eq(viewer.highlights().size(), viewer.replay().highlights.size(), "viewer lists the replay's auto-generated highlights")
+			check(viewer.highlights().size() >= 1, "viewer has at least one highlight to play")
+			var scrub := viewer.slider_control()
+			check(scrub != null and scrub.max_value >= viewer.replay().duration - 0.05, "scrub slider spans the replay duration")
+			var player_peers := pb.player_peers()
+			check(player_peers.has(1) and player_peers.has(2), "playback spawns actors for every recorded player")
+			check_eq(pb.focus_peer, 1, "viewer starts spectating the local player")
+			pb.set_focus_peer(2, true)
+			await frames(1)
+			check_eq(pb.focus_peer, 2, "viewer can switch which player is spectated")
+			check_eq(pb.cycle_focus(1, true), 1, "changing player cycles back to the first player")
+			pb.set_camera_mode(ReplayPlayback.CamMode.FLY, true)
+			await frames(1)
+			check_eq(pb.camera_mode, ReplayPlayback.CamMode.FLY, "viewer switches to the free-fly camera")
+			var fly_before := pb.fly_pos
+			pb.fly_move(Vector3(0.0, 0.0, -1.0), Vector2(25.0, 5.0), 0.2)
+			await frames(1)
+			check(pb.fly_pos.distance_to(fly_before) > 0.1, "fly camera moves freely around the map")
+			pb.set_camera_mode(ReplayPlayback.CamMode.PLAYER, true)
+			await frames(1)
+			pb.seek(1.0)
+			await frames(1)
+			check(absf(pb.time - 1.0) < 0.051, "scrubbing seeks playback to the chosen time (t=%.2f)" % pb.time)
+			var before_actors := pb.player_peers()
+			pb.seek(minf(3.0, viewer.replay().duration - 0.05))
+			await frames(1)
+			check_eq(pb.player_peers().size(), before_actors.size(), "actors stay alive after scrubbing")
+			viewer.set_clip_range(0.2, minf(3.0, viewer.replay().duration))
+			var clip_range := viewer.clip_range()
+			check(absf(clip_range.x - 0.2) < 0.001 and absf(clip_range.y - minf(3.0, viewer.replay().duration)) < 0.001, "viewer accepts a custom highlight range")
+			pb.seek(0.1)
+			viewer.call("_on_mark_in_pressed")
+			pb.seek(minf(2.5, viewer.replay().duration - 0.02))
+			viewer.call("_on_mark_out_pressed")
+			clip_range = viewer.clip_range()
+			check(clip_range.y > clip_range.x and clip_range.y - clip_range.x <= 30.0 + 0.001, "Mark In / Mark Out produces a valid highlight clip")
+			check(viewer.renderer().validate_clip(0.0, viewer.replay().duration + 31.0, 1280, 720, 30, false) != "", "viewer refuses to render a full replay as video")
+			check_eq(viewer.renderer().validate_clip(0.0, minf(10.0, viewer.replay().duration), 1920, 1080, 60, false), "", "viewer allows a 1080p 60 fps highlight render")
+			viewer.call("_on_play_highlight_pressed")
+			await frames(2)
+			check(pb.playing or pb.time >= pb.duration() - 0.05, "Play Highlight starts the selected clip")
+		Game.replay_path = ""
+
+		# ---- 6. Controller layout restore -----------------------------------------
+		if had_layout_key:
+			ControllerLayout.set_layout(str(orig_layout_raw))
+		else:
+			PlayerConfig.erase_section_key(AppSettings.CUSTOM_SECTION, "GamepadLayout")
+			ControllerLayout.apply()
+		await frames(2)
+

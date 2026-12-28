@@ -35,6 +35,7 @@ class MpDriver extends Node:
 	var _orig_map := "street"
 	var _lost_signal := false
 	var _ready_flag := ""
+	var _mods_dir := ""
 
 	func _ready() -> void:
 		process_mode = Node.PROCESS_MODE_ALWAYS
@@ -47,6 +48,17 @@ class MpDriver extends Node:
 				_shots_dir = arg.substr(8)
 			elif arg.begins_with("--ready-flag="):
 				_ready_flag = arg.substr(13)
+			elif arg.begins_with("--mods-dir="):
+				_mods_dir = arg.substr(11)
+		# Keep every process off the real player replays/mods folders.
+		var replay_dir := OS.get_temp_dir().path_join("sb_mp_replays_%s_%d" % [_role, OS.get_process_id()])
+		ReplayStore.dir_override = replay_dir
+		ReplayStore.highlights_dir_override = replay_dir.path_join("highlights")
+		if _mods_dir == "":
+			_mods_dir = OS.get_temp_dir().path_join("sb_mp_mods_%s_%d" % [_role, OS.get_process_id()])
+		DirAccess.make_dir_recursive_absolute(_mods_dir)
+		GameMaps.user_mods_dir_override = _mods_dir
+		GameMaps.reload_mods()
 		_run.call_deferred()
 
 	# -- Helpers ---------------------------------------------------------------
@@ -171,6 +183,10 @@ class MpDriver extends Node:
 		# Only the host restores the saved settings, after the client process
 		# has exited, so both processes never race on the shared config file.
 		if _role == "host":
+			GameMaps.user_mods_dir_override = ""
+			ReplayStore.dir_override = ""
+			ReplayStore.highlights_dir_override = ""
+			GameMaps.reload_mods()
 			Game.set_username(_orig_username)
 			Game.set_last_map(_orig_map)
 		Net.leave_game()
@@ -460,15 +476,96 @@ class MpDriver extends Node:
 		check(not pause.is_open() and not get_tree().paused, "host: Escape closes the multiplayer pause menu")
 		check(player.active, "host: closing the menu re-activates the kid")
 
+		# Round 6: match end -> Play of the Game recap -> back to the lobby.
+		print("== host: potg + return to lobby ==")
+		var host_session := Net.session_id
+		(mp_players[1] as Dictionary)["kos"] = GameModes.FFA_KO_TARGET
+		(mp_players[1] as Dictionary)["score"] = GameModes.FFA_KO_TARGET * 100
+		main.call("_evaluate_match_end")
+		await frames(2)
+		check(bool(main.get("match_over")), "host: reaching the FFA KO target ends the match")
+		check(bool(main.get("_replay_saved")) and main.get("_replay_data") != null, "host: match replay is recorded and saved")
+		var host_replays: Array[Dictionary] = ReplayStore.list_replays()
+		check(not host_replays.is_empty(), "host: replay file exists in the host's replays folder (%d)" % host_replays.size())
+		var host_data := ReplayStore.load_replay(str(main.get("_replay_saved_path")))
+		check(host_data != null and host_data.is_multiplayer and host_data.players.size() == 2, "host: saved replay resource holds both players")
+		var host_match_main_id := main.get_instance_id()
+		if host_data != null:
+				check_eq(host_data.expires_unix - host_data.created_unix, ReplayStore.SECONDS_KEPT, "host: replay expires after 30 days")
+				check(host_data.events.size() >= 2, "host: replay recorded the throw and hit events (%d events)" % host_data.events.size())
+				check(not host_data.highlights.is_empty(), "host: replay has auto-generated highlights")
+				check(host_data.duration > 0.5, "host: replay has a duration (%.2f s)" % host_data.duration)
+		var host_potg_wait := await wait_until(func() -> bool: return main.get("_potg_overlay") != null, 6.0)
+		check(host_potg_wait, "host: Play of the Game overlay opens after the match")
+		var host_potg := main.get("_potg_overlay") as PotgOverlay
+		if host_potg != null:
+				var host_clip := host_potg.clip_end() - host_potg.clip_start()
+				check(host_potg.title_text() != "", "host: PotG overlay shows a title (%s)" % host_potg.title_text())
+				check(host_clip > 0.01 and host_clip <= 30.0 + 0.001, "host: PotG clip stays inside the 30 s limit (%.2f s)" % host_clip)
+				if _shots_dir != "":
+						await wait(0.3)
+						await _shot("20_mp_host_potg.png")
+				host_potg.skip_now()
+		await frames(3)
+		check(main.get("_potg_overlay") == null, "host: skipping closes the Play of the Game overlay")
+		check((hud.get("_gameover_prompt") as Label).text.contains("RETURNING TO LOBBY"), "host: result overlay says it is returning to the lobby (%s)" % (hud.get("_gameover_prompt") as Label).text)
+		var mp2: Node = await _wait_new_scene(host_match_main_id, "MultiplayerMenu", 8.0)
+		check(mp2 != null and mp2.name == "MultiplayerMenu", "host: after the recap the host returns to the lobby, not the main menu")
+		if mp2 == null or mp2.name != "MultiplayerMenu":
+				return
+		await wait(0.4)
+		check(Net.in_lobby and not Net.in_match and Net.is_host, "host: network session stays in the lobby after the match")
+		check_eq(Net.session_id, host_session, "host: same session id is kept for the next round")
+		check_eq(Net.players.size(), 2, "host: roster keeps both players in the returned lobby")
+		var lobby2 := mp2.find_child("LobbyView", true, false) as Control
+		check(lobby2 != null and lobby2.visible, "host: lobby view is shown after returning")
+		var hint2 := mp2.get("_lobby_hint") as Label
+		check(hint2 != null and hint2.text.contains("Back in the lobby"), "host: returned lobby shows the back-in-lobby notice (%s)" % (hint2.text if hint2 != null else ""))
+		check(not Net.just_returned, "host: return notice is cleared after showing once")
+		var start2 := mp2.find_child("StartMatchButton", true, false) as Button
+		check(start2 != null and start2.visible and not start2.disabled, "host: Start Match is enabled for the next round")
+		if start2 == null:
+				return
+		# Host picks its own modded map; the client does not have it yet.
+		var next_map2 := mp2.find_child("NextMapButton", true, false) as Button
+		check(next_map2 != null, "host: lobby map controls are back after returning")
+		var steps := 0
+		while Net.map_id != "mp_fort" and steps < 14 and next_map2 != null:
+				next_map2.pressed.emit()
+				steps += 1
+				await wait(0.25)
+		check_eq(Net.map_id, "mp_fort", "host: lobby map picker includes the host's mod map")
+		var map_label2 := mp2.find_child("LobbyMapLabel", true, false) as Label
+		check(map_label2 != null and map_label2.text.contains("MP FORT"), "host: lobby names the mod map (%s)" % (map_label2.text if map_label2 != null else ""))
+		await wait(0.5)
+		print("== host: mod map match ==")
+		start2.pressed.emit()
+		await frames(3)
+		check(Net.is_start_busy() or Net.in_match, "host: starting the mod map begins the pck transfer")
+		var mp2_id := mp2.get_instance_id()
+		var main2: Node = await _wait_new_scene(mp2_id, "Main", 20.0)
+		check(main2 != null and main2.name == "Main", "host: second match loads on the mod map")
+		if main2 == null or main2.name != "Main":
+				return
+		check_eq(str(main2.get("map_id")), "mp_fort", "host: second match runs on the mod map")
+		var sync2 := await wait_until(func() -> bool: return bool(main2.get("_mp_sync_enabled")), 12.0)
+		check(sync2, "host: mod map match syncs with both peers")
+		var hud2 := main2.get("hud") as GameHUD
+		check(hud2 != null and (hud2.get("_map_label") as Label).text.contains("MP FORT"), "host: HUD names the mod map")
+		if _shots_dir != "":
+				await wait(0.3)
+				await _shot("23_mp_host_mod_match.png")
+
 		# Leave through Pause -> Main Menu; this drops the client too.
 		await tap_key(KEY_ENTER)
 		await wait(0.15)
-		check(pause.is_open(), "host: pause opens again before leaving")
-		var main_id := main.get_instance_id()
-		var main_btn := pause.get("_main_button") as Button
+		var pause2 := main2.get("pause_menu") as PauseMenu
+		check(pause2 != null and pause2.is_open(), "host: pause opens again before leaving the mod match")
+		var main_id := main2.get_instance_id()
+		var main_btn := pause2.get("_main_button") as Button if pause2 != null else null
 		check(main_btn != null, "host: pause menu has a Main Menu button")
 		if main_btn != null:
-			main_btn.pressed.emit()
+				main_btn.pressed.emit()
 		var menu: Node = await _wait_new_scene(main_id, "MainMenu", 7.0)
 		check(menu != null and menu.name == "MainMenu", "host: Main Menu button leaves the match for the main menu")
 		check(not Net.in_lobby and not Net.in_match and not Net.is_online(), "host: leaving the match closes the network session")
@@ -662,9 +759,77 @@ class MpDriver extends Node:
 		await wait(0.1)
 		check(not pause.is_open() and not get_tree().paused and player.active, "client: Escape closes the menu and re-activates the kid")
 
+		# Round 6: host ends the match -> both save replays, watch PotG, return to lobby together.
+		print("== client: potg + return to lobby ==")
+		var client_session := Net.session_id
+		var ended := await wait_until(func() -> bool: return bool(main.get("match_over")), 12.0)
+		check(ended, "client: host match-over event ends the match on the client")
+		if not ended:
+				return
+		check(bool(main.get("_replay_saved")) and main.get("_replay_data") != null, "client: client also records and saves its own replay")
+		var client_files: Array[Dictionary] = ReplayStore.list_replays()
+		check(not client_files.is_empty(), "client: replay file saved locally (%d)" % client_files.size())
+		var client_data := ReplayStore.load_replay(str(main.get("_replay_saved_path")))
+		check(client_data != null and client_data.players.size() == 2, "client: saved replay resource holds both players")
+		if client_data != null:
+				check(client_data.events.size() >= 2, "client: replay recorded the throw and hit events (%d events)" % client_data.events.size())
+				check(not client_data.highlights.is_empty(), "client: replay has auto-generated highlights")
+		var client_match_main_id := main.get_instance_id()
+		var client_potg_wait := await wait_until(func() -> bool: return main.get("_potg_overlay") != null, 9.0)
+		check(client_potg_wait, "client: Play of the Game overlay opens from the host's recap")
+		var client_potg := main.get("_potg_overlay") as PotgOverlay
+		if client_potg != null:
+				var client_clip := client_potg.clip_end() - client_potg.clip_start()
+				check(client_potg.title_text() != "", "client: PotG overlay shows a title (%s)" % client_potg.title_text())
+				check(client_clip > 0.01 and client_clip <= 30.0 + 0.001, "client: PotG clip stays inside the 30 s limit (%.2f s)" % client_clip)
+				if _shots_dir != "":
+						await wait(0.2)
+						await _shot("21_mp_client_potg.png")
+		var mp2: Node = await _wait_new_scene(client_match_main_id, "MultiplayerMenu", 14.0)
+		check(mp2 != null and mp2.name == "MultiplayerMenu", "client: returns to the lobby with the host, not the main menu")
+		if mp2 == null or mp2.name != "MultiplayerMenu":
+				return
+		await wait(0.4)
+		check(Net.in_lobby and not Net.in_match and not Net.is_host, "client: stays connected in the lobby after the match")
+		check_eq(Net.session_id, client_session, "client: same session id after returning")
+		check_eq(Net.players.size(), 2, "client: roster still has both players")
+		var lobby2 := mp2.find_child("LobbyView", true, false) as Control
+		check(lobby2 != null and lobby2.visible, "client: lobby view is shown after returning")
+		var hint2 := mp2.get("_lobby_hint") as Label
+		check(hint2 != null and hint2.text.contains("Back in the lobby"), "client: lobby shows the back-in-lobby notice (%s)" % (hint2.text if hint2 != null else ""))
+		if _shots_dir != "":
+				await wait(0.2)
+				await _shot("22_mp_lobby_return.png")
+		var mod_meta := await wait_until(func() -> bool: return Net.map_id == "mp_fort", 10.0)
+		check(mod_meta, "client: host's mod map choice arrives in the lobby (map=%s)" % Net.map_id)
+		check_eq(Net.map_title(), "MP Fort", "client: lobby shows the mod map name from the host")
+		check(not GameMaps.has_map("mp_fort"), "client: mod map is not installed before the match starts")
+		var map_hint := mp2.get("_map_hint_label") as Label
+		check(map_hint != null and map_hint.visible and map_hint.text.contains("downloads"), "client: lobby says the mod map downloads when the match starts (%s)" % (map_hint.text if map_hint != null else ""))
+		var mod_start := await wait_until(func() -> bool: return Net.in_match, 18.0)
+		check(mod_start, "client: host starts the mod map match after the transfer")
+		if not mod_start:
+				return
+		check(GameMaps.has_map("mp_fort") and GameMaps.is_mod("mp_fort"), "client: mod map is installed from the host's pck")
+		var pck_file := GameMaps.user_mods_dir().path_join("mp_fort.pck")
+		check(FileAccess.file_exists(pck_file), "client: received mod is saved as mp_fort.pck in the user mods folder")
+		print("== client: mod map match ==")
+		var main2: Node = await _wait_new_scene(mp2.get_instance_id(), "Main", 16.0)
+		check(main2 != null and main2.name == "Main", "client: second match scene loads")
+		if main2 == null or main2.name != "Main":
+				return
+		check_eq(str(main2.get("map_id")), "mp_fort", "client: second match runs the host's mod map")
+		var sync2 := await wait_until(func() -> bool: return bool(main2.get("_mp_sync_enabled")), 12.0)
+		check(sync2, "client: mod map match sync is live")
+		var hud2 := main2.get("hud") as GameHUD
+		check(hud2 != null and (hud2.get("_map_label") as Label).text.contains("MP FORT"), "client: HUD names the mod map")
+		if _shots_dir != "":
+				await wait(0.3)
+				await _shot("23_mp_client_mod_match.png")
+
 		# The host leaves through Pause -> Main Menu: the client is dropped back to its menu.
 		print("== client: host left ==")
-		var main_id := main.get_instance_id()
+		var main_id := main2.get_instance_id()
 		var menu: Node = await _wait_new_scene(main_id, "MainMenu", 16.0)
 		check(_lost_signal, "client: connection_lost fired when the host left")
 		check(menu != null and menu.name == "MainMenu", "client: dropped client lands on the main menu")
@@ -673,12 +838,12 @@ class MpDriver extends Node:
 		var loading_gone := await wait_until(func() -> bool: return get_tree().root.get_node_or_null("LoadingScreen") == null, 3.0)
 		check(loading_gone, "client: no loading overlay is left behind")
 		if menu != null and menu.name == "MainMenu":
-			check(menu.get_node_or_null("BattleBackdrop") != null, "client: main menu shows the 3D battle backdrop again")
-			var intro_done := await wait_until(func() -> bool: return not (menu.get("menu_buttons_box_container") as Control).get("lock"), 5.0)
-			check(intro_done, "client: main menu finishes its intro after the drop")
+				check(menu.get_node_or_null("BattleBackdrop") != null, "client: main menu shows the 3D battle backdrop again")
+				var intro_done := await wait_until(func() -> bool: return not (menu.get("menu_buttons_box_container") as Control).get("lock"), 5.0)
+				check(intro_done, "client: main menu finishes its intro after the drop")
 		if _shots_dir != "":
-			await wait(0.4)
-			await _shot("19_mp_after_host_left.png")
+				await wait(0.4)
+				await _shot("19_mp_after_host_left.png")
 		# Nothing to restore here: the host restores the saved settings once this process has exited.
 
 	# -- Late joiner ------------------------------------------------------------

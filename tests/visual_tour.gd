@@ -114,7 +114,40 @@ class VisualTour extends Node:
 		main_btn.pressed.emit()
 		await _wait(3.5)
 
+	func _make_tour_replay() -> String:
+		var now := int(Time.get_unix_time_from_system())
+		var rec := ReplayRecorder.new()
+		rec.begin({"created_unix": now, "replay_id": "tour_sample", "players": [
+			{"peer": 1, "name": "Snow Kid", "color": 0, "team": -1, "is_local": true},
+			{"peer": 2, "name": "Rival", "color": 1, "team": -1, "is_local": false},
+		]})
+		for i in 120:
+			var t := float(i) * 0.05
+			var p1 := Vector3(sin(t * 1.3) * 2.0, 0.0, -t * 1.8)
+			var p2 := Vector3(cos(t * 0.9) * 2.4, 0.0, -t * 1.2 - 2.0)
+			rec.tick(0.05, [
+				{"pos": p1, "yaw": sin(t) * 0.6, "jump_t": 0.0, "input": ReplayData.INPUT_A if i > 30 and i < 60 else ReplayData.INPUT_RIGHT, "hearts": 5, "flags": 0, "score": i * 2},
+				{"pos": p2, "yaw": PI + cos(t) * 0.5, "jump_t": 0.0, "input": ReplayData.INPUT_LEFT, "hearts": 5, "flags": 0, "score": i},
+			], [])
+			if i == 40:
+				rec.add_event("throw", {"peer": 1, "v": p1 + Vector3(0.0, 1.0, 0.0), "v2": Vector3(0.0, 0.0, -1.0), "mode": "normal", "speed": 14.0})
+			elif i == 48:
+				rec.add_event("hit", {"peer": 1, "victim": 2, "v": p2 + Vector3(0.0, 1.0, 0.0), "value": 2})
+			elif i == 70:
+				rec.add_event("throw", {"peer": 2, "v": p2 + Vector3(0.0, 1.0, 0.0), "v2": Vector3(0.0, 0.0, 1.0), "mode": "normal", "speed": 14.0})
+			elif i == 78:
+				rec.add_event("hit", {"peer": 2, "victim": 1, "v": p1 + Vector3(0.0, 1.0, 0.0), "value": 1})
+		var data := rec.finalize({"map_id": "street", "map_name": "Snowball Street", "game_mode": "arena", "is_multiplayer": true, "result_title": "TOUR MATCH", "winner_peer": 1, "win": true, "score": 240, "kos": 2})
+		var saved := ReplayStore.save_replay(data)
+		return str(saved.get("path", ""))
+
 	func _run() -> void:
+		# Keep the tour's sample replay out of the real player replays folder.
+		ReplayStore.dir_override = out_dir.path_join("tour_replays")
+		ReplayStore.highlights_dir_override = out_dir.path_join("tour_highlights")
+		DirAccess.make_dir_recursive_absolute(ReplayStore.dir_override)
+		DirAccess.make_dir_recursive_absolute(ReplayStore.highlights_dir_override)
+		var sample_path := _make_tour_replay()
 		# ---- Opening splash (main scene) -> main menu ------------------------
 		get_tree().change_scene_to_file("res://menuExamples/scenes/opening/opening.tscn")
 		var opening: Node = await _wait_scene("Opening", 8.0)
@@ -144,7 +177,62 @@ class VisualTour extends Node:
 		var new_game_btn := menu.find_child("NewGameButton", true, false) as Button
 		var multi_btn := menu.find_child("MultiplayerButton", true, false) as Button
 		_expect(new_game_btn != null and multi_btn != null, "Play Solo and Multiplayer buttons exist")
+		menu.call("intro_done")
+		await _wait(0.4)
 		await _shot("main_menu")
+		var replays_btn := menu.find_child("ReplaysButton", true, false) as Button
+		_expect(replays_btn != null, "Replays button exists on the main menu")
+
+		# ---- Replays library + Overwatch-style replay viewer -----------------
+		if replays_btn != null:
+			replays_btn.grab_focus()
+			await _wait(0.25)
+			replays_btn.pressed.emit()
+			await _wait(0.9)
+			var rm := menu.get("sub_menu") as ReplaysMenu
+			_expect(rm != null and rm.is_visible_in_tree(), "Replays menu opened from the main menu")
+			if rm != null:
+				await _wait(0.3)
+				await _shot("replays_menu")
+				rm.select_path(sample_path)
+				await _wait(0.4)
+				_expect(rm.selected_data() != null, "Replays menu selects the tour replay")
+				var folder_btn := rm.find_child("OpenReplaysFolderButton", true, false) as Button
+				var rm_hint := rm.find_child("HintLabel", true, false) as Label
+				_expect(folder_btn != null and folder_btn.get_global_rect().end.x <= 1280.0 and folder_btn.get_global_rect().end.y <= 720.0, "Replays menu fits 1280x720 (folder button ends at %s)" % (str(folder_btn.get_global_rect().end) if folder_btn != null else "none"))
+				_expect(rm_hint != null and rm_hint.get_global_rect().end.y <= 720.0, "Replays menu hint stays on screen")
+				await _shot("replays_menu_selected")
+				await _tap_pad(JOY_BUTTON_B)
+				await _wait(0.6)
+				_expect(menu.get("sub_menu") == null, "controller B closed the Replays menu")
+		Game.replay_path = sample_path
+		Game.goto_replay_viewer()
+		var viewer: Node = await _wait_scene("ReplayViewer", 12.0)
+		_expect(viewer != null and viewer.name == "ReplayViewer", "replay viewer scene loaded")
+		if viewer != null and viewer.name == "ReplayViewer":
+			await _wait(1.0)
+			var v_top := viewer.find_child("TopBar", true, false) as Control
+			var v_hint := viewer.find_child("HintLabel", true, false) as Label
+			_expect(v_top != null and v_hint != null and v_hint.get_global_rect().position.y >= v_top.get_global_rect().end.y - 1.0, "replay viewer hint sits below the top bar (%s vs %s)" % [str(v_hint.get_global_rect().position.y) if v_hint != null else "none", str(v_top.get_global_rect().end.y) if v_top != null else "none"])
+			await _shot("replay_viewer")
+			viewer.call("_on_play_highlight_pressed")
+			await _wait(0.8)
+			await _shot("replay_viewer_highlight")
+			var pb := viewer.call("playback") as ReplayPlayback
+			if pb != null:
+				pb.set_camera_mode(ReplayPlayback.CamMode.FLY, true)
+				pb.fly_snap_to_focus()
+				pb.fly_move(Vector3(-0.5, 0.8, -1.4), Vector2(-1.2, 0.0), 0.35)
+				await _wait(0.35)
+				await _shot("replay_viewer_fly_cam")
+		Game.replay_path = ""
+		Game.goto_menu()
+		await _wait(3.4)
+		menu = get_tree().current_scene
+		_expect(menu != null and menu.name == "MainMenu", "back on the main menu after watching the replay")
+		if menu == null:
+			_finish()
+			return
 
 		# ---- Map picker ------------------------------------------------------
 		menu.call("new_game")
@@ -221,6 +309,7 @@ class VisualTour extends Node:
 		await _wait(3.4)
 		menu = get_tree().current_scene
 		_expect(menu != null and menu.name == "MainMenu", "back on the main menu")
+		MobileControls.force_for_tests = true
 		await _open_picker_and_choose(menu, "park")
 		var main: Node = await _wait_scene("Main")
 		_expect(main != null and main.name == "Main", "solo game scene loaded")
@@ -229,6 +318,14 @@ class VisualTour extends Node:
 			return
 		_expect(str(main.get("map_id")) == "park", "park map selected")
 		await _wait(0.8)
+		await _shot("park_mobile_controls")
+		var tour_mc := main.get("_mobile_controls") as MobileControls
+		_expect(tour_mc != null and tour_mc.visible and tour_mc.is_active(), "mobile touch controls show while playing (forced mobile device)")
+		MobileControls.force_for_tests = false
+		if tour_mc != null:
+			tour_mc.queue_free()
+			main.set("_mobile_controls", null)
+		await _wait(0.2)
 		await _shot("park_gameplay")
 
 		# ---- Over-the-shoulder aim (hold B) + look stick ramp ----------------
@@ -364,6 +461,34 @@ class VisualTour extends Node:
 			_expect(heart != null, "health heart spawned in the arena")
 			await _wait(0.35)
 			await _shot("park_arena_heart")
+			# ---- Solo game over -> saved replay + Play of the Game recap -----
+			main.call("_trigger_game_over")
+			await _wait(0.45)
+			await _shot("solo_game_over_replay_saved")
+			await _wait(2.05)
+			var potg := main.get("_potg_overlay") as PotgOverlay
+			_expect(potg != null, "Play of the Game overlay opens after the solo game over")
+			if potg != null:
+				await _wait(0.4)
+				await _shot("potg_overlay")
+				potg.skip_now()
+				await _wait(0.5)
+			get_tree().paused = false
+
+		# ---- Highlight video render (small 640x360 30 fps clip) ---------------
+		var render_replay := ReplayStore.load_replay(sample_path)
+		if render_replay != null:
+			var hr := HighlightRenderer.new()
+			add_child(hr)
+			var clip_out := out_dir.path_join("tour_highlight_clip.avi")
+			var res: Dictionary = await hr.render(render_replay, 0.0, minf(1.5, render_replay.duration), 640, 360, 30, 1, clip_out)
+			_expect(bool(res.get("ok", false)) and FileAccess.file_exists(clip_out), "highlight renderer wrote a 640x360 30 fps AVI clip (%s)" % str(res.get("error", "")))
+			if FileAccess.file_exists(clip_out):
+				var ab := FileAccess.get_file_as_bytes(clip_out)
+				_expect(ab.size() > 500 and ab.slice(0, 4).get_string_from_ascii() == "RIFF" and ab.slice(8, 12).get_string_from_ascii() == "AVI ", "rendered highlight clip is a RIFF/AVI file (%d bytes)" % ab.size())
+				print("TOUR clip bytes=", ab.size(), " frames=", int(res.get("frames", 0)))
+			hr.queue_free()
+		_expect(not ReplayStore.dir_override == "", "tour kept replays inside its own shot folder")
 
 		if main != null:
 			var audio := main.get("audio") as GameAudio

@@ -178,6 +178,13 @@ SHARE YOUR MOD AS A .pck FILE
    the mod folder name inside it (res://mods/<mod folder>/...); the export
    button names the file to match.
 
+PLAY YOUR MOD IN MULTIPLAYER (HOST)
+In the multiplayer lobby the host can pick any installed mod map with Prev Map
+/ Next Map. When the match starts, the game packs the mod and sends it to the
+other players automatically (a short "Sending the mod map..." note shows while
+it transfers). Players on the web version cannot load mod maps, so they cannot
+join a mod map match.
+
 YOUR MODS FOLDER
 The game creates it on first start:
   <user data>/mods  (the game's user data folder is named snowball_street)
@@ -272,6 +279,21 @@ static func display_name(id: String) -> String:
 	return str(config.get("name", id))
 
 
+## Display name for any map id, even a mod map that is not installed here
+## (for example a host's mod map in the lobby before it is downloaded).
+static func label_for(id: String) -> String:
+	if id == "":
+		return "Unknown Map"
+	if has_map(id):
+		return display_name(id)
+	return id.replace("_", " ").capitalize()
+
+
+## The game cannot load mods from user folders in the web version.
+static func is_web() -> bool:
+	return OS.has_feature("web")
+
+
 static func author_of(id: String) -> String:
 	return str(get_map(id).get("author", "Unknown"))
 
@@ -310,6 +332,8 @@ static func _export_target(id: String) -> String:
 ## reason why the Export button is off (also used as its tooltip).
 static func export_block_reason(id: String) -> String:
 	_ensure_mods()
+	if is_web():
+		return "Mods cannot be exported in the web version."
 	if MAPS.has(id):
 		return "Built-in maps cannot be exported."
 	if not _mods.has(id):
@@ -573,6 +597,8 @@ static func user_mods_dir() -> String:
 ## Create the user mods folder if it is missing and write ModHelp.txt into it.
 ## Returns the folder path.
 static func ensure_user_mods_dir() -> String:
+	if is_web():
+		return ""
 	var dir_path := user_mods_dir()
 	if not DirAccess.dir_exists_absolute(dir_path):
 		DirAccess.make_dir_recursive_absolute(dir_path)
@@ -587,8 +613,11 @@ static func ensure_user_mods_dir() -> String:
 
 ## Open the user mods folder in the system file manager (Mods menu button).
 static func open_user_mods_folder() -> void:
+	if is_web():
+		return
 	var dir_path := ensure_user_mods_dir()
-	OS.shell_open(dir_path)
+	if dir_path != "":
+		OS.shell_open(dir_path)
 
 
 # -- Scanning -----------------------------------------------------------------
@@ -609,6 +638,8 @@ static func reload_mods() -> void:
 
 
 static func _scan_user_mods() -> void:
+	if is_web():
+		return
 	var root := user_mods_dir()
 	_unload_user_packs(root)
 	var dir := DirAccess.open(root)
@@ -759,6 +790,63 @@ static func _load_mod(folder: String, folder_name: String, source: String, pck_p
 	_mod_order.append(id)
 	_loaded_folders[folder_key] = true
 	return true
+
+
+# -- Multiplayer mod transfer --------------------------------------------------
+
+## Read the .pck bytes of a mod map so the host can send it to the other
+## players when a match starts on that mod. User .pck mods are read straight
+## from disk; project and folder mods are packed first with export_mod_pck.
+## Returns {ok, bytes, error}.
+static func mod_pack_bytes(id: String) -> Dictionary:
+	_ensure_mods()
+	if not _mods.has(id) or MAPS.has(id):
+		return {"ok": false, "bytes": PackedByteArray(), "error": "This map is not a mod."}
+	var cfg: Dictionary = _mods[id]
+	var source := str(cfg.get("source", ""))
+	var pck_path := ""
+	if source == "pck":
+		pck_path = str(cfg.get("pck_path", ""))
+	else:
+		var exported := export_mod_pck(id)
+		if not bool(exported.get("ok", false)):
+			return {"ok": false, "bytes": PackedByteArray(), "error": str(exported.get("error", "Could not pack the mod."))}
+		pck_path = str(exported.get("path", ""))
+	if pck_path == "" or not FileAccess.file_exists(pck_path):
+		return {"ok": false, "bytes": PackedByteArray(), "error": "The mod .pck file was not found."}
+	var bytes := FileAccess.get_file_as_bytes(pck_path)
+	if bytes.is_empty():
+		return {"ok": false, "bytes": PackedByteArray(), "error": "The mod .pck file is empty."}
+	return {"ok": true, "bytes": bytes, "error": ""}
+
+
+## Install a .pck received from the match host into the user mods folder
+## (<user mods>/<id>.pck) and rescan the mods so the map can load. Returns
+## {ok, error, path}.
+static func install_received_pck(id: String, bytes: PackedByteArray) -> Dictionary:
+	if is_web():
+		return {"ok": false, "error": "Mod maps cannot be loaded in the web version.", "path": ""}
+	var clean_id := canonical_mod_id(id)
+	if clean_id == "" or clean_id != id or clean_id.contains("/") or clean_id.contains("\\"):
+		return {"ok": false, "error": "Invalid mod id.", "path": ""}
+	if MAPS.has(clean_id):
+		return {"ok": false, "error": "A built-in map cannot be replaced by a mod.", "path": ""}
+	if bytes.is_empty():
+		return {"ok": false, "error": "The received mod file is empty.", "path": ""}
+	var dir_path := ensure_user_mods_dir()
+	if dir_path == "":
+		return {"ok": false, "error": "Could not open the mods folder.", "path": ""}
+	var target := dir_path.path_join(clean_id + ".pck")
+	var file := FileAccess.open(target, FileAccess.WRITE)
+	if file == null:
+		return {"ok": false, "error": "Could not write the mod file to the mods folder.", "path": target}
+	file.store_buffer(bytes)
+	file.close()
+	_loaded_packs.erase(target)
+	reload_mods()
+	if not _mods.has(clean_id):
+		return {"ok": false, "error": "The received mod file could not be loaded.", "path": target}
+	return {"ok": true, "error": "", "path": target}
 
 
 # -- PCK export ---------------------------------------------------------------

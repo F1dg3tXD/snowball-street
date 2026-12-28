@@ -114,6 +114,30 @@ func apply_state(state: Dictionary) -> void:
 		aiming = false
 
 
+## Replay viewer/playback: place the kid exactly at a recorded pose. Unlike
+## apply_state this snaps global_position at once (no time-based smoothing),
+## so scrubbing the timeline and rendering fixed-step video frames are exact.
+func set_replay_pose(pose: Dictionary) -> void:
+	target_pos = pose.get("pos", target_pos) as Vector3
+	global_position = target_pos
+	target_yaw = float(pose.get("yaw", target_yaw))
+	crouched = bool(pose.get("crouched", crouched))
+	aiming = bool(pose.get("aiming", aiming))
+	jumping = bool(pose.get("jumping", jumping))
+	jump_t = clampf(float(pose.get("jump_t", jump_t)), 0.0, 1.0)
+	downed = bool(pose.get("downed", downed))
+	invuln = false
+	hearts = int(pose.get("hearts", hearts))
+	move_speed = float(pose.get("move_speed", move_speed))
+	_last_pos = target_pos
+	_last_state_msec = Time.get_ticks_msec()
+	_has_state = true
+	if downed:
+		move_speed = 0.0
+		jumping = false
+		aiming = false
+
+
 ## Repaint the kid in one of the eight synced player palettes.
 func apply_palette(index: int) -> void:
 	color_index = index

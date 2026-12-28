@@ -24,17 +24,40 @@ WHAT IS IN THE GAME
 - Multiplayer (2 to 8 players, WebRTC, no server to host): Free for All,
   Team Deathmatch, King of the Hill and Capture the Flag. Every player gets
   their own colour. In team modes the coat uses the team colour and the hat
-  and scarf keep the player colour.
+  and scarf keep the player colour. After a round everyone goes back into the
+  same lobby to play the next one. The host can pick a mod map; its .pck is
+  sent to every player automatically when the round starts (web players
+  cannot use mod maps).
 - Throws: tap B for a normal throw, double-tap B for a homing snowball, hold
   B to aim over the shoulder (left/right looks, up/down tilts the throw).
   Hold A too to sidestep while aiming; up/down then changes how far the lob
   lands (the aim dots show where it comes down).
 - Cover, crouching, jumping, health hearts, a full pause menu, options,
   sound volume, gamepad support and a scoreboard.
+- Play of the Game: every round records a replay (all players' inputs, at
+  20 Hz). At the end the best 10-30 second highlight plays like Overwatch's
+  Play of the Game. Replays are saved as Godot Resources in replays/ inside
+  the user folder and are deleted automatically after 30 days.
+- Replays menu: watch a replay in a spectator viewer (follow any player,
+  Player / Follow / Fly cameras, scrub, speeds, Mark In / Mark Out), render a
+  highlight clip to an AVI video up to 1080p at 60 fps (only clips of up to
+  30 seconds; not on web), or use Save Replay (Copy) to keep a copy in a
+  folder you choose so it never expires. On web, Save Replay downloads the
+  replay file.
+- Controllers: every menu can be used with the D-pad, A and B. Options >
+  Controller has an Auto / Xbox / Nintendo face-button layout (Nintendo pads
+  have A and B swapped). Multiplayer name / session fields have a Type button
+  that opens an on-screen keyboard.
+- Mobile and touch web browsers get on-screen touch controls (joystick, A, B,
+  Select, Start) that only appear while playing the map.
 - Mods: single-map mods made in the Godot editor. Drop a .pck file from
   another player into your mods folder, or open the Mods menu to play, export
   a mod as a .pck and open the mods folder. The example mod is in
-  mods/example_arena/.
+  mods/example_arena/. In multiplayer the host can select a mod map in the
+  lobby; the other players download it when the match starts.
+- Web version: replays work (stored in the browser and downloadable with
+  Save Replay), but mods from user folders and highlight video rendering are
+  not available.
 
 HOW TO RUN IT
 -------------
@@ -78,6 +101,16 @@ MIT License. See LICENSE. Third-party parts (Godot, Maaack's Godot Menus
 Template, Kenney Input Prompts, Tube, webrtc_native, logos) keep their own
 licences; they are listed in DOCUMENTATION.md and
 menuExamples/ATTRIBUTION.md.
+
+REPLAYS
+-------
+Replays live in the user folder under replays/:
+  Linux:   ~/.local/share/snowball_street/replays
+  Windows: %APPDATA%\snowball_street\replays
+Rendered highlight clips (default) go to highlights/ beside it. Replays older
+than 30 days are deleted when the Replays menu opens. Save Replay Copy writes
+a copy where you choose; that copy does not expire and can be shared (put a
+shared .res file in replays/ to watch it).
 
 MORE
 ----

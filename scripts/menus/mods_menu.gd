@@ -20,6 +20,7 @@ const PREVIEW_H := 150.0
 var _mod_ids: Array[String] = []
 var _selected := ""
 var _chosen := false
+var _nav: MenuInput = null
 var _buttons: Dictionary = {}
 var _list_box: VBoxContainer
 var _empty_label: Label
@@ -42,7 +43,22 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_build()
 	_refresh_list("")
+	_nav = MenuInput.new()
+	_nav.name = "ModsNav"
+	add_child(_nav)
+	_nav.get_ring = Callable(self, "_nav_ring")
+	_nav.on_back = Callable(self, "_cancel")
 	_focus_selected.call_deferred()
+
+
+## Controller ring: every mod row, the footer actions and Back.
+func _nav_ring() -> Array:
+	var out: Array = []
+	for id: String in _mod_ids:
+		if _buttons.has(id):
+			out.append(_buttons[id])
+	out.append_array([_play_button, _export_button, _open_button, _back_button])
+	return out
 
 
 func _build() -> void:
@@ -258,7 +274,12 @@ func _select(id: String) -> void:
 	else:
 		_play_button.tooltip_text = "This mod has no Arena Survival mode (the scene needs at least one FfaSpawn)."
 	var export_reason := GameMaps.export_block_reason(id)
-	if export_reason != "":
+	if GameMaps.is_web():
+		_export_button.disabled = true
+		_export_button.tooltip_text = "Exporting mods is not available in the web version."
+		_open_button.disabled = true
+		_open_button.tooltip_text = "Mods folders are not available in the web version."
+	elif export_reason != "":
 		_export_button.tooltip_text = export_reason
 	else:
 		_export_button.tooltip_text = "Pack this mod into a .pck file in the mods folder to share it."
@@ -287,6 +308,10 @@ func _on_play_pressed() -> void:
 func _on_export_pressed() -> void:
 	if _selected == "" or _export_button.disabled:
 		return
+	if GameMaps.is_web():
+		_status_label.add_theme_color_override("font_color", MenuStyle.ROSE)
+		_status_label.text = "Exporting mods is not available in the web version."
+		return
 	var result := GameMaps.export_mod_pck(_selected)
 	if bool(result.get("ok", false)):
 		_status_label.add_theme_color_override("font_color", MenuStyle.SUNNY)
@@ -298,6 +323,10 @@ func _on_export_pressed() -> void:
 
 
 func _on_open_folder_pressed() -> void:
+	if GameMaps.is_web():
+		_status_label.add_theme_color_override("font_color", MenuStyle.ROSE)
+		_status_label.text = "Mods folders are not available in the web version."
+		return
 	GameMaps.open_user_mods_folder()
 	_status_label.add_theme_color_override("font_color", MenuStyle.ICE)
 	_status_label.text = "Mods folder: " + GameMaps.user_mods_dir()

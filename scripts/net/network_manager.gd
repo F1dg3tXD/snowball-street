@@ -28,6 +28,13 @@ signal peer_joined(peer_id: int, player_name: String)
 signal all_players_ready
 ## Emitted after the TURN relay request finishes (ok = servers are ready).
 signal turn_ready(ok: bool)
+## Emitted on every peer when a finished round is over and the lobby is back
+## (host: after return_to_lobby; clients: when the host sends everyone back).
+signal returned_to_lobby
+## Emitted when a match could not start (mod map missing, web player, timeout).
+signal start_failed(reason: String)
+## Emitted when the mod map transfer progress changes (lobby refreshes).
+signal start_progress_changed
 
 const TUBE_CONTEXT_PATH := "res://scripts/net/tube_context.tres"
 const TURN_URL := "https://api.androodev.com/turn_complete"
@@ -38,8 +45,17 @@ const CREATE_FAIL_TEXT := "Could not create a session. Check your internet conne
 const JOIN_FAIL_TEXT := "Could not join that session. Check the session ID and try again."
 const HOST_ENDED_TEXT := "The host ended the session."
 const HOST_CLOSED_TEXT := "The host closed the lobby."
+## Host -> client mod map transfer: chunk size and limits.
+const MOD_CHUNK_SIZE := 8192
+const MAX_MOD_BYTES := 64 * 1024 * 1024
+const MOD_START_TIMEOUT := 45.0
 
 var players: Dictionary = {}
+## Display info of the lobby map sent by the host, so clients can name a host
+## mod map before they have downloaded it.
+var map_meta: Dictionary = {"name": "", "author": ""}
+## True right after a round returns everyone to the lobby (menu shows a note).
+var just_returned := false
 var map_id := "street"
 ## Multiplayer mode chosen by the host (ffa, tdm, koth, ctf).
 var mode_id := "ffa"
@@ -60,6 +76,13 @@ var _match_ready_peers: Dictionary = {}
 var _turn_http: HTTPRequest = null
 var _turn_servers: Array[Dictionary] = []
 var _turn_waiting := false
+# Host side of a mod-map match start.
+var _start_busy := false
+var _start_started_msec := 0
+var _mod_pck_bytes := PackedByteArray()
+var _mod_ready_peers: Dictionary = {}
+# Client side: {id, total, received, chunks: Array[PackedByteArray]}
+var _mod_transfer: Dictionary = {}
 
 
 func _ready() -> void:
@@ -91,6 +114,8 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _start_busy and Time.get_ticks_msec() - _start_started_msec > int(MOD_START_TIMEOUT * 1000.0):
+		_abort_start("The mod map transfer timed out.")
 	if _pending == "" or _pending_since_msec == 0:
 		return
 	var limit := HOST_TIMEOUT if _pending == "host" else JOIN_TIMEOUT
@@ -218,22 +243,97 @@ func player_name(peer_id: int) -> String:
 	return "Player %d" % peer_id
 
 
-## Host only: change the lobby map and tell every client.
+## Map title for the lobby and HUD. Host mod maps the client has not
+## downloaded yet use the name sent by the host.
+func has_web_players() -> bool:
+	for id_variant: Variant in players.keys():
+		if int(id_variant) == 1:
+			continue
+		var info: Dictionary = players[id_variant]
+		if bool(info.get("web", false)):
+			return true
+	return false
+
+
+func map_title() -> String:
+	if GameMaps.has_map(map_id):
+		return GameMaps.display_name(map_id)
+	var sent_name := str(map_meta.get("name", ""))
+	if sent_name != "":
+		return sent_name
+	return GameMaps.label_for(map_id)
+
+
+func map_author() -> String:
+	if GameMaps.has_map(map_id):
+		return GameMaps.author_of(map_id)
+	return str(map_meta.get("author", ""))
+
+
+## True when the lobby map is a host mod map that is not installed here yet.
+func map_needs_download() -> bool:
+	return map_id != "" and not GameMaps.has_map(map_id)
+
+
+## True while the host is sending a mod map to the other players.
+func is_start_busy() -> bool:
+	return _start_busy
+
+
+func is_receiving_mod() -> bool:
+	return not _mod_transfer.is_empty()
+
+
+func mod_transfer_progress() -> float:
+	if _mod_transfer.is_empty():
+		return 0.0
+	return clampf(float(_mod_transfer.get("received", 0)) / maxf(1.0, float(_mod_transfer.get("total", 1))), 0.0, 1.0)
+
+
+## Lobby status line while a mod map transfer is running ("" when idle).
+func start_progress_text() -> String:
+	if _start_busy:
+		var total := maxi(0, players.size() - 1)
+		var ready := 0
+		for id_variant: Variant in _mod_ready_peers.keys():
+			if int(id_variant) != 1:
+				ready += 1
+		return "Sending the mod map to the other players...  (%d / %d ready)" % [mini(ready, total), total]
+	if not _mod_transfer.is_empty():
+		var received := int(_mod_transfer.get("received", 0))
+		var total_bytes := maxi(1, int(_mod_transfer.get("total", 1)))
+		return "Downloading the host's mod map...  %d / %d KB" % [received / 1024, total_bytes / 1024]
+	return ""
+
+
+func _set_map_meta(map_name_text: String, map_author_text: String) -> void:
+	map_meta = {"name": map_name_text, "author": map_author_text}
+	if map_author_text == "" and GameMaps.has_map(map_id):
+		map_meta["author"] = GameMaps.author_of(map_id)
+	if map_name_text == "" and GameMaps.has_map(map_id):
+		map_meta["name"] = GameMaps.display_name(map_id)
+
+
+## Host only: change the lobby map and tell every client. Any installed mod
+## map can be picked: when the match starts the host sends its .pck to the
+## other players automatically.
 func set_map(id: String) -> void:
-	if not is_host or not in_lobby:
+	if not is_host or not in_lobby or _start_busy:
 		return
 	var next_id := GameMaps.normalize(id)
 	if next_id == map_id:
 		return
 	map_id = next_id
 	mode_id = _valid_mode(map_id, mode_id)
-	rpc("receive_map", map_id)
+	if GameMaps.has_map(map_id):
+		_set_map_meta(GameMaps.display_name(map_id), GameMaps.author_of(map_id))
+	rpc("receive_map", map_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")), mode_id)
 	roster_changed.emit()
 
 
 ## Host only: change the lobby mode and tell every client.
 func set_mode(id: String) -> void:
-	if not is_host or not in_lobby:
+	if not is_host or not in_lobby or _start_busy:
 		return
 	var next_mode := _valid_mode(map_id, id)
 	if next_mode == mode_id:
@@ -243,16 +343,113 @@ func set_mode(id: String) -> void:
 	roster_changed.emit()
 
 
-## Host only: begin the match on every peer.
+## Host only: begin the match on every peer. Built-in maps start at once;
+## mod maps first send the host's .pck to every client that does not have it
+## (see client_mod_begin / client_mod_request / client_mod_chunk /
+## client_mod_ready) and start as soon as all of them are ready.
 func start_match() -> void:
-	if not is_host or not in_lobby or players.is_empty():
+	if _start_busy or not is_host or not in_lobby or players.size() < 2:
 		return
 	mode_id = _valid_mode(map_id, mode_id)
+	if not GameMaps.is_mod(map_id):
+		_launch_match()
+		return
+	for id_variant: Variant in players.keys():
+		var id := int(id_variant)
+		if id == 1:
+			continue
+		var info: Dictionary = players[id]
+		if bool(info.get("web", false)):
+			start_failed.emit("Can't start on a mod map: %s is on the web version, which cannot load mod maps." % player_name(id))
+			return
+	var packed := GameMaps.mod_pack_bytes(map_id)
+	if not bool(packed.get("ok", false)):
+		start_failed.emit("Could not prepare the mod map: %s" % str(packed.get("error", "unknown error")))
+		return
+	_mod_pck_bytes = packed.get("bytes", PackedByteArray()) as PackedByteArray
+	if _mod_pck_bytes.is_empty():
+		start_failed.emit("Could not prepare the mod map: the .pck file is empty.")
+		return
+	_start_busy = true
+	_start_started_msec = Time.get_ticks_msec()
+	_mod_ready_peers.clear()
+	_mod_ready_peers[1] = true
+	var sent_name := str(map_meta.get("name", GameMaps.display_name(map_id)))
+	var sent_author := str(map_meta.get("author", GameMaps.author_of(map_id)))
+	for id_variant: Variant in players.keys():
+		var id := int(id_variant)
+		if id == 1:
+			continue
+		rpc_id(id, "client_mod_begin", map_id, mode_id, sent_name, sent_author, _mod_pck_bytes.size())
+	start_progress_changed.emit()
+
+
+func _launch_match() -> void:
+	_start_busy = false
+	_mod_pck_bytes = PackedByteArray()
+	_mod_ready_peers.clear()
 	in_lobby = false
 	in_match = true
 	_match_ready_peers.clear()
-	rpc("client_start_match", map_id, mode_id)
+	rpc("client_start_match", map_id, mode_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")))
+	start_progress_changed.emit()
 	match_started.emit(map_id, mode_id, true)
+
+
+func _abort_start(reason: String, notify_clients: bool = true) -> void:
+	if not _start_busy:
+		if reason != "":
+			start_failed.emit(reason)
+		return
+	_start_busy = false
+	_mod_pck_bytes = PackedByteArray()
+	_mod_ready_peers.clear()
+	if notify_clients and in_lobby:
+		rpc("client_mod_abort", reason)
+	start_progress_changed.emit()
+	start_failed.emit(reason)
+
+
+func _check_mod_start_complete() -> void:
+	if not is_host or not _start_busy:
+		return
+	if players.size() < 2:
+		_abort_start("Everyone else left the lobby.")
+		return
+	for id_variant: Variant in players.keys():
+		if not _mod_ready_peers.has(int(id_variant)):
+			return
+	_launch_match()
+
+
+## Everyone goes back to the lobby after a finished round instead of the main
+## menu: the Tube session stays alive, so the host can pick the next map/mode
+## and start the next round right away. Host only (clients follow the RPC).
+func return_to_lobby() -> void:
+	if not is_host or not in_match:
+		return
+	rpc("client_return_to_lobby")
+	_enter_lobby_after_match()
+
+
+@rpc("authority", "call_remote", "reliable")
+func client_return_to_lobby() -> void:
+	if is_host or not in_match:
+		return
+	_enter_lobby_after_match()
+
+
+func _enter_lobby_after_match() -> void:
+	in_match = false
+	in_lobby = true
+	just_returned = true
+	_match_ready_peers.clear()
+	_start_busy = false
+	_mod_pck_bytes = PackedByteArray()
+	_mod_ready_peers.clear()
+	_mod_transfer.clear()
+	returned_to_lobby.emit()
+	start_progress_changed.emit()
 
 
 ## Called by Main once the match scene is loaded. When every peer has reported
@@ -342,6 +539,13 @@ func _begin_pending(mode: String) -> void:
 func _reset_local_state() -> void:
 	players.clear()
 	_match_ready_peers.clear()
+	_mod_ready_peers.clear()
+	_mod_transfer.clear()
+	_mod_pck_bytes = PackedByteArray()
+	_start_busy = false
+	_start_started_msec = 0
+	map_meta = {"name": "", "author": ""}
+	just_returned = false
 	in_lobby = false
 	in_match = false
 	is_host = false
@@ -383,7 +587,8 @@ func _on_session_created() -> void:
 	in_match = false
 	map_id = GameMaps.normalize(Game.map_id)
 	mode_id = _default_mode_for(map_id)
-	players = {1: {"name": local_name}}
+	_set_map_meta(GameMaps.display_name(map_id), GameMaps.author_of(map_id))
+	players = {1: {"name": local_name, "web": OS.has_feature("web")}}
 	roster_changed.emit()
 	lobby_joined.emit()
 
@@ -432,6 +637,8 @@ func _on_peer_disconnected(id: int) -> void:
 			if in_lobby:
 				_broadcast_roster()
 				roster_changed.emit()
+				if _start_busy:
+					_check_mod_start_complete()
 			elif in_match:
 				_match_ready_peers.erase(id)
 				peer_left.emit(id, old_name)
@@ -451,7 +658,7 @@ func _on_connected_to_server() -> void:
 	if is_host:
 		return
 	# Same as the tutorial: announce the username to the host (peer 1).
-	rpc_id(1, "register_player", local_name)
+	rpc_id(1, "register_player", local_name, OS.has_feature("web"))
 
 
 func _on_connection_failed() -> void:
@@ -479,20 +686,23 @@ func all_ready_rpc() -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func register_player(username: String) -> void:
+func register_player(username: String, web: bool = false) -> void:
 	if not is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
 	if id == 0 or id == 1:
 		return
-	if not in_lobby or in_match:
+	if not in_lobby or in_match or _start_busy:
 		# No late joins: a new peer would corrupt the running match.
 		rpc_id(id, "rejected", "That game is already in a match.")
 		return
 	if players.size() >= MAX_PLAYERS:
 		rpc_id(id, "rejected", "The lobby is full.")
 		return
-	players[id] = {"name": _unique_name(_clean_name(username))}
+	if web and GameMaps.is_mod(map_id):
+		rpc_id(id, "rejected", "The host picked a mod map. Mod maps cannot be loaded in the web version.")
+		return
+	players[id] = {"name": _unique_name(_clean_name(username)), "web": web}
 	_broadcast_roster()
 	roster_changed.emit()
 	peer_joined.emit(id, player_name(id))
@@ -505,12 +715,13 @@ func rejected(reason: String) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func receive_roster(new_players: Dictionary, new_map: String, new_mode: String = "ffa") -> void:
+func receive_roster(new_players: Dictionary, new_map: String, new_mode: String = "ffa", map_name: String = "", map_author: String = "") -> void:
 	if in_match or is_host:
 		return
 	var first_time := not in_lobby
 	players = new_players.duplicate(true)
-	map_id = GameMaps.normalize(new_map)
+	map_id = _accept_map_id(new_map)
+	_set_map_meta(map_name, map_author)
 	mode_id = _valid_mode(map_id, new_mode)
 	in_lobby = true
 	_pending = ""
@@ -521,9 +732,12 @@ func receive_roster(new_players: Dictionary, new_map: String, new_mode: String =
 
 
 @rpc("authority", "call_remote", "reliable")
-func receive_map(new_map: String) -> void:
-	map_id = GameMaps.normalize(new_map)
-	mode_id = _valid_mode(map_id, mode_id)
+func receive_map(new_map: String, map_name: String = "", map_author: String = "", new_mode: String = "") -> void:
+	if not in_lobby or in_match or is_host:
+		return
+	map_id = _accept_map_id(new_map)
+	_set_map_meta(map_name, map_author)
+	mode_id = _valid_mode(map_id, new_mode if new_mode != "" else mode_id)
 	roster_changed.emit()
 
 
@@ -536,12 +750,114 @@ func receive_mode(new_mode: String) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func client_start_match(new_map: String, new_mode: String = "ffa") -> void:
-	map_id = GameMaps.normalize(new_map)
+func client_start_match(new_map: String, new_mode: String = "ffa", map_name: String = "", map_author: String = "") -> void:
+	map_id = _accept_map_id(new_map)
+	_set_map_meta(map_name, map_author)
 	mode_id = _valid_mode(map_id, new_mode)
+	_mod_transfer.clear()
 	in_lobby = false
 	in_match = true
 	match_started.emit(map_id, mode_id, false)
+
+
+# -- Mod map transfer (host -> clients) ----------------------------------------
+
+## Host tells a client a mod map match is starting. If the client already has
+## the mod it answers ready at once; otherwise it requests the .pck chunks.
+@rpc("authority", "call_remote", "reliable")
+func client_mod_begin(mod_id: String, new_mode: String, map_name: String, map_author: String, total_bytes: int) -> void:
+	if is_host or not in_lobby or in_match:
+		return
+	map_id = _accept_map_id(mod_id)
+	_set_map_meta(map_name, map_author)
+	mode_id = GameModes.normalize(new_mode, true) if not GameMaps.has_map(mod_id) else _valid_mode(mod_id, new_mode)
+	if GameMaps.has_map(mod_id):
+		rpc_id(1, "client_mod_ready", true, "", 0)
+		return
+	if OS.has_feature("web"):
+		rpc_id(1, "client_mod_ready", false, "mod maps cannot be loaded in the web version", 0)
+		return
+	if total_bytes <= 0 or total_bytes > MAX_MOD_BYTES:
+		rpc_id(1, "client_mod_ready", false, "invalid mod file size", 0)
+		return
+	_mod_transfer = {"id": mod_id, "total": total_bytes, "received": 0, "chunks": []}
+	start_progress_changed.emit()
+	rpc_id(1, "client_mod_request", 0)
+
+
+## Host answers a chunk request with the bytes at `offset`.
+@rpc("any_peer", "call_remote", "reliable")
+func client_mod_request(offset: int) -> void:
+	if not is_host or not in_lobby or not _start_busy:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if id <= 1 or not players.has(id):
+		return
+	if offset < 0 or offset >= _mod_pck_bytes.size():
+		return
+	var end := mini(offset + MOD_CHUNK_SIZE, _mod_pck_bytes.size())
+	var chunk := _mod_pck_bytes.slice(offset, end)
+	rpc_id(id, "client_mod_chunk", offset, chunk)
+
+
+@rpc("authority", "call_remote", "reliable")
+func client_mod_chunk(offset: int, chunk: PackedByteArray) -> void:
+	if _mod_transfer.is_empty() or chunk.is_empty():
+		return
+	var total := int(_mod_transfer.get("total", 0))
+	var received := int(_mod_transfer.get("received", 0))
+	if offset != received or received + chunk.size() > total:
+		_mod_transfer.clear()
+		rpc_id(1, "client_mod_ready", false, "the mod file transfer was corrupted", 0)
+		start_progress_changed.emit()
+		return
+	(_mod_transfer["chunks"] as Array).append(chunk)
+	received += chunk.size()
+	_mod_transfer["received"] = received
+	start_progress_changed.emit()
+	if received < total:
+		rpc_id(1, "client_mod_request", received)
+		return
+	var mod_id := str(_mod_transfer.get("id", ""))
+	var chunks: Array = _mod_transfer.get("chunks", [])
+	_mod_transfer.clear()
+	var bytes := PackedByteArray()
+	bytes.resize(total)
+	var cursor := 0
+	for chunk_variant: Variant in chunks:
+		var part: PackedByteArray = chunk_variant
+		for i in part.size():
+			bytes[cursor + i] = part[i]
+		cursor += part.size()
+	var result := GameMaps.install_received_pck(mod_id, bytes)
+	start_progress_changed.emit()
+	if bool(result.get("ok", false)):
+		rpc_id(1, "client_mod_ready", true, "", total)
+	else:
+		rpc_id(1, "client_mod_ready", false, str(result.get("error", "could not install the mod")), total)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func client_mod_ready(has_mod: bool, error_text: String = "", _bytes_count: int = 0) -> void:
+	if not is_host or not _start_busy:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if id <= 1 or not players.has(id):
+		return
+	if not has_mod:
+		_abort_start("Could not send the mod map to %s: %s" % [player_name(id), error_text if error_text != "" else "unknown error"])
+		return
+	_mod_ready_peers[id] = true
+	start_progress_changed.emit()
+	_check_mod_start_complete()
+
+
+@rpc("authority", "call_remote", "reliable")
+func client_mod_abort(reason: String) -> void:
+	_mod_transfer.clear()
+	start_progress_changed.emit()
+	if reason != "":
+		start_failed.emit(reason)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -557,13 +873,24 @@ func _broadcast_roster() -> void:
 	for id: int in players.keys():
 		if id == 1:
 			continue
-		rpc_id(id, "receive_roster", players, map_id, mode_id)
+		rpc_id(id, "receive_roster", players, map_id, mode_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")))
+
+
+## Keep a map id as sent by the host, even when this client does not have the
+## mod yet (the mod is downloaded when the match starts).
+func _accept_map_id(raw: String) -> String:
+	if raw == "":
+		return map_id
+	return raw
 
 
 ## Keep the mode valid for the map: fall back to the first multiplayer mode the
-## map supports (built-in arena scenes support all four).
+## map supports (built-in arena scenes support all four). A host mod map this
+## client does not have uses the host's mode as-is.
 func _valid_mode(map: String, id: String) -> String:
 	var wanted := GameModes.normalize(id, true)
+	if not GameMaps.has_map(map):
+		return wanted
 	if GameMaps.supports_mode(map, wanted):
 		return wanted
 	return _default_mode_for(map)

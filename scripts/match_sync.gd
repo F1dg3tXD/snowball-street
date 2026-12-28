@@ -15,6 +15,9 @@ signal state_received(peer_id: int, state: Dictionary)
 signal throw_received(peer_id: int, mode_name: String, origin: Vector3, dir: Vector3)
 signal hit_received(attacker: int, victim: int, pos: Vector3, ko: bool)
 signal event_received(sender: int, kind: String, team: int, value: int)
+## Free-form reliable data from the host (used for the Play of the Game clip
+## choice: kind = "potg", data = {tail, length, focus_peer, title, reason}).
+signal data_received(sender: int, kind: String, data: Dictionary)
 
 var active := false
 
@@ -81,6 +84,31 @@ func broadcast_event(kind: String, team: int, value: int = 0) -> void:
 		rpc("event_rpc", my, kind, team, value)
 	else:
 		rpc_id(1, "event_rpc", 0, kind, team, value)
+
+
+## Reliable host-to-clients data message (relayed like events).
+func broadcast_data(kind: String, data: Dictionary) -> void:
+	if not active or not _has_peer():
+		return
+	var my := _my_id()
+	if _is_server():
+		data_received.emit(my, kind, data)
+		rpc("data_rpc", my, kind, data)
+	else:
+		rpc_id(1, "data_rpc", 0, kind, data)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func data_rpc(sender: int, kind: String, data: Dictionary) -> void:
+	if not active:
+		return
+	var from := sender
+	if _is_server():
+		from = multiplayer.get_remote_sender_id()
+		if from <= 1:
+			return
+		rpc("data_rpc", from, kind, data)
+	data_received.emit(from, kind, data)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")

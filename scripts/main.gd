@@ -23,6 +23,11 @@ const MP_RESPAWN_TIME := 2.6
 const MP_STATE_INTERVAL := 0.05
 const MP_READY_TIMEOUT := 3.0
 const MP_SCOREBOARD_INTERVAL := 0.25
+## Replay / Play of the Game flow.
+const POTG_DELAY := 1.8
+const POTG_HOST_WAIT := 1.4
+const POTG_RETURN_DELAY := 1.6
+const POTG_RETURN_SKIP_DELAY := 0.9
 ## Rival kids arrive in waves. The next wave begins only after every enemy of
 ## the current wave is gone (knocked out, or left behind in the streamed lane).
 const ARENA_ENEMY_CAP := 12
@@ -103,6 +108,24 @@ var _ffa_spawns: Array[Vector3] = []
 var _team_spawns: Dictionary = {TEAM_RED: [], TEAM_BLUE: []}
 var _flags: Dictionary = {TEAM_RED: null, TEAM_BLUE: null}
 var _hill: HillZone = null
+
+## Replay recording for the current match and the Play of the Game recap.
+var _replay_recorder: ReplayRecorder = null
+var _replay_data: ReplayData = null
+var _replay_saved := false
+var _replay_saved_path := ""
+var _replay_enemy_ids: Dictionary = {}
+var _replay_next_enemy_id := 1
+var _potg_overlay: PotgOverlay = null
+var _potg_flow_active := false
+var _potg_info_ready := false
+var _potg_elapsed := 0.0
+var _potg_wait_host := 0.0
+var _potg_start_delay := 0.0
+var _potg_info: Dictionary = {}
+var _return_timer := -1.0
+var _lobby_returning := false
+var _mobile_controls: MobileControls = null
 
 @onready var _camera_node: FollowCamera = $MainCamera
 @onready var _world_root: Node3D = $World
@@ -214,6 +237,13 @@ func _ready() -> void:
 		if is_arena:
 			hud.set_score(0, 0, 0.0, _arena_info())
 		hud.show_wave_banner(1)
+	# Touch controls only on mobile / touchscreen web builds, only while playing.
+	if MobileControls.is_mobile_device():
+		_mobile_controls = MobileControls.new()
+		_mobile_controls.name = "MobileControls"
+		add_child(_mobile_controls)
+		_mobile_controls.set_active(false)
+	_begin_replay_recording()
 
 
 ## Pick the requested mode from the session, valid for this map and mode kind.
@@ -378,6 +408,12 @@ func _process(delta: float) -> void:
 
 	if state == GameState.PLAYING and player != null:
 		hud.set_homing(player.homing_cooldown, Player.HOMING_COOLDOWN, player.homing_cooldown <= 0.0)
+
+	_update_replay_recording(delta)
+	_update_potg_flow(delta)
+	if _mobile_controls != null:
+		var pad_live := state == GameState.PLAYING and not match_over and not pause_menu.is_open() and _potg_overlay == null
+		_mobile_controls.set_active(pad_live)
 
 
 func _update_snow_position() -> void:
@@ -593,6 +629,7 @@ func _start_new_game() -> void:
 	if is_multiplayer:
 		return
 	get_tree().paused = false
+	_cancel_potg_flow()
 	if pause_menu.is_open():
 		pause_menu.close()
 	_clear_transient_actors()
@@ -624,6 +661,7 @@ func _start_new_game() -> void:
 	hud.set_homing(0.0, Player.HOMING_COOLDOWN, true)
 	audio.play("start")
 	hud.show_wave_banner(1)
+	_begin_replay_recording()
 
 
 func _trigger_game_over() -> void:
@@ -635,13 +673,17 @@ func _trigger_game_over() -> void:
 	for enemy in enemies:
 		if is_instance_valid(enemy):
 			enemy.active = false
-	get_tree().paused = true
-	audio.play("game_over")
-	hud.set_cover(false)
 	var details := ""
 	if is_arena:
 		details = "TIME %d s  •  KNOCKOUTS %d  •  WAVE %d" % [int(run_time), kos, wave]
-	hud.show_game_over(score, kos, int(distance), details)
+	# Save the replay and line up the Play of the Game recap before pausing.
+	_finalize_replay({"result_title": "GAME OVER", "result_detail": details, "win": false, "winner_peer": -1, "score": score, "kos": kos, "distance": distance})
+	get_tree().paused = true
+	audio.play("game_over")
+	hud.set_cover(false)
+	var note := "Replay saved  •  Play of the Game coming up..." if _replay_saved else "Play of the Game coming up..."
+	hud.show_game_over(score, kos, int(distance), details, note)
+	_begin_potg_flow()
 
 
 func _clear_transient_actors() -> void:
@@ -860,6 +902,7 @@ func _on_player_throw(direction: Vector3, mode_name: String, origin: Vector3) ->
 		return
 	_spawn_snowball("player", mode_name, origin, direction, 14.0)
 	_play_throw_sound(mode_name)
+	_replay_add_event("throw", {"peer": my_peer_id, "v": origin, "v2": direction.normalized(), "mode": mode_name, "speed": _replay_throw_speed(mode_name)})
 
 
 func _on_player_homing_denied() -> void:
@@ -892,6 +935,7 @@ func _on_enemy_throw(origin: Vector3, target_pos: Vector3, speed: float) -> void
 	var vel := Vector3(flat.x / flight, vy, flat.y / flight)
 	_spawn_snowball("enemy", "lob", origin, vel.normalized(), vel.length())
 	audio.play("throw", 0.82)
+	_replay_add_event("throw", {"peer": 0, "v": origin, "v2": vel.normalized(), "mode": "lob", "speed": vel.length()})
 
 
 func _spawn_snowball(team: String, mode_name: String, origin: Vector3, dir: Vector3, speed: float, owner_peer: int = 0, mp: bool = false) -> Snowball:
@@ -965,6 +1009,7 @@ func _spawn_heart(pos: Vector3) -> HeartPickup:
 	heart.position = Vector3(pos.x, 0.0, pos.z)
 	_actors_root.add_child(heart)
 	heart.collected.connect(_on_heart_collected)
+	_replay_add_event("heart", {"peer": my_peer_id, "v": Vector3(pos.x, 0.0, pos.z)})
 	return heart
 
 
@@ -1027,6 +1072,7 @@ func _on_enemy_defeated(_enemy: Enemy, pos: Vector3) -> void:
 		score = int(distance) + kos * 100
 		hud.set_score(score, kos, int(distance))
 	audio.play("ko")
+	_replay_add_event("hit", {"peer": my_peer_id, "victim": 0, "v": pos + Vector3(0.0, 0.8, 0.0), "value": 2})
 	_maybe_drop_heart(pos)
 
 
@@ -1087,6 +1133,7 @@ func _setup_multiplayer() -> void:
 	match_sync.throw_received.connect(_on_mp_throw)
 	match_sync.hit_received.connect(_on_mp_hit)
 	match_sync.event_received.connect(_on_mp_event)
+	match_sync.data_received.connect(_on_mp_data)
 
 	var net := _net()
 	var entries: Array[Dictionary] = []
@@ -1143,6 +1190,7 @@ func _setup_multiplayer() -> void:
 		net.connect("peer_left", _on_mp_peer_left)
 		net.connect("connection_lost", _on_mp_connection_lost)
 		net.connect("all_players_ready", _enable_mp_sync)
+		net.connect("returned_to_lobby", _on_net_returned_to_lobby)
 		net.call("mark_match_ready")
 	_mp_ready_timer = MP_READY_TIMEOUT
 	hud.set_mode(true, GameMaps.display_name(map_id), mp_players.size(), GameModes.short_name(game_mode))
@@ -1401,6 +1449,7 @@ func _on_mp_event(_sender: int, kind: String, team: int, value: int = 0) -> void
 		_team_captures[team] = int(_team_captures.get(team, 0)) + 1
 		if _sender != my_peer_id:
 			hud.show_toast("%s TEAM CAPTURED THE FLAG!" % GameModes.team_name(team), 2.0)
+		_replay_add_event("capture", {"peer": _sender, "victim": -1, "v": player.global_position, "value": team})
 		_evaluate_match_end()
 	elif kind == "match_over":
 		# The winner's peer sends the final result reliably, so every peer ends
@@ -1565,12 +1614,421 @@ func _finish_match(title: String, detail: String, win: bool, announce: bool = tr
 	_set_scoreboard(false)
 	hud.set_cover(false)
 	hud.set_down(false)
-	hud.show_match_over(title, detail, score, win)
 	audio.play("win" if win else "game_over")
+	_finalize_replay({"result_title": title, "result_detail": detail, "win": win, "winner_peer": _potg_winner_peer(), "score": score, "kos": kos, "distance": distance})
+	var note := "Replay saved  •  Play of the Game coming up..." if _replay_saved else "Play of the Game coming up..."
+	hud.show_match_over(title, detail, score, win, note)
 	if announce and not _match_over_sent and match_sync != null:
 		_match_over_sent = true
 		var winner := _match_winner()
 		match_sync.broadcast_event("match_over", int(winner.get("team", GameModes.TEAM_NONE)), int(winner.get("id", -1)))
+	_begin_potg_flow()
+
+
+# -- Replays and Play of the Game ---------------------------------------------
+
+func _replay_players_meta() -> Array:
+	var out: Array = []
+	if is_multiplayer:
+		var ids := _sorted_peer_ids()
+		for id: int in ids:
+			var rec: Dictionary = mp_players.get(id, {})
+			out.append({
+				"peer": id,
+				"name": str(rec.get("name", "Player")),
+				"color": int(rec.get("color", 0)),
+				"team": int(rec.get("team", GameModes.TEAM_NONE)),
+				"is_local": id == my_peer_id,
+			})
+	else:
+		out.append({
+			"peer": my_peer_id,
+			"name": Game.username if _session() != null else "Snow Kid",
+			"color": player.color_index if player != null else 0,
+			"team": GameModes.TEAM_NONE,
+			"is_local": true,
+		})
+	return out
+
+
+func _begin_replay_recording() -> void:
+	_replay_recorder = ReplayRecorder.new()
+	_replay_data = null
+	_replay_saved = false
+	_replay_saved_path = ""
+	_replay_enemy_ids.clear()
+	_replay_next_enemy_id = 1
+	var now := int(Time.get_unix_time_from_system())
+	_replay_recorder.begin({
+		"created_unix": now,
+		"replay_id": ReplayStore.replay_id_for(now),
+		"players": _replay_players_meta(),
+	})
+
+
+func _local_input_mask() -> int:
+	var mask := 0
+	if Input.is_action_pressed("dpad_up"):
+		mask |= ReplayData.INPUT_UP
+	if Input.is_action_pressed("dpad_down"):
+		mask |= ReplayData.INPUT_DOWN
+	if Input.is_action_pressed("dpad_left"):
+		mask |= ReplayData.INPUT_LEFT
+	if Input.is_action_pressed("dpad_right"):
+		mask |= ReplayData.INPUT_RIGHT
+	if Input.is_action_pressed("button_a"):
+		mask |= ReplayData.INPUT_A
+	if Input.is_action_pressed("button_b"):
+		mask |= ReplayData.INPUT_B
+	if player != null and player.aiming:
+		mask |= ReplayData.INPUT_AIM
+	return mask
+
+
+func _local_replay_state() -> Dictionary:
+	var flags := 0
+	if player.crouched:
+		flags |= 1
+	if player.aiming:
+		flags |= 2
+	if player.jumping:
+		flags |= 4
+	if is_multiplayer and downed:
+		flags |= 8
+	var yaw := atan2(-player.facing.x, -player.facing.z)
+	return {
+		"pos": player.global_position,
+		"yaw": yaw,
+		"jump_t": player.jump_t,
+		"input": _local_input_mask(),
+		"hearts": player.hearts,
+		"flags": flags,
+		"score": kos * 100 if is_multiplayer else score,
+	}
+
+
+func _flags_from_rec(rec: Dictionary) -> int:
+	var flags := 0
+	if bool(rec.get("crouched", false)):
+		flags |= 1
+	if bool(rec.get("aiming", false)):
+		flags |= 2
+	if bool(rec.get("jumping", false)):
+		flags |= 4
+	if bool(rec.get("downed", false)):
+		flags |= 8
+	return flags
+
+
+func _replay_players_states() -> Array:
+	var out: Array = []
+	if _replay_recorder == null:
+		return out
+	if is_multiplayer:
+		for entry_variant: Variant in _replay_recorder.players:
+			var entry: Dictionary = entry_variant
+			var peer := int(entry.get("peer", 1))
+			if peer == my_peer_id:
+				out.append(_local_replay_state())
+				continue
+			var rec: Dictionary = mp_players.get(peer, {})
+			out.append({
+				"pos": rec.get("pos", Vector3.ZERO),
+				"yaw": float(rec.get("yaw", 0.0)),
+				"jump_t": float(rec.get("jump_t", 0.0)),
+				"input": int(rec.get("input", 0)),
+				"hearts": int(rec.get("hearts", 0)),
+				"flags": _flags_from_rec(rec),
+				"score": int(rec.get("score", 0)),
+			})
+	else:
+		out.append(_local_replay_state())
+	return out
+
+
+func _replay_enemies_states() -> Array:
+	var out: Array = []
+	if is_multiplayer or _replay_recorder == null:
+		return out
+	var seen: Dictionary = {}
+	for enemy_variant: Variant in enemies:
+		var enemy := enemy_variant as Enemy
+		if enemy == null or not is_instance_valid(enemy) or not enemy.active or enemy.is_knocked_out():
+			continue
+		var key := enemy.get_instance_id()
+		seen[key] = true
+		if not _replay_enemy_ids.has(key):
+			_replay_enemy_ids[key] = _replay_next_enemy_id
+			_replay_next_enemy_id = (_replay_next_enemy_id % 240) + 1
+		var to := player.global_position - enemy.global_position
+		var yaw := 0.0
+		if Vector2(to.x, to.z).length() > 0.05:
+			yaw = atan2(-to.x, -to.z)
+		out.append({"id": int(_replay_enemy_ids[key]), "pos": enemy.global_position, "yaw": yaw})
+	for key_variant: Variant in _replay_enemy_ids.keys():
+		if not seen.has(int(key_variant)):
+			_replay_enemy_ids.erase(key_variant)
+	return out
+
+
+func _update_replay_recording(delta: float) -> void:
+	if _replay_recorder == null or not _replay_recorder.active:
+		return
+	if state != GameState.PLAYING or match_over:
+		return
+	if pause_menu.is_open() and not is_multiplayer:
+		return
+	_replay_recorder.tick(delta, _replay_players_states(), _replay_enemies_states())
+
+
+func _replay_add_event(kind: String, fields: Dictionary = {}) -> void:
+	if _replay_recorder != null and _replay_recorder.active:
+		_replay_recorder.add_event(kind, fields)
+
+
+func _replay_throw_speed(mode_name: String) -> float:
+	match mode_name:
+		"aimed":
+			return Player.AIMED_THROW_SPEED
+		"homing":
+			return 14.5
+		"lob":
+			return 7.5
+	return 14.0
+
+
+func _finalize_replay(result: Dictionary) -> void:
+	if _replay_recorder == null or not _replay_recorder.active:
+		return
+	_replay_recorder.snapshot_now(_replay_players_states(), _replay_enemies_states())
+	var net := _net()
+	var map_title_text := ""
+	if is_multiplayer and net != null:
+		map_title_text = str(net.call("map_title"))
+	else:
+		map_title_text = GameMaps.display_name(map_id)
+	_replay_data = _replay_recorder.finalize({
+		"map_id": map_id,
+		"map_name": map_title_text,
+		"game_mode": game_mode,
+		"is_multiplayer": is_multiplayer,
+		"score": score,
+		"kos": kos,
+		"distance": distance,
+		"result_title": str(result.get("result_title", "")),
+		"result_detail": str(result.get("result_detail", "")),
+		"winner_peer": int(result.get("winner_peer", -1)),
+		"win": bool(result.get("win", false)),
+	})
+	_replay_data.format_version = ReplayData.FORMAT_VERSION
+	var save := ReplayStore.save_replay(_replay_data)
+	if bool(save.get("ok", false)):
+		_replay_saved = true
+		_replay_saved_path = str(save.get("path", ""))
+	else:
+		_replay_saved = false
+		_replay_saved_path = ""
+		push_warning("Snowball Street: replay not saved: " + str(save.get("error", "")))
+
+
+func _potg_winner_peer() -> int:
+	if not is_multiplayer:
+		return -1
+	var winner := _match_winner()
+	return int(winner.get("id", -1))
+
+
+func _local_potg_info() -> Dictionary:
+	var highlights: Array = []
+	if _replay_data != null:
+		highlights = _replay_data.highlights
+		if highlights.is_empty():
+			highlights = ReplayHighlights.compute(_replay_data)
+	var fallback_end := minf(10.0, _replay_data.duration if _replay_data != null else 0.0)
+	var local_peer := _replay_data.local_peer() if _replay_data != null else my_peer_id
+	if highlights.is_empty():
+		return {"start": 0.0, "end": fallback_end, "focus_peer": local_peer, "title": "PLAY OF THE GAME", "reason": "Best moment of the match"}
+	var index := clampi(_replay_data.potg_index, 0, highlights.size() - 1)
+	var h: Dictionary = highlights[index]
+	return {
+		"start": float(h.get("start", 0.0)),
+		"end": float(h.get("end", fallback_end)),
+		"focus_peer": int(h.get("focus_peer", local_peer)),
+		"title": str(h.get("title", "PLAY OF THE GAME")),
+		"reason": str(h.get("reason", "")),
+	}
+
+
+## Host: show everyone the same Play of the Game recap. The clip is sent as
+## seconds from the end of the replay (tail + length), so every peer maps it
+## onto its own recording of the same round.
+func _begin_potg_flow() -> void:
+	if _replay_data == null or _replay_data.duration <= 0.01:
+		return
+	_potg_flow_active = true
+	_potg_info_ready = false
+	_potg_elapsed = 0.0
+	_potg_start_delay = 0.0
+	_potg_wait_host = POTG_HOST_WAIT
+	_return_timer = -1.0
+	_potg_info = _local_potg_info()
+	var net := _net()
+	var real_net_match := is_multiplayer and net != null and bool(net.get("in_match"))
+	if real_net_match:
+		if bool(net.get("is_host")):
+			_potg_info_ready = true
+			_potg_start_delay = POTG_DELAY
+			_broadcast_potg()
+		else:
+			# Clients wait briefly for the host's Play of the Game choice, then
+			# fall back to their own copy of the recording.
+			_potg_wait_host = POTG_HOST_WAIT
+	else:
+		_potg_info_ready = true
+		_potg_start_delay = POTG_DELAY
+
+
+func _broadcast_potg() -> void:
+	if match_sync == null or not is_multiplayer or _replay_data == null:
+		return
+	var info := _potg_info
+	var dur := _replay_data.duration
+	var start_t := clampf(float(info.get("start", 0.0)), 0.0, dur)
+	var end_t := clampf(float(info.get("end", dur)), start_t, dur)
+	match_sync.broadcast_data("potg", {
+		"tail": maxf(0.0, dur - end_t),
+		"length": end_t - start_t,
+		"focus_peer": int(info.get("focus_peer", 1)),
+		"title": str(info.get("title", "PLAY OF THE GAME")),
+		"reason": str(info.get("reason", "")),
+	})
+
+
+func _on_mp_data(sender: int, kind: String, data: Dictionary) -> void:
+	if kind != "potg" or not is_multiplayer or _replay_data == null:
+		return
+	var net := _net()
+	if net != null and bool(net.get("is_host")):
+		return
+	if sender == my_peer_id:
+		return
+	var dur := _replay_data.duration
+	var length := clampf(float(data.get("length", 10.0)), 0.5, 30.0)
+	var end_t := clampf(dur - maxf(0.0, float(data.get("tail", 0.0))), 0.0, dur)
+	var start_t := clampf(end_t - length, 0.0, end_t)
+	if end_t - start_t <= 0.01:
+		return
+	_potg_info = {
+		"start": start_t,
+		"end": end_t,
+		"focus_peer": int(data.get("focus_peer", 1)),
+		"title": str(data.get("title", "PLAY OF THE GAME")),
+		"reason": str(data.get("reason", "")),
+	}
+	if not _potg_flow_active:
+		_potg_flow_active = true
+		_potg_elapsed = 0.0
+	_potg_info_ready = true
+	_potg_start_delay = maxf(0.15, POTG_DELAY - _potg_elapsed)
+
+
+func _update_potg_flow(delta: float) -> void:
+	if _return_timer >= 0.0 and not _lobby_returning:
+		if not pause_menu.is_open():
+			_return_timer -= delta
+			if _return_timer <= 0.0:
+				_return_timer = -1.0
+				_request_return_to_lobby()
+	if not _potg_flow_active:
+		return
+	if pause_menu.is_open():
+		return
+	_potg_elapsed += delta
+	if not _potg_info_ready:
+		_potg_wait_host -= delta
+		if _potg_wait_host <= 0.0:
+			_potg_info = _local_potg_info()
+			_potg_info_ready = true
+			_potg_start_delay = 0.2
+	if _potg_info_ready:
+		_potg_start_delay -= delta
+		if _potg_start_delay <= 0.0:
+			_open_potg_overlay()
+
+
+func _open_potg_overlay() -> void:
+	if _potg_overlay != null and is_instance_valid(_potg_overlay):
+		return
+	if _replay_data == null:
+		_potg_flow_active = false
+		return
+	_potg_flow_active = false
+	_potg_overlay = PotgOverlay.new()
+	_potg_overlay.name = "PotgOverlay"
+	add_child(_potg_overlay)
+	_potg_overlay.finished.connect(_on_potg_finished)
+	_potg_overlay.start(_replay_data, _potg_info)
+
+
+func _on_potg_finished(skipped: bool) -> void:
+	_potg_overlay = null
+	var net := _net()
+	var real_net_match := is_multiplayer and net != null and bool(net.get("in_match"))
+	if real_net_match:
+		if bool(net.get("is_host")):
+			_return_timer = POTG_RETURN_SKIP_DELAY if skipped else POTG_RETURN_DELAY
+			hud.set_result_prompt("RETURNING TO LOBBY...")
+			hud.set_result_note("Next round starts from the same lobby — pick a map or mode and go again!")
+		else:
+			hud.set_result_prompt("WAITING FOR HOST...")
+			hud.set_result_note("You will go back to the lobby with everyone after the recap.")
+		return
+	hud.set_result_prompt("PRESS START TO PLAY AGAIN" if not is_multiplayer else "PRESS START FOR OPTIONS")
+	if _replay_saved:
+		hud.set_result_note("Replay saved to your replays folder. Watch it or render highlights from Replays on the main menu.")
+	elif _replay_data != null:
+		hud.set_result_note("Replay recorded for this session (could not be saved to disk on this platform).")
+
+
+func _request_return_to_lobby() -> void:
+	if _lobby_returning:
+		return
+	var net := _net()
+	if net != null and is_multiplayer and bool(net.get("in_match")):
+		net.call("return_to_lobby")
+
+
+func _on_net_returned_to_lobby() -> void:
+	_go_to_lobby_scene()
+
+
+## Everyone goes back to the multiplayer lobby (same session, same roster)
+## instead of the main menu, so the next round can start right away.
+func _go_to_lobby_scene() -> void:
+	if _lobby_returning:
+		return
+	_lobby_returning = true
+	_cancel_potg_flow()
+	if pause_menu.is_open():
+		pause_menu.close()
+	if _replay_recorder != null:
+		_replay_recorder.active = false
+	get_tree().paused = false
+	var game := _session()
+	if game != null:
+		game.call("goto_multiplayer_menu")
+	else:
+		get_tree().reload_current_scene()
+
+
+func _cancel_potg_flow() -> void:
+	_potg_flow_active = false
+	_return_timer = -1.0
+	if _potg_overlay != null and is_instance_valid(_potg_overlay):
+		if _potg_overlay.finished.is_connected(_on_potg_finished):
+			_potg_overlay.finished.disconnect(_on_potg_finished)
+		_potg_overlay.queue_free()
+	_potg_overlay = null
 
 
 func _send_mp_state() -> void:
@@ -1594,6 +2052,7 @@ func _send_mp_state() -> void:
 		"carrying": carrying,
 		"on_hill": on_hill,
 		"hill_points": hill_points,
+		"input": _local_input_mask(),
 	}
 	match_sync.broadcast_state(state_data)
 	var rec := _local_rec()
@@ -1645,6 +2104,7 @@ func _on_mp_state(peer_id: int, state: Dictionary) -> void:
 	rec["carrying"] = int(state.get("carrying", -1))
 	rec["on_hill"] = bool(state.get("on_hill", false))
 	rec["hill_points"] = float(state.get("hill_points", 0.0))
+	rec["input"] = int(state.get("input", 0))
 
 
 func _on_mp_throw(peer_id: int, mode_name: String, origin: Vector3, dir: Vector3) -> void:
@@ -1653,6 +2113,7 @@ func _on_mp_throw(peer_id: int, mode_name: String, origin: Vector3, dir: Vector3
 	var ball := _spawn_snowball("p%d" % peer_id, mode_name, origin, dir, 14.0, peer_id, true)
 	if ball == null:
 		return
+	_replay_add_event("throw", {"peer": peer_id, "v": origin, "v2": dir.normalized(), "mode": mode_name, "speed": _replay_throw_speed(mode_name)})
 	if ball.mode == Snowball.Mode.HOMING:
 		# Every peer picks the nearest kid to the throw that is not the thrower
 		# (the local kid is a candidate when the throw comes from another peer).
@@ -1716,6 +2177,7 @@ func _on_local_down() -> void:
 
 
 func _on_mp_hit(attacker: int, victim: int, pos: Vector3, ko: bool) -> void:
+	_replay_add_event("hit", {"peer": attacker, "victim": victim, "v": pos, "value": 2 if ko else 1})
 	# Remove the attacker's balls near the impact so every screen agrees.
 	for i in range(snowballs.size() - 1, -1, -1):
 		var ball := snowballs[i]

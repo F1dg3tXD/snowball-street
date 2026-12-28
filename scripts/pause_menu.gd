@@ -26,6 +26,7 @@ var _main_button: Button
 var _quit_button: Button
 var _options_window: Node = null
 var _multiplayer := false
+var _nav: MenuInput
 
 
 func _ready() -> void:
@@ -33,6 +34,12 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build()
 	visible = false
+	_nav = MenuInput.new()
+	_nav.name = "PauseNav"
+	add_child(_nav)
+	_nav.get_ring = Callable(self, "_nav_ring")
+	_nav.on_back = Callable(self, "close")
+	_nav.set_enabled(false)
 
 
 func is_open() -> bool:
@@ -50,6 +57,8 @@ func open(is_multiplayer: bool) -> void:
 	_restart_button.visible = not _multiplayer
 	_main_button.text = "Leave Match" if _multiplayer else "Main Menu"
 	visible = true
+	if _nav != null:
+		_nav.set_enabled(true)
 	_resume_button.grab_focus()
 
 
@@ -58,7 +67,40 @@ func close() -> void:
 		return
 	_close_options()
 	visible = false
+	if _nav != null:
+		_nav.set_enabled(false)
 	closed.emit()
+
+
+func _nav_ring() -> Array:
+	var out: Array = [_resume_button]
+	if _restart_button.visible:
+		out.append(_restart_button)
+	out.append_array([_options_button, _main_button, _quit_button])
+	return out
+
+
+## Focusable controls inside the options window (all tabs), so the controller
+## D-pad / A / B work there with the game's own (possibly remapped) actions.
+func _options_ring() -> Array:
+	var out: Array = []
+	if _options_window != null and is_instance_valid(_options_window):
+		_collect_focusables(_options_window, out)
+	return out
+
+
+func _collect_focusables(node: Node, out: Array) -> void:
+	for child: Node in node.get_children():
+		if child is Control:
+			var control := child as Control
+			if not control.is_visible_in_tree():
+				continue
+			if control is BaseButton and not (control as BaseButton).disabled and not (control is TabBar):
+				if control.focus_mode != Control.FOCUS_NONE:
+					out.append(control)
+			elif control is HSlider and control.focus_mode != Control.FOCUS_NONE:
+				out.append(control)
+		_collect_focusables(child, out)
 
 
 func _close_options() -> void:
@@ -194,7 +236,7 @@ func _build() -> void:
 	_quit_button.pressed.connect(func() -> void: quit_requested.emit())
 	vbox.add_child(_quit_button)
 
-	var hint := _label("START: resume    ESC: resume    D-pad: select    A: confirm", 16, Color("cfe3ff"), NAVY_PANEL, 4)
+	var hint := _label("D-pad / stick: select    •    A / Enter: confirm    •    B / Esc / Start: resume", 16, Color("cfe3ff"), NAVY_PANEL, 4)
 	vbox.add_child(hint)
 
 
@@ -208,11 +250,26 @@ func _open_options() -> void:
 	add_child(_options_window)
 	if _options_window.has_signal("closed"):
 		_options_window.connect("closed", _on_options_closed)
+	if _nav != null:
+		_nav.set_enabled(false)
+	var options_nav := MenuInput.new()
+	options_nav.name = "OptionsNav"
+	_options_window.add_child(options_nav)
+	options_nav.get_ring = Callable(self, "_options_ring")
+	options_nav.on_back = Callable(self, "_close_options_window")
+	options_nav.set_enabled(true)
+
+
+func _close_options_window() -> void:
+	if _options_window != null and is_instance_valid(_options_window):
+		_options_window.call("close")
 
 
 func _on_options_closed() -> void:
 	_close_options()
 	if visible:
+		if _nav != null:
+			_nav.set_enabled(true)
 		_resume_button.grab_focus()
 
 
@@ -223,9 +280,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	# template also maps Start to ui_cancel, so the Start button is matched
 	# directly and the keyboard check stays on Escape only. Enter is left to
 	# the focused button (ui_accept).
-	if event is InputEventKey and event.is_action_pressed("ui_cancel"):
-		close()
+	var from_pad := event is InputEventJoypadButton or event is InputEventJoypadMotion
+	if event.is_action_pressed("ui_cancel") or (from_pad and (event.is_action_pressed("start") or event.is_action_pressed("button_b"))):
 		get_viewport().set_input_as_handled()
-	elif event is InputEventJoypadButton and event.pressed and (event as InputEventJoypadButton).button_index == JOY_BUTTON_START:
 		close()
-		get_viewport().set_input_as_handled()

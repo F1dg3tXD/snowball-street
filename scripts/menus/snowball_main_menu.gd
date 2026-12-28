@@ -9,6 +9,7 @@ extends "res://menuExamples/scenes/menus/main_menu/main_menu_with_animations.gd"
 
 const MAP_PICKER_SCENE := "res://scenes/menus/map_picker.tscn"
 const MODS_MENU_SCENE := "res://scenes/menus/mods_menu.tscn"
+const REPLAYS_MENU_SCENE := "res://scenes/menus/replays_menu.tscn"
 const OPTIONS_SCENE := "res://menuExamples/scenes/windows/main_menu_options_window.tscn"
 const CREDITS_SCENE := "res://menuExamples/scenes/windows/main_menu_credits_window.tscn"
 const HINT_TEXT := "D-pad / Arrows: select    •    A / Enter: confirm    •    B / Esc: back"
@@ -17,8 +18,13 @@ var _backdrop: SubViewportContainer
 var _battle: Node = null
 var _picker: Control = null
 var _mods_menu: Control = null
+var _replays_menu: Control = null
 var _multiplayer_button: Button
 var _mods_button: Button
+var _replays_button: Button
+var _nav: MenuInput = null
+var _template_nav: MenuInput = null
+var _last_menu_button: Control = null
 var _title_label: Label
 var _subtitle_label: Label
 var _hint_label: Label
@@ -36,6 +42,13 @@ func _ready() -> void:
 	_style_buttons()
 	_add_footer_labels()
 	_start_menu_music()
+	_nav = MenuInput.new()
+	_nav.name = "MainMenuNav"
+	add_child(_nav)
+	_nav.get_ring = Callable(self, "_main_ring")
+	_nav.on_back = Callable(self, "_on_nav_back")
+	sub_menu_opened.connect(_on_sub_menu_opened)
+	sub_menu_closed.connect(_on_sub_menu_closed)
 	# Make sure a previous match (graceful-quit flag, hidden cursor) is reset.
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	get_tree().auto_accept_quit = true
@@ -118,13 +131,14 @@ func _layout_menu() -> void:
 	box.grow_horizontal = Control.GROW_DIRECTION_END
 	box.grow_vertical = Control.GROW_DIRECTION_END
 	box.alignment = BoxContainer.ALIGNMENT_BEGIN
-	# Six buttons (Play Solo, Multiplayer, Mods, Options, Credits, Exit) share
-	# 338 px so they always stay on screen, with room for the footer hint.
-	box.add_theme_constant_override("separation", 10)
+	# Seven buttons (Play Solo, Multiplayer, Mods, Replays, Options, Credits,
+	# Exit) share the column so they always stay on screen, with room for the
+	# footer hint.
+	box.add_theme_constant_override("separation", 8)
 
 
 func _style_buttons() -> void:
-	var button_h := 48.0
+	var button_h := 44.0
 	new_game_button.text = "Play Solo"
 	new_game_button.custom_minimum_size = Vector2(0.0, button_h)
 	new_game_button.tooltip_text = "Pick a map and start a solo snowball run (enemies, waves, score)."
@@ -149,6 +163,16 @@ func _style_buttons() -> void:
 	_mods_button.pressed.connect(_on_mods_button_pressed)
 	menu_buttons_box_container.add_child(_mods_button)
 	menu_buttons_box_container.move_child(_mods_button, 2)
+
+	_replays_button = Button.new()
+	_replays_button.name = "ReplaysButton"
+	_replays_button.text = "Replays"
+	_replays_button.custom_minimum_size = Vector2(0.0, button_h)
+	_replays_button.tooltip_text = "Watch your saved replays, save a copy to share, or render a highlight clip up to 1080p 60fps."
+	MenuStyle.style_button(_replays_button, Color("a7f3d0"), Color(0.06, 0.28, 0.24, 0.95), 23)
+	_replays_button.pressed.connect(_on_replays_button_pressed)
+	menu_buttons_box_container.add_child(_replays_button)
+	menu_buttons_box_container.move_child(_replays_button, 3)
 
 	options_button.custom_minimum_size = Vector2(0.0, button_h)
 	MenuStyle.style_button(options_button, MenuStyle.ICE, Color(0.09, 0.20, 0.42, 0.95), 23)
@@ -258,12 +282,136 @@ func _on_mod_play_requested(map_id: String, mode_id: String) -> void:
 	_start_solo.call_deferred(map_id, mode_id)
 
 
+func _on_replays_button_pressed() -> void:
+	_open_replays_menu()
+
+
+func _open_replays_menu() -> void:
+	if _replays_menu != null and is_instance_valid(_replays_menu):
+		return
+	if _is_in_intro():
+		intro_done()
+	var packed := load(REPLAYS_MENU_SCENE) as PackedScene
+	if packed == null:
+		return
+	_replays_menu = _open_sub_menu(packed) as Control
+
+
 func _start_solo(map_id: String, mode_id: String = "infinite") -> void:
 	_picker = null
 	_mods_menu = null
+	_replays_menu = null
 	_close_sub_menu()
 	Game.start_solo(map_id, mode_id)
 
 
 func _on_multiplayer_button_pressed() -> void:
 	Game.goto_multiplayer_menu()
+
+
+# -- Controller navigation ----------------------------------------------------
+
+## Override: jump the controller focus to "Play Solo" once the intro is done.
+func intro_done() -> void:
+	super.intro_done()
+	if _nav != null and is_inside_tree() and sub_menu == null:
+		new_game_button.grab_focus.call_deferred()
+
+
+func _main_ring() -> Array:
+	# While the exit confirmation is open, its buttons take the input instead.
+	if exit_confirmation != null and exit_confirmation.visible:
+		var out: Array = []
+		_collect_focusables(exit_confirmation, out)
+		if not out.is_empty():
+			return out
+	return [new_game_button, _multiplayer_button, _mods_button, _replays_button, options_button, credits_button, exit_button]
+
+
+func _on_nav_back() -> void:
+	if exit_confirmation != null and exit_confirmation.visible:
+		exit_confirmation.hide()
+		new_game_button.grab_focus.call_deferred()
+		return
+	try_exit_game()
+
+
+func _on_sub_menu_opened() -> void:
+	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if owner is BaseButton:
+		_last_menu_button = owner as Control
+	elif _last_menu_button == null:
+		_last_menu_button = new_game_button
+	if _nav != null:
+		_nav.set_enabled(false)
+	if sub_menu == null:
+		return
+	# Template windows (Options, Credits) get the same controller ring; the
+	# map picker, mods and replays screens bring their own MenuInput.
+	if sub_menu.has_method("close"):
+		_template_nav = MenuInput.new()
+		_template_nav.name = "SubMenuNav"
+		sub_menu.add_child(_template_nav)
+		_template_nav.get_ring = Callable(self, "_template_ring")
+		_template_nav.on_back = Callable(self, "_close_template_sub_menu")
+		_template_nav.set_enabled(true)
+		_focus_first_template_control.call_deferred()
+
+
+func _on_sub_menu_closed() -> void:
+	if _template_nav != null and is_instance_valid(_template_nav):
+		_template_nav.queue_free()
+	_template_nav = null
+	if not is_inside_tree():
+		return
+	if _nav != null:
+		_nav.set_enabled(true)
+	if _last_menu_button != null and is_instance_valid(_last_menu_button) and _last_menu_button.is_visible_in_tree() and _last_menu_button.focus_mode != Control.FOCUS_NONE:
+		_last_menu_button.grab_focus.call_deferred()
+
+
+func _close_sub_menu() -> void:
+	_picker = null
+	_mods_menu = null
+	_replays_menu = null
+	super._close_sub_menu()
+
+
+func _template_ring() -> Array:
+	var out: Array = []
+	if sub_menu != null and is_instance_valid(sub_menu):
+		_collect_focusables(sub_menu, out)
+	return out
+
+
+func _collect_focusables(node: Node, out: Array) -> void:
+	for child: Node in node.get_children():
+		if child is Control:
+			var control := child as Control
+			if not control.is_visible_in_tree():
+				continue
+			if control is BaseButton and not (control as BaseButton).disabled and not (control is TabBar):
+				if control.focus_mode != Control.FOCUS_NONE:
+					out.append(control)
+			elif control is HSlider and control.focus_mode != Control.FOCUS_NONE:
+				out.append(control)
+		_collect_focusables(child, out)
+
+
+func _focus_first_template_control() -> void:
+	if sub_menu == null or not is_instance_valid(sub_menu):
+		return
+	var ring := _template_ring()
+	if ring.is_empty():
+		return
+	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if owner == null or not ring.has(owner):
+		(ring[0] as Control).grab_focus()
+
+
+func _close_template_sub_menu() -> void:
+	if sub_menu != null and is_instance_valid(sub_menu):
+		if sub_menu.has_method("close"):
+			sub_menu.call("close")
+		else:
+			sub_menu.hide()

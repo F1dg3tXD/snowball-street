@@ -43,6 +43,13 @@ SHARE YOUR MOD AS A .pck FILE
    the mod folder name inside it (res://mods/<mod folder>/...); the export
    button names the file to match.
 
+PLAY YOUR MOD IN MULTIPLAYER (HOST)
+In the multiplayer lobby the host can pick any installed mod map with Prev Map
+/ Next Map. When the match starts, the game packs the mod and sends it to the
+other players automatically (a short "Sending the mod map..." note shows while
+it transfers). Players on the web version cannot load mod maps, so they cannot
+join a mod map match.
+
 YOUR MODS FOLDER
 The game creates it on first start:
   <user data>/mods  (the game's user data folder is named snowball_street)

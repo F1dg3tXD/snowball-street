@@ -15,27 +15,38 @@ CLIENT_LOG="$TMP/sb_mp_client.log"
 LATE_LOG="$TMP/sb_mp_late.log"
 FLAG="$TMP/sb_mp_ready_$$.flag"
 SESSION_FILE="$TMP/sb_mp_session_$$.txt"
+DATA="$TMP/sb_mp_data_$$"
+HOST_REPLAYS="$DATA/host_replays"
+HOST_MODS="$DATA/host_mods"
+CLIENT_MODS="$DATA/client_mods"
+LATE_MODS="$DATA/late_mods"
 cd "$ROOT" || exit 1
 rm -f "$FLAG" "$SESSION_FILE"
+rm -rf "$DATA"
+mkdir -p "$HOST_REPLAYS" "$HOST_MODS/mp_fort" "$CLIENT_MODS" "$LATE_MODS"
+# Host-only mod map: a copy of the example arena under a fresh folder name.
+cp mods/example_arena/map.gd mods/example_arena/arena.tscn mods/example_arena/preview.png "$HOST_MODS/mp_fort/"
+sed -i 's/const MapName = "Snow Fort Arena"/const MapName = "MP Fort"/' "$HOST_MODS/mp_fort/map.gd"
+MP_ARGS="--replays-dir=$DATA/replays --highlights-dir=$DATA/highlights"
 
-stdbuf -oL -eL timeout 150 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=host --session-file="$SESSION_FILE" --ready-flag="$FLAG" > "$HOST_LOG" 2>&1 &
+stdbuf -oL -eL timeout 200 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=host --session-file="$SESSION_FILE" --ready-flag="$FLAG" --mods-dir="$HOST_MODS" --replays-dir="$HOST_REPLAYS" --highlights-dir="$DATA/host_highlights" > "$HOST_LOG" 2>&1 &
 HOST_PID=$!
 sleep 2.5
 if [ -n "$SHOTS" ]; then
 	mkdir -p "$SHOTS"
-	DISPLAY="${DISPLAY:-:0}" stdbuf -oL -eL timeout 150 "$GODOT" --path . res://tests/mp_test.tscn -- --role=client --session-file="$SESSION_FILE" --shots="$SHOTS" > "$CLIENT_LOG" 2>&1 &
+	DISPLAY="${DISPLAY:-:0}" stdbuf -oL -eL timeout 200 "$GODOT" --path . res://tests/mp_test.tscn -- --role=client --session-file="$SESSION_FILE" --shots="$SHOTS" --mods-dir="$CLIENT_MODS" --replays-dir="$DATA/client_replays" --highlights-dir="$DATA/client_highlights" > "$CLIENT_LOG" 2>&1 &
 else
-	stdbuf -oL -eL timeout 150 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=client --session-file="$SESSION_FILE" > "$CLIENT_LOG" 2>&1 &
+	stdbuf -oL -eL timeout 200 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=client --session-file="$SESSION_FILE" --mods-dir="$CLIENT_MODS" --replays-dir="$DATA/client_replays" --highlights-dir="$DATA/client_highlights" > "$CLIENT_LOG" 2>&1 &
 fi
 CLIENT_PID=$!
 
 # Wait until the host reports that the match is live, then start a late joiner.
-for _ in $(seq 1 100); do
+for _ in $(seq 1 200); do
 	[ -f "$FLAG" ] && break
 	sleep 0.25
 done
 rm -f "$FLAG"
-stdbuf -oL -eL timeout 60 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=late --session-file="$SESSION_FILE" > "$LATE_LOG" 2>&1 &
+stdbuf -oL -eL timeout 60 "$GODOT" --headless --path . res://tests/mp_test.tscn -- --role=late --session-file="$SESSION_FILE" --mods-dir="$LATE_MODS" --replays-dir="$DATA/late_replays" --highlights-dir="$DATA/late_highlights" > "$LATE_LOG" 2>&1 &
 LATE_PID=$!
 
 wait "$HOST_PID"; HOST_RC=$?

@@ -9,6 +9,7 @@ const MENU_SCENE := "res://scenes/menus/main_menu.tscn"
 const MULTIPLAYER_MENU_SCENE := "res://scenes/menus/multiplayer_menu.tscn"
 const GAME_SCENE := "res://main.tscn"
 const LOADING_SCENE := "res://scenes/loading_screen.tscn"
+const REPLAY_VIEWER_SCENE := "res://scenes/replay_viewer.tscn"
 const DEFAULT_USERNAME := "Snow Kid"
 const LOADING_MIN_TIME := 1.0
 
@@ -17,15 +18,34 @@ var map_id := "street"
 ## Mode id from GameModes (infinite, arena, koth, ctf, tdm, ffa).
 var game_mode := "infinite"
 var username := DEFAULT_USERNAME
+## Replay file the ReplayViewer should open (set by goto_replay_viewer).
+var replay_path := ""
 
 var _loading_screen: CanvasLayer = null
 var _loading_busy := false
+var _controller_poll := 0.0
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_ensure_audio_buses()
 	_apply_saved_settings()
+	ControllerLayout.apply()
+	if not Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.connect(_on_joy_connection_changed)
+
+
+func _process(delta: float) -> void:
+	# Keep the Xbox / Nintendo A-B swap in step with pads plugged in later or
+	# bindings changed in Options > Controls.
+	_controller_poll += delta
+	if _controller_poll >= 0.4:
+		_controller_poll = 0.0
+		ControllerLayout.apply()
+
+
+func _on_joy_connection_changed(_device: int, _connected: bool) -> void:
+	ControllerLayout.apply()
 
 
 func _ensure_audio_buses() -> void:
@@ -46,6 +66,7 @@ func _apply_saved_settings() -> void:
 		map_id = GameMaps.normalize(saved_map as String)
 	# Apply saved input bindings, bus volumes and video options.
 	AppSettings.set_from_config_and_window(get_window())
+	ControllerLayout.apply()
 
 
 static func clean_username(raw: String) -> String:
@@ -118,6 +139,16 @@ func goto_multiplayer_menu() -> void:
 	get_tree().auto_accept_quit = true
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	get_tree().change_scene_to_file(MULTIPLAYER_MENU_SCENE)
+
+
+## Open the replay viewer on a replay file (empty path = newest replay).
+func goto_replay_viewer(path: String = "") -> void:
+	replay_path = path
+	_clear_loading()
+	get_tree().paused = false
+	get_tree().auto_accept_quit = true
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	get_tree().change_scene_to_file(REPLAY_VIEWER_SCENE)
 
 
 func _clear_loading() -> void:

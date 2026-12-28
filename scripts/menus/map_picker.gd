@@ -36,6 +36,7 @@ var _mode_desc: Label
 var _prev_mode_button: Button
 var _next_mode_button: Button
 var _card_scroll: ScrollContainer
+var _nav: MenuInput = null
 
 
 ## Miniature painted scene for each map (sky, hills, scenery, road, center
@@ -206,6 +207,22 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_build()
+	_nav = MenuInput.new()
+	_nav.name = "PickerNav"
+	add_child(_nav)
+	_nav.get_ring = Callable(self, "_nav_ring")
+	_nav.on_back = Callable(self, "_cancel")
+
+
+## Controller ring: every map card (disabled ones are skipped), the mode
+## buttons and Back.
+func _nav_ring() -> Array:
+	var out: Array = []
+	for id: String in GameMaps.ids():
+		if _buttons.has(id):
+			out.append(_buttons[id])
+	out.append_array([_prev_mode_button, _next_mode_button, _back_button])
+	return out
 
 
 ## Called by the main menu after the picker is added. Focuses the last map.

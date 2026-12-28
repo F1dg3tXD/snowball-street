@@ -43,6 +43,7 @@ var _gameover_title: Label
 var _final_score: Label
 var _final_details: Label
 var _gameover_prompt: Label
+var _result_note: Label
 var _gameover_tip: Label
 var _banner_tween: Tween
 var _toast_tween: Tween
@@ -292,6 +293,11 @@ func _build_gameover_overlay() -> void:
 	vbox.add_child(_final_details)
 	_gameover_prompt = _label("PRESS START TO PLAY AGAIN", 30, SUNNY, NAVY, 7, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_prompt)
+	_result_note = _label("", 19, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_result_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_result_note.custom_minimum_size = Vector2(760.0, 0.0)
+	_result_note.visible = false
+	vbox.add_child(_result_note)
 	_gameover_tip = _label("Tip: crouch beside cover to block snowballs, and jump over the ones you see coming.", 17, Color("cfe3ff"), NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
 	_gameover_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_gameover_tip.custom_minimum_size = Vector2(760.0, 0.0)
@@ -532,11 +538,25 @@ func show_playing() -> void:
 	_gameover_title.add_theme_color_override("font_color", Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a0d1f"))
 	_gameover_prompt.text = "PRESS START TO PLAY AGAIN"
+	_result_note.text = ""
+	_result_note.visible = false
 	_update_sound_label()
 
 
+## Change the pulsing line on the result overlay (for example
+## "RETURNING TO LOBBY...").
+func set_result_prompt(text: String) -> void:
+	_gameover_prompt.text = text
+
+
+## Extra line under the prompt on the result overlay (replay / PotG notes).
+func set_result_note(text: String) -> void:
+	_result_note.text = text
+	_result_note.visible = text != ""
+
+
 ## details_override replaces the "DISTANCE x m  •  KNOCKOUTS n" line (arena).
-func show_game_over(score: int, kos: int, distance: float, details_override: String = "") -> void:
+func show_game_over(score: int, kos: int, distance: float, details_override: String = "", note: String = "") -> void:
 	_gameover_overlay.visible = true
 	_status_panel.visible = false
 	_homing_panel.visible = false
@@ -551,12 +571,14 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 	_gameover_title.add_theme_color_override("font_color", Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a0d1f"))
 	_gameover_prompt.text = "PRESS START TO PLAY AGAIN"
+	_result_note.text = note
+	_result_note.visible = note != ""
 	_final_score.text = "%05d" % score
 	_final_details.text = details_override if details_override != "" else "DISTANCE %d m  •  KNOCKOUTS %d" % [int(distance), kos]
 
 
 ## Multiplayer match result overlay (same panel as game over, new text).
-func show_match_over(title: String, detail: String, score_value: int = -1, win: bool = false) -> void:
+func show_match_over(title: String, detail: String, score_value: int = -1, win: bool = false, note: String = "") -> void:
 	_gameover_overlay.visible = true
 	_status_panel.visible = false
 	_homing_panel.visible = false
@@ -574,6 +596,8 @@ func show_match_over(title: String, detail: String, score_value: int = -1, win: 
 		_final_score.text = "%05d" % score_value
 	_final_details.text = detail
 	_gameover_prompt.text = "PRESS START FOR OPTIONS"
+	_result_note.text = note
+	_result_note.visible = note != ""
 
 
 func show_wave_banner(wave: int) -> void:

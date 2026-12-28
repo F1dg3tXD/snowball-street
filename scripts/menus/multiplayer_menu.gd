@@ -21,6 +21,10 @@ var _setup_view: VBoxContainer
 var _lobby_view: VBoxContainer
 var _username_edit: LineEdit
 var _join_session_edit: LineEdit
+var _name_type_button: Button
+var _join_type_button: Button
+var _nav: MenuInput = null
+var _notice := ""
 var _host_hint_label: Label
 var _turn_toggle: CheckButton
 var _status_label: Label
@@ -76,8 +80,19 @@ func _ready() -> void:
 	Net.match_started.connect(_on_match_started)
 	Net.connection_lost.connect(_on_connection_lost)
 	Net.turn_ready.connect(_on_turn_ready)
+	Net.start_failed.connect(_on_start_failed)
+	Net.start_progress_changed.connect(_on_start_progress_changed)
+
+	_nav = MenuInput.new()
+	_nav.name = "LobbyNav"
+	add_child(_nav)
+	_nav.get_ring = Callable(self, "_nav_ring")
+	_nav.on_back = Callable(self, "_on_nav_back")
 
 	if Net.in_lobby:
+		if Net.just_returned:
+			Net.just_returned = false
+			_notice = "Back in the lobby! Pick a map or mode, then start the next round."
 		_show_lobby()
 	else:
 		_show_setup()
@@ -149,8 +164,15 @@ func _build_setup_view() -> VBoxContainer:
 	_username_edit.placeholder_text = Game.DEFAULT_USERNAME
 	_username_edit.text = Game.username
 	_username_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_username_edit.focus_mode = Control.FOCUS_CLICK
 	MenuStyle.style_line_edit(_username_edit, 320.0)
 	name_row.add_child(_username_edit)
+	_name_type_button = MenuStyle.button("Type", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(84.0, 42.0), 18)
+	_name_type_button.name = "NameTypeButton"
+	_name_type_button.focus_mode = Control.FOCUS_ALL
+	_name_type_button.tooltip_text = "Open the on-screen keyboard for your name (controller friendly)."
+	_name_type_button.pressed.connect(_open_name_keyboard)
+	name_row.add_child(_name_type_button)
 	var name_note := MenuStyle.label("Shown in the lobby and on the scoreboard.", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	name_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	name_row.add_child(name_note)
@@ -235,10 +257,17 @@ func _build_join_card() -> PanelContainer:
 	_join_session_edit.placeholder_text = "ABCDE"
 	_join_session_edit.max_length = 5
 	_join_session_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_join_session_edit.focus_mode = Control.FOCUS_CLICK
 	MenuStyle.style_line_edit(_join_session_edit, 220.0)
 	_join_session_edit.custom_minimum_size = Vector2(220.0, 46.0)
 	_join_session_edit.text_changed.connect(_on_join_text_changed)
 	id_row.add_child(_join_session_edit)
+	_join_type_button = MenuStyle.button("Type", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(84.0, 42.0), 18)
+	_join_type_button.name = "JoinTypeButton"
+	_join_type_button.focus_mode = Control.FOCUS_ALL
+	_join_type_button.tooltip_text = "Open the on-screen keyboard for the session ID (controller friendly)."
+	_join_type_button.pressed.connect(_open_join_keyboard)
+	id_row.add_child(_join_type_button)
 
 	var id_note := MenuStyle.label("Ask the host for the ID shown in their lobby.", 17, MenuStyle.SOFT, MenuStyle.NAVY, 3)
 	id_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -412,8 +441,7 @@ func _show_setup() -> void:
 		_username_edit.text = Game.username
 	_refresh_join_button()
 	if is_inside_tree():
-		_username_edit.grab_focus.call_deferred()
-		_username_edit.caret_column = _username_edit.text.length()
+		_name_type_button.grab_focus.call_deferred()
 
 
 func _show_lobby() -> void:
@@ -423,7 +451,9 @@ func _show_lobby() -> void:
 	if not is_inside_tree():
 		return
 	if Net.is_host:
-		if _start_button.disabled:
+		if Net.is_start_busy():
+			_back_button.grab_focus.call_deferred()
+		elif _start_button.disabled:
 			_next_map_button.grab_focus.call_deferred()
 		else:
 			_start_button.grab_focus.call_deferred()
@@ -469,9 +499,26 @@ func _refresh_lobby() -> void:
 	_session_label.text = Net.session_id if Net.session_id != "" else "-----"
 	var list: Array[Dictionary] = Net.get_player_list()
 	_count_label.text = "%d / %d PLAYERS" % [list.size(), Net.MAX_PLAYERS]
-	_map_label.text = "MAP:  " + GameMaps.display_name(Net.map_id).to_upper()
+	var busy := Net.is_start_busy()
+	_map_label.text = "MAP:  " + Net.map_title().to_upper()
 	_map_controls.visible = Net.is_host
-	_map_hint_label.visible = not Net.is_host
+	var map_is_mod := GameMaps.is_mod(Net.map_id) or not GameMaps.has_map(Net.map_id)
+	var web_players := Net.has_web_players()
+	var map_hint_text := ""
+	if Net.is_host:
+		if map_is_mod:
+			map_hint_text = "Host mod map — sent to everyone when you start."
+			if web_players:
+				map_hint_text += "  Web players cannot join mod maps."
+	elif map_is_mod:
+		if Net.map_needs_download():
+			map_hint_text = "Host mod map — downloads when the match starts."
+		else:
+			map_hint_text = "Host mod map"
+	if not Net.is_host and Net.map_id.begins_with("mod:"):
+		map_hint_text = "Custom map — downloads when the match starts."
+	_map_hint_label.text = map_hint_text
+	_map_hint_label.visible = map_hint_text != ""
 	var modes := _modes_for_current_map()
 	var mode_index := modes.find(Net.mode_id)
 	_mode_label.text = "MODE:  " + GameModes.display_name(Net.mode_id).to_upper()
@@ -480,13 +527,30 @@ func _refresh_lobby() -> void:
 		_mode_desc_label.text = "%s  (Mode %d of %d)" % [GameModes.description(Net.mode_id), maxi(0, mode_index) + 1, modes.size()]
 	else:
 		_mode_desc_label.text = GameModes.description(Net.mode_id)
-	_wait_label.visible = not Net.is_host
+	_prev_map_button.disabled = busy
+	_next_map_button.disabled = busy
+	_prev_mode_button.disabled = busy
+	_next_mode_button.disabled = busy
+	_wait_label.visible = (not Net.is_host) or busy
 	_start_button.visible = Net.is_host
-	_start_button.disabled = list.size() < 2
+	_start_button.disabled = list.size() < 2 or busy or (map_is_mod and web_players)
+	if busy:
+		_wait_label.text = Net.start_progress_text()
+	_start_button.text = "Sending Map..." if busy and map_is_mod else "Start Match"
 	if Net.is_host:
-		_lobby_hint.text = "Waiting for at least one more player..." if list.size() < 2 else "Everyone in? Start the match!"
+		if busy:
+			_lobby_hint.text = "Preparing the match..."
+		elif map_is_mod and web_players:
+			_lobby_hint.text = "A web player is in the lobby: pick a built-in map or ask them to leave."
+		elif list.size() < 2:
+			_lobby_hint.text = "Waiting for at least one more player..."
+		else:
+			_lobby_hint.text = "Everyone in? Start the match!"
 	else:
 		_lobby_hint.text = "Waiting for the host"
+	if _notice != "":
+		_lobby_hint.text = _notice
+	_lobby_hint.add_theme_color_override("font_color", MenuStyle.SUNNY if _notice != "" else MenuStyle.SOFT)
 	for child: Node in _players_box.get_children():
 		child.queue_free()
 	var index := 0
@@ -661,8 +725,9 @@ func _modes_for_current_map() -> Array[String]:
 
 
 func _on_map_step(step: int) -> void:
-	if not Net.is_host:
+	if not Net.is_host or Net.is_start_busy():
 		return
+	_notice = ""
 	# Step through the maps that can play the current mode.
 	var order := GameMaps.maps_for_mode(Net.mode_id)
 	if order.is_empty():
@@ -675,8 +740,9 @@ func _on_map_step(step: int) -> void:
 
 
 func _on_mode_step(step: int) -> void:
-	if not Net.is_host:
+	if not Net.is_host or Net.is_start_busy():
 		return
+	_notice = ""
 	var modes := _modes_for_current_map()
 	if modes.size() < 2:
 		return
@@ -686,16 +752,22 @@ func _on_mode_step(step: int) -> void:
 
 
 func _on_start_pressed() -> void:
-	if not Net.is_host or not Net.in_lobby:
+	if not Net.is_host or not Net.in_lobby or Net.is_start_busy():
 		return
 	if Net.get_player_list().size() < 2:
 		return
+	_notice = ""
 	Net.start_match()
+	if is_inside_tree() and _lobby_view != null and _lobby_view.visible:
+		_refresh_lobby()
+		if Net.is_start_busy():
+			_back_button.grab_focus.call_deferred()
 
 
 func _on_leave_lobby_pressed() -> void:
 	if Net.in_lobby:
 		Net.leave_game()
+	_notice = ""
 	_set_busy(false)
 	_set_status("", false)
 	_show_setup()
@@ -706,6 +778,67 @@ func _on_back_pressed() -> void:
 		Net.leave_game()
 	_set_busy(false)
 	Game.goto_menu()
+
+
+func _on_start_failed(reason: String) -> void:
+	_notice = reason
+	if is_inside_tree() and _lobby_view != null and _lobby_view.visible:
+		_refresh_lobby()
+	elif is_inside_tree() and _status_label != null:
+		_set_status(reason, true)
+
+
+func _on_start_progress_changed() -> void:
+	if is_inside_tree() and _lobby_view != null and _lobby_view.visible:
+		_refresh_lobby()
+
+
+# -- Controller navigation ----------------------------------------------------
+
+## Controller ring for the current view (hidden/disabled buttons are skipped
+## by MenuInput). Text fields are typed through the on-screen keyboard.
+func _nav_ring() -> Array:
+	if _lobby_view != null and _lobby_view.visible:
+		var out: Array = [_copy_button]
+		if Net.is_host:
+			out.append_array([_prev_map_button, _next_map_button, _prev_mode_button, _next_mode_button, _leave_button, _start_button])
+		else:
+			out.append(_leave_button)
+		out.append(_back_button)
+		return out
+	return [_name_type_button, _join_type_button, _turn_toggle, _host_button, _join_button, _back_button]
+
+
+func _on_nav_back() -> void:
+	if _lobby_view != null and _lobby_view.visible:
+		if Net.is_start_busy():
+			return
+		_on_leave_lobby_pressed()
+	else:
+		_on_back_pressed()
+
+
+func _open_name_keyboard() -> void:
+	_open_keyboard(_username_edit, "YOUR NAME", "name", _username_edit.max_length, _name_type_button)
+
+
+func _open_join_keyboard() -> void:
+	_open_keyboard(_join_session_edit, "SESSION ID", "session", _join_session_edit.max_length, _join_type_button)
+
+
+func _open_keyboard(edit: LineEdit, title: String, mode: String, max_len: int, focus_button: Control) -> void:
+	if _nav != null:
+		_nav.set_enabled(false)
+	var keyboard := OnscreenKeyboard.new()
+	keyboard.name = "OnscreenKeyboard"
+	add_child(keyboard)
+	keyboard.closed.connect(func() -> void:
+		if _nav != null and is_instance_valid(_nav):
+			_nav.set_enabled(true)
+		if focus_button != null and is_instance_valid(focus_button) and is_inside_tree():
+			focus_button.grab_focus.call_deferred()
+	)
+	keyboard.open_for(edit, title, mode, max_len)
 
 
 func _unhandled_input(event: InputEvent) -> void:
