@@ -232,12 +232,12 @@ func _steer_homing(delta: float) -> void:
 			target_pos = target_node.global_position
 			has_target = true
 	else:
-		var enemy := target_node as Enemy
-		if enemy == null or not is_instance_valid(enemy) or enemy.is_knocked_out():
-			enemy = _pick_enemy_target()
-			target_node = enemy
-		if enemy != null:
-			target_pos = enemy.global_position
+		var chased := _valid_homing_target(target_node)
+		if chased == null:
+			chased = _pick_homing_target()
+			target_node = chased
+		if chased != null:
+			target_pos = chased.global_position
 			has_target = true
 	if not has_target:
 		return
@@ -250,27 +250,42 @@ func _steer_homing(delta: float) -> void:
 	direction = direction.rotated(Vector3.UP, clampf(angle, -HOMING_TURN_RATE * delta, HOMING_TURN_RATE * delta)).normalized()
 
 
-func _pick_enemy_target() -> Enemy:
-	var best: Enemy = null
+## A homing target is valid while it is still in the tree and not knocked out.
+func _valid_homing_target(node: Variant) -> Node3D:
+	if node == null or not is_instance_valid(node):
+		return null
+	var target_3d := node as Node3D
+	if target_3d == null:
+		return null
+	if target_3d.has_method("is_knocked_out") and bool(target_3d.call("is_knocked_out")):
+		return null
+	return target_3d
+
+
+## Solo homing target: the best rival kid (group "enemies") or training dummy
+## (group `TrainingDummy.GROUP`) in front of the throw.
+func _pick_homing_target() -> Node3D:
+	var best: Node3D = null
 	var best_score := 1.0e9
-	for node: Node in get_tree().get_nodes_in_group("enemies"):
-		var enemy := node as Enemy
-		if enemy == null or enemy.is_knocked_out() or not is_instance_valid(enemy):
-			continue
-		var offset := enemy.global_position - global_position
-		offset.y = 0.0
-		var dist := offset.length()
-		if dist > 60.0:
-			continue
-		# Prefer enemies in front of the throw; behind-the-back targets need to
-		# be clearly closer to win.
-		var facing_amount := 1.0
-		if dist > 0.1 and direction.dot(offset / dist) < 0.25:
-			facing_amount = 1.55
-		var score := dist * facing_amount
-		if score < best_score:
-			best_score = score
-			best = enemy
+	for group_name: String in ["enemies", TrainingDummy.GROUP]:
+		for node: Node in get_tree().get_nodes_in_group(group_name):
+			var candidate := _valid_homing_target(node)
+			if candidate == null:
+				continue
+			var offset := candidate.global_position - global_position
+			offset.y = 0.0
+			var dist := offset.length()
+			if dist > 60.0:
+				continue
+			# Prefer targets in front of the throw; behind-the-back targets need
+			# to be clearly closer to win.
+			var facing_amount := 1.0
+			if dist > 0.1 and direction.dot(offset / dist) < 0.25:
+				facing_amount = 1.55
+			var score := dist * facing_amount
+			if score < best_score:
+				best_score = score
+				best = candidate
 	return best
 
 
@@ -323,6 +338,15 @@ func _check_targets() -> void:
 			# Rival kids are about 1.75 m tall: a high arc can fly over them.
 			if _hits_body(enemy.global_position, 0.05, 1.75):
 				enemy.take_hit(1, direction)
+				_splat(global_position, false)
+				return
+		# The tutorial training dummy takes every hit and never goes down.
+		for node: Node in get_tree().get_nodes_in_group(TrainingDummy.GROUP):
+			var dummy := node as TrainingDummy
+			if dummy == null or dummy.is_knocked_out():
+				continue
+			if _hits_body(dummy.global_position, TrainingDummy.HIT_BOTTOM, TrainingDummy.HIT_TOP):
+				dummy.take_hit(1, direction)
 				_splat(global_position, false)
 				return
 	else:

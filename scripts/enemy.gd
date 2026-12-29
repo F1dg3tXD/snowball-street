@@ -26,8 +26,6 @@ var target: Player = null
 ## True in the streamed infinite lane (the kid is kept on the street bounds).
 ## Arena survival maps turn this off so rival kids can use the whole map.
 var lane_bounds := true
-## Tutorial practice target: stands still and never throws, but can be hit.
-var passive := false
 
 var _visual: Node3D
 var _shadow: MeshInstance3D
@@ -109,25 +107,6 @@ func is_knocked_out() -> bool:
 	return state == State.KNOCKED_OUT or not active
 
 
-## Turn this rival kid into a still practice target for the tutorial. It does
-## not move or throw, but it can be hit and knocked out like any other kid.
-## Call after the node is in the tree.
-func make_target(target_hp: int = 1) -> void:
-	passive = true
-	state = State.COMBAT
-	_emerge_t = 1.0
-	max_hp = target_hp
-	hp = target_hp
-	_throw_timer = 1.0e9
-	velocity = Vector3.ZERO
-	if _visual != null and is_instance_valid(_visual):
-		_visual.scale = Vector3.ONE
-	if _shadow != null and is_instance_valid(_shadow):
-		_shadow.scale = Vector3.ONE
-	if _held_ball != null and is_instance_valid(_held_ball):
-		_held_ball.visible = false
-
-
 ## Remove this enemy at once for a restart or when it falls behind the player.
 func despawn() -> void:
 	active = false
@@ -151,12 +130,6 @@ func _physics_process(delta: float) -> void:
 		_throw_anim = maxf(0.0, _throw_anim - delta / 0.30)
 
 	if not active:
-		velocity = Vector3.ZERO
-		_animate(delta, false)
-		return
-
-	if passive:
-		# Tutorial practice target: face the player, never move or throw.
 		velocity = Vector3.ZERO
 		_animate(delta, false)
 		return

@@ -9,7 +9,8 @@ extends Node3D
 ## res://maps. The wave grows with time, score = 100 per KO + seconds alive.
 ##
 ## Solo Tutorial: guided steps in the Training Yard map (TutorialDirector):
-## move, jump, cover, throw, aim, homing shot and lob against passive targets.
+## move, jump, cover, throw, aim, homing shot and lob against a training dummy
+## that takes any hit and never goes down.
 ## Replays and the Play of the Game recap exist for multiplayer matches only;
 ## a solo game over just shows the result screen, where Start plays again.
 ##
@@ -704,8 +705,9 @@ func _trigger_tutorial_complete() -> void:
 	if not _freeze_solo_run():
 		return
 	audio.play("win")
-	score = kos * 100
-	hud.show_match_over("TUTORIAL COMPLETE!", "MOVE  •  JUMP  •  COVER  •  THROW  •  AIM  •  HOMING  •  LOB", score, true, "You are ready for Snowball Street!")
+	# The tutorial is not scored (the training dummy never goes down), so the
+	# result screen hides the FINAL SCORE row.
+	hud.show_match_over("TUTORIAL COMPLETE!", "MOVE  •  JUMP  •  COVER  •  THROW  •  AIM  •  HOMING  •  LOB", 0, true, "You are ready for Snowball Street!", false)
 	hud.set_result_prompt("PRESS START TO PLAY AGAIN")
 
 func _clear_transient_actors() -> void:
@@ -840,18 +842,17 @@ func _on_tutorial_finished() -> void:
 		_trigger_tutorial_complete()
 
 
-## Spawn a still practice target for the tutorial (one hit knocks it out).
-func _tutorial_spawn_target(pos: Vector3) -> Enemy:
-	_add_enemy(pos, false)
-	if enemies.is_empty():
-		return null
-	var target := enemies[enemies.size() - 1] as Enemy
-	if target != null:
-		target.make_target(1)
-	return target
+## Create the tutorial training dummy. It has no health and never goes down,
+## so the throwing lessons can hit it as often as they like.
+func _tutorial_spawn_dummy(pos: Vector3) -> TrainingDummy:
+	var dummy := TrainingDummy.new()
+	dummy.name = "TrainingDummy"
+	dummy.position = pos
+	_actors_root.add_child(dummy)
+	return dummy
 
 
-## Pick a clear spot for a practice target `distance` metres in front of the
+## Pick a clear spot for the training dummy `distance` metres in front of the
 ## kid, turning away from snowbanks or other cover in the line of throw.
 func tutorial_target_spot(distance: float) -> Vector3:
 	var base := player.global_position
@@ -1162,8 +1163,6 @@ func _on_player_hit(hearts_left: int) -> void:
 func _on_enemy_defeated(_enemy: Enemy, pos: Vector3) -> void:
 	if is_multiplayer or state != GameState.PLAYING:
 		return
-	if _tutorial != null:
-		_tutorial.notify_target_down(_enemy)
 	kos += 1
 	if is_tutorial:
 		score = kos * 100

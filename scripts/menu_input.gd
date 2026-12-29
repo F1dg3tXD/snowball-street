@@ -9,20 +9,25 @@ extends Node
 ##   - D-pad buttons and the left stick move through a ring of controls
 ##     (left/up = previous, right/down = next, wrapping at both ends).
 ##   - Horizontal sliders change value with left/right instead of moving on.
-##   - button_a confirms. When button_a is still mapped to ui_accept (the
-##     default and the swapped Nintendo layout) the focused button handles the
-##     event itself; when the player remapped button_a, a ui_accept action is
+##   - button_a confirms, on the pad and on its keyboard keys (X / K). A pad
+##     press still mapped to ui_accept (the default and the swapped Nintendo
+##     layout) is handled by the focused button itself; when the player
+##     remapped button_a, or presses its keyboard keys, a ui_accept action is
 ##     synthesized so every button, checkbox, option button and window still
 ##     reacts.
-##   - button_b calls on_back when one is given (otherwise the screen's own
-##     _unhandled_input handles B / Esc / Start).
+##   - button_b calls on_back when one is given, on the pad and on its keyboard
+##     keys (Z / J); otherwise the screen's own _unhandled_input handles
+##     B / Esc / Start.
+##   - Keys are ignored while a LineEdit or TextEdit has focus, so letters
+##     that are also game action keys (X, K, Z, J, W, A, S, D) still type.
 ## Events are consumed in _input so Godot's built-in ui_* navigation does not
 ## also move focus.
 
 ## Returns the Array of Controls in navigation order. Called on every move so
 ## it always reflects the current screen / disabled / visible state.
 var get_ring: Callable = Callable()
-## Optional: called when the controller B button is pressed (not Esc / Start).
+## Optional: called when the controller B button or keyboard B keys are
+## pressed (not Esc / Start).
 var on_back: Callable = Callable()
 var enabled := true
 
@@ -36,6 +41,10 @@ func _ready() -> void:
 
 
 func set_enabled(value: bool) -> void:
+	if not value and _synth_accept_down:
+		# A synthesized confirm opened another screen and disabled this node:
+		# release ui_accept now so it does not stay held.
+		_parse_action("ui_accept", false)
 	enabled = value
 	_synth_accept_down = false
 	_stick_x = 0
@@ -116,24 +125,56 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventJoypadMotion:
 		_handle_joy_motion(event as InputEventJoypadMotion)
+		return
+	if event is InputEventKey:
+		_handle_key(event as InputEventKey)
+
+
+func _handle_key(kev: InputEventKey) -> void:
+	# Keyboard A / B game actions. A focused text field keeps its keys.
+	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if focus_owner is LineEdit or focus_owner is TextEdit:
+		return
+	_try_back(kev)
+	_try_confirm(kev)
+
+
+## Calls on_back for a B game action press (pad or keyboard) that is not Esc
+## or Start.
+func _try_back(event: InputEvent) -> bool:
+	if not on_back.is_valid() or not event.is_pressed() or event.is_echo() or not event.is_action("button_b") or InputMap.event_is_action(event, "ui_cancel"):
+		return false
+	_consume()
+	on_back.call()
+	return true
+
+
+## Confirms for an A game action (pad or keyboard) that is not ui_accept, by
+## synthesizing a ui_accept press/release pair for the focused control.
+func _try_confirm(event: InputEvent) -> bool:
+	if not event.is_action("button_a") or InputMap.event_is_action(event, "ui_accept"):
+		return false
+	if event.is_pressed():
+		if event.is_echo():
+			return false
+		_synth_accept_down = true
+		_parse_action("ui_accept", true)
+		_consume()
+		return true
+	if _synth_accept_down:
+		_synth_accept_down = false
+		_parse_action("ui_accept", false)
+		_consume()
+		return true
+	return false
 
 
 func _handle_joy_button(jb: InputEventJoypadButton) -> void:
 	# Back (controller B action) when the screen gave us a back handler.
-	if on_back.is_valid() and jb.pressed and jb.is_action("button_b") and not InputMap.event_is_action(jb, "ui_cancel"):
-		_consume()
-		on_back.call()
+	if _try_back(jb):
 		return
 	# Confirm: honor a remapped button_a that is no longer bound to ui_accept.
-	if jb.is_action("button_a") and not InputMap.event_is_action(jb, "ui_accept"):
-		if jb.pressed:
-			_synth_accept_down = true
-			_parse_action("ui_accept", true)
-			_consume()
-		elif _synth_accept_down:
-			_synth_accept_down = false
-			_parse_action("ui_accept", false)
-			_consume()
+	if _try_confirm(jb):
 		return
 	var horizontal := false
 	var step := 0

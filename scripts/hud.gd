@@ -45,6 +45,7 @@ var _scoreboard_overlay: Control
 var _scoreboard_grid: GridContainer
 var _gameover_overlay: Control
 var _gameover_title: Label
+var _final_score_caption: Label
 var _final_score: Label
 var _final_details: Label
 var _gameover_prompt: Label
@@ -318,7 +319,8 @@ func _build_gameover_overlay() -> void:
 	panel.add_child(_margin(vbox, 48, 26))
 	_gameover_title = _label("GAME OVER", 64, Color("ff8fa3"), Color("3a0d1f"), 14, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_title)
-	vbox.add_child(_label("FINAL SCORE", 20, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	_final_score_caption = _label("FINAL SCORE", 20, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	vbox.add_child(_final_score_caption)
 	_final_score = _label("0", 62, SUNNY, NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_final_score)
 	_final_details = _label("DISTANCE 0 m  •  KNOCKOUTS 0", 24, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
@@ -635,12 +637,16 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 	_gameover_prompt.text = "PRESS START TO PLAY AGAIN"
 	_result_note.text = note
 	_result_note.visible = note != ""
+	_final_score_caption.visible = true
+	_final_score.visible = true
 	_final_score.text = "%05d" % score
 	_final_details.text = details_override if details_override != "" else "DISTANCE %d m  •  KNOCKOUTS %d" % [int(distance), kos]
 
 
 ## Multiplayer match result overlay (same panel as game over, new text).
-func show_match_over(title: String, detail: String, score_value: int = -1, win: bool = false, note: String = "") -> void:
+## `show_score` is false for the unscored Tutorial result: it hides the
+## FINAL SCORE caption and number.
+func show_match_over(title: String, detail: String, score_value: int = -1, win: bool = false, note: String = "", show_score: bool = true) -> void:
 	_gameover_overlay.visible = true
 	clear_tutorial_step()
 	_status_panel.visible = false
@@ -655,6 +661,8 @@ func show_match_over(title: String, detail: String, score_value: int = -1, win: 
 	_gameover_title.text = title
 	_gameover_title.add_theme_color_override("font_color", SUNNY if win else Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a2a05") if win else Color("3a0d1f"))
+	_final_score_caption.visible = show_score
+	_final_score.visible = show_score
 	if score_value >= 0:
 		_final_score.text = "%05d" % score_value
 	_final_details.text = detail

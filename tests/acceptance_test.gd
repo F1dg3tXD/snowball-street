@@ -2924,18 +2924,37 @@ class AcceptanceDriver extends Node:
 		check(player.is_protected(), "the kid is IN COVER behind the snowbank")
 		check_eq((hud.get("_tutorial_title_label") as Label).text, "THROW", "tutorial advances to the THROW step")
 
-		# Step 4 THROW: a passive practice target spawns ahead and goes down in one hit.
-		var throw_target := director.target()
-		check(throw_target != null and is_instance_valid(throw_target) and throw_target.passive, "THROW step spawns a passive practice target")
-		if throw_target != null and is_instance_valid(throw_target):
-			check_eq(throw_target.hp, 1, "practice target goes down in one hit")
-			var to_target := throw_target.global_position - player.global_position
-			check(Vector2(to_target.x, to_target.z).length() > 3.0 and Vector2(to_target.x, to_target.z).length() < 7.5, "practice target stands a throw away (%.1f m)" % Vector2(to_target.x, to_target.z).length())
+		# Step 4 THROW: the training dummy stands ahead, takes the hit and stays up.
+		var dummy := director.target()
+		check(dummy != null and is_instance_valid(dummy), "THROW step places a training dummy")
+		if dummy != null and is_instance_valid(dummy):
+			check_eq(dummy.hits_taken, 0, "the training dummy starts with no hits")
+			check(not dummy.is_knocked_out() and dummy.is_in_group("training_dummies"), "the training dummy is in the training_dummies group and is not knocked out")
+			var dummy_body := dummy.get_node_or_null("DummyBody") as StaticBody3D
+			check(dummy_body != null and dummy_body.collision_layer == 4 and dummy_body.get_child_count() >= 1, "the training dummy has a solid body on the character layer")
+			check(get_tree().get_nodes_in_group("enemies").is_empty(), "the tutorial spawns no rival kids for the dummy")
+			var to_target := dummy.global_position - player.global_position
+			check(Vector2(to_target.x, to_target.z).length() > 3.0 and Vector2(to_target.x, to_target.z).length() < 7.5, "training dummy stands a throw away (%.1f m)" % Vector2(to_target.x, to_target.z).length())
 		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "normal", player.call("hand_position"))
 		await frames(2)
 		check_eq(director.step, TutorialDirector.STEP_AIM, "a normal throw clears the THROW step")
-		var target_down := await wait_until(func() -> bool: return int(main.get("kos")) == 1, 2.5)
-		check(target_down, "the thrown snowball knocks out the passive target (kos=%d)" % int(main.get("kos")))
+		var dummy_hit := await wait_until(func() -> bool: return is_instance_valid(dummy) and dummy.hits_taken >= 1, 2.5)
+		check(dummy_hit, "the thrown snowball hits the training dummy (hits=%d)" % (dummy.hits_taken if is_instance_valid(dummy) else -1))
+		# A knocked-out rival kid used to free itself 1 s after the hit; the
+		# dummy must still be in the yard after that time.
+		await wait(1.2)
+		check(is_instance_valid(dummy) and dummy.is_inside_tree(), "the training dummy is still in the yard after the hit")
+		check(director.target() == dummy, "the director still points at the same training dummy")
+		check_eq(int(main.get("kos")), 0, "hitting the training dummy counts no knockout")
+		var damage_before := 0
+		if is_instance_valid(dummy):
+			damage_before = dummy.damage_taken
+			var hits_before := dummy.hits_taken
+			check(dummy.take_hit(999999, Vector3(0.0, 0.0, -1.0)), "the training dummy accepts any damage")
+			check_eq(dummy.hits_taken, hits_before + 1, "the training dummy counts every hit")
+			check_eq(dummy.damage_taken, damage_before + 999999, "the training dummy records all damage taken")
+			check(not dummy.is_knocked_out() and dummy.is_inside_tree(), "the training dummy never goes down")
+			check_eq(get_tree().get_nodes_in_group("training_dummies").size(), 1, "the yard keeps its one training dummy")
 		check_eq((hud.get("_tutorial_title_label") as Label).text, "AIM", "tutorial advances to the AIM step")
 
 		# Step 5 AIM: release an over-the-shoulder aimed throw.
@@ -2944,18 +2963,28 @@ class AcceptanceDriver extends Node:
 		check_eq(director.step, TutorialDirector.STEP_HOMING, "an aimed throw clears the AIM step")
 		check_eq((hud.get("_tutorial_title_label") as Label).text, "HOMING SHOT", "tutorial advances to the HOMING SHOT step")
 		var homing_target := director.target()
-		check(homing_target != null and is_instance_valid(homing_target) and homing_target.passive, "HOMING step spawns a passive practice target")
+		check(homing_target != null and is_instance_valid(homing_target) and homing_target == dummy, "HOMING step moves the same training dummy, not a new target")
 		var homing_dist := 0.0
 		if homing_target != null and is_instance_valid(homing_target):
 			homing_dist = Vector2(homing_target.global_position.x - player.global_position.x, homing_target.global_position.z - player.global_position.z).length()
-		check(homing_dist > 5.0, "homing target stands far away (%.1f m)" % homing_dist)
+			check_eq(get_tree().get_nodes_in_group("training_dummies").size(), 1, "only one training dummy stands in the yard")
+		check(homing_dist > 5.0, "homing training dummy stands far away (%.1f m)" % homing_dist)
 
-		# Step 6 HOMING SHOT: double-tap B.
+		# Step 6 HOMING SHOT: double-tap B. The homing ball chases the training
+		# dummy and hits it, but the dummy stays standing.
+		var homing_hits_before := 0
+		if homing_target != null and is_instance_valid(homing_target):
+			homing_hits_before = homing_target.hits_taken
 		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "homing", player.call("hand_position"))
 		await frames(2)
 		check_eq(director.step, TutorialDirector.STEP_LOB, "a homing throw clears the HOMING SHOT step")
-		var homing_down := await wait_until(func() -> bool: return int(main.get("kos")) == 2, 3.5)
-		check(homing_down, "the homing snowball chases and knocks out the second target (kos=%d)" % int(main.get("kos")))
+		var homing_ball := _newest_ball(main)
+		await wait(0.12)
+		check(homing_ball != null and is_instance_valid(homing_ball) and homing_ball.active and homing_ball.target_node == homing_target, "the homing snowball locks onto the training dummy")
+		var homing_hit := await wait_until(func() -> bool: return is_instance_valid(homing_target) and homing_target.hits_taken > homing_hits_before, 3.5)
+		check(homing_hit, "the homing snowball chases and hits the training dummy (hits=%d)" % (homing_target.hits_taken if is_instance_valid(homing_target) else -1))
+		check(is_instance_valid(homing_target) and homing_target.is_inside_tree() and not homing_target.is_knocked_out(), "the training dummy is still standing after the homing hit")
+		check_eq(int(main.get("kos")), 0, "the homing hit on the training dummy counts no knockout")
 		check_eq((hud.get("_tutorial_title_label") as Label).text, "LOB", "tutorial advances to the LOB step")
 
 		# Step 7 LOB: release B while A is held (strafe_holding is still set during the throw).
@@ -2964,27 +2993,66 @@ class AcceptanceDriver extends Node:
 		player.strafe_holding = false
 		await frames(3)
 		check(director.complete and director.step >= director.step_count(), "the B + A lob throw completes the tutorial")
+		var old_dummy_id := 0
+		if is_instance_valid(dummy):
+			old_dummy_id = dummy.get_instance_id()
+		check(is_instance_valid(dummy) and dummy.is_inside_tree() and not dummy.is_knocked_out(), "the training dummy is still in the yard when the tutorial ends")
 		check(int(main.get("state")) == 1 and get_tree().paused, "tutorial complete pauses the run on the result screen")
 		check((hud.get("_gameover_overlay") as Control).visible and (hud.get("_gameover_title") as Label).text == "TUTORIAL COMPLETE!", "result overlay says TUTORIAL COMPLETE!")
+		check(not (hud.get("_final_score_caption") as Label).visible and not (hud.get("_final_score") as Label).visible, "tutorial result hides the FINAL SCORE row")
 		check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "tutorial result asks for Start to play again")
 		check(not panel.visible, "tutorial step prompt hides on the result screen")
 		check(main.get("_replay_data") == null and not bool(main.get("_replay_saved")), "tutorial complete records no replay")
 		check(main.get("_potg_overlay") == null and not bool(main.get("_potg_flow_active")), "tutorial complete has no Play of the Game recap")
 
-		# Start plays the tutorial again from step 1.
+		# Start plays the tutorial again from step 1. The restart clears the actors,
+		# the old dummy included, and the director never touches a freed dummy.
 		await tap_key(KEY_ENTER)
 		await wait(0.35)
 		check(int(main.get("state")) == 0 and not get_tree().paused, "Start on the tutorial result restarts the tutorial")
 		check(not director.complete and director.step == TutorialDirector.STEP_MOVE, "restarted tutorial begins again at step 1 (MOVE)")
 		check(panel.visible and (hud.get("_tutorial_title_label") as Label).text == "MOVE", "restarted tutorial shows the MOVE prompt again")
-		check(director.target() == null and get_tree().get_nodes_in_group("enemies").is_empty(), "restarted tutorial clears leftover practice targets")
+		check(director.target() == null and get_tree().get_nodes_in_group("training_dummies").is_empty() and get_tree().get_nodes_in_group("enemies").is_empty(), "restarted tutorial clears the old dummy and has no rival kids")
 		check(player.active and player.hearts == Player.MAX_HEARTS and not player.crouched, "restarted tutorial reactivates the kid and stands them up")
+
+		# Play the throwing lessons again after the restart: the THROW step places
+		# a fresh dummy, and the lob completes the run with no freed-object error.
+		Input.action_press("dpad_up")
+		var moved_again := await wait_until(func() -> bool: return director.step == TutorialDirector.STEP_JUMP, 5.0)
+		Input.action_release("dpad_up")
+		check(moved_again, "restarted tutorial walks to the JUMP step")
+		player.call("_start_jump")
+		await wait_until(func() -> bool: return director.step == TutorialDirector.STEP_COVER, 2.5)
+		player.global_position = Vector3(-0.9, 0.0, 5.6)
+		await wait_until(func() -> bool: return not player.jumping, 2.5)
+		player.call("_on_a_tapped")
+		var covered_again := await wait_until(func() -> bool: return director.step == TutorialDirector.STEP_THROW, 2.0)
+		check(covered_again, "restarted tutorial reaches the THROW step again")
+		var dummy2 := director.target()
+		check(dummy2 != null and is_instance_valid(dummy2) and dummy2.get_instance_id() != old_dummy_id, "the restarted THROW step places a fresh training dummy")
+		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "normal", player.call("hand_position"))
+		var second_hit := await wait_until(func() -> bool: return is_instance_valid(dummy2) and dummy2.hits_taken >= 1, 2.5)
+		check(second_hit, "the dummy in the second run takes the real snowball hit")
+		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "aimed", player.call("hand_position"))
+		await frames(2)
+		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "homing", player.call("hand_position"))
+		await frames(2)
+		check_eq(director.step, TutorialDirector.STEP_LOB, "the second run reaches the LOB step")
+		player.strafe_holding = true
+		main.call("_on_player_throw", Vector3(-0.2, 0.5, -0.8), "aimed", player.call("hand_position"))
+		player.strafe_holding = false
+		await frames(3)
+		check(director.complete and director.step >= director.step_count() and int(main.get("state")) == 1, "the second run completes at the LOB throw without touching a freed dummy")
+		await tap_key(KEY_ENTER)
+		await wait(0.35)
+		check(int(main.get("state")) == 0 and director.step == TutorialDirector.STEP_MOVE, "Start after the second run restarts the tutorial again")
 
 		# A finished tutorial never spawns rival waves or a wave banner.
 		check((hud.get("_wave_banner") as Label).modulate.a <= 0.01 or not (hud.get("_wave_banner") as Label).visible, "tutorial shows no wave banner")
 		for i in 30:
 			await frames(1)
 		check(get_tree().get_nodes_in_group("enemies").is_empty(), "tutorial spawns no rival kids on its own")
+		check(get_tree().get_nodes_in_group("training_dummies").is_empty(), "tutorial adds no training dummy before the THROW step")
 
 
 	func _test_round6() -> void:
@@ -3338,6 +3406,57 @@ class AcceptanceDriver extends Node:
 				await frames(3)
 				check(confirm != null and not confirm.visible, "B again cancels the exit confirmation")
 				check(menu.is_inside_tree() and get_tree().current_scene == menu, "the menu stays open after cancelling exit")
+				# Keyboard A / B (X / K and Z / J) work like pad A / B.
+				focus = get_viewport().gui_get_focus_owner()
+				check(focus == menu.get("new_game_button"), "Play Solo has focus after cancelling exit with B (%s)" % (str(focus.name) if focus != null else "none"))
+				await tap_key(KEY_X)
+				await wait(0.4)
+				var kb_picker := menu.find_child("MapPicker", true, false) as Control
+				check(kb_picker != null, "keyboard A (X) opens the map picker from Play Solo")
+				check(not Input.is_action_pressed("ui_accept"), "keyboard A does not leave ui_accept held when it opens a screen")
+				if kb_picker != null:
+					var pnav := kb_picker.get("_nav") as MenuInput
+					check(pnav != null, "map picker has a MenuInput for keyboard navigation")
+					if pnav != null:
+						pnav.move_focus(-1)
+						pnav.move_focus(-1)
+						await frames(2)
+						var pfocus := get_viewport().gui_get_focus_owner()
+						check(pfocus != null and str(pfocus.name) == "NextModeButton", "picker focus reaches Next Mode (%s)" % (str(pfocus.name) if pfocus != null else "none"))
+						var mode_before := str(kb_picker.get("_selected_mode"))
+						await tap_key(KEY_K)
+						await frames(3)
+						check(str(kb_picker.get("_selected_mode")) != mode_before, "keyboard A (K) confirms Next Mode (%s -> %s)" % [mode_before, str(kb_picker.get("_selected_mode"))])
+						await tap_key(KEY_J)
+						await wait(0.4)
+						check(menu.find_child("MapPicker", true, false) == null and menu.get("sub_menu") == null, "keyboard B (J) cancels the map picker")
+						focus = get_viewport().gui_get_focus_owner()
+						check(focus == menu.get("new_game_button"), "keyboard B restores focus to Play Solo (%s)" % (str(focus.name) if focus != null else "none"))
+				# Keyboard A opens the Options window; keyboard B closes it.
+				var main_nav := menu.get("_nav") as MenuInput
+				check(main_nav != null and main_nav.enabled, "main menu navigation is enabled again after the picker closes")
+				if main_nav != null:
+					for step_i: int in 4:
+						main_nav.move_focus(1)
+					await frames(2)
+					var opt_focus := get_viewport().gui_get_focus_owner()
+					check(opt_focus == menu.get("options_button"), "menu focus reaches Options (%s)" % (str(opt_focus.name) if opt_focus != null else "none"))
+					await tap_key(KEY_K)
+					await wait(0.5)
+					var opt_win := menu.find_child("MainMenuOptionsWindow", true, false) as Control
+					check(opt_win != null and opt_win.visible, "keyboard A (K) opens the Options window")
+					await tap_key(KEY_Z)
+					await wait(0.5)
+					check(menu.find_child("MainMenuOptionsWindow", true, false) == null, "keyboard B (Z) closes the Options window")
+					check(menu.is_inside_tree() and get_tree().current_scene == menu, "the main menu stays open after closing Options with keyboard B")
+				# Keyboard B cancels the exit confirmation too.
+				await tap_pad(JOY_BUTTON_B)
+				await frames(3)
+				check(confirm != null and confirm.visible, "B opens the exit confirmation before the keyboard B check")
+				await tap_key(KEY_Z)
+				await frames(3)
+				check(confirm != null and not confirm.visible, "keyboard B (Z) cancels the exit confirmation")
+				check(menu.is_inside_tree() and get_tree().current_scene == menu, "the menu stays open after cancelling exit with keyboard B")
 
 		# Standalone MenuInput: ring movement, slider adjust, remapped button_a synthesis.
 		# The main menu is still the current scene, so pause its own ring first.
@@ -3442,6 +3561,21 @@ class AcceptanceDriver extends Node:
 			Input.parse_input_event(typed_up)
 			await frames(2)
 			check(user_edit.text == before_typed_text + "z", "keyboard typing works in the focused name field (%s)" % user_edit.text)
+			var typed_x := InputEventKey.new()
+			typed_x.physical_keycode = KEY_X
+			typed_x.keycode = KEY_X
+			typed_x.unicode = 120
+			typed_x.pressed = true
+			Input.parse_input_event(typed_x)
+			await frames(3)
+			var typed_x_up := InputEventKey.new()
+			typed_x_up.physical_keycode = KEY_X
+			typed_x_up.keycode = KEY_X
+			typed_x_up.pressed = false
+			Input.parse_input_event(typed_x_up)
+			await frames(2)
+			check(user_edit.text == before_typed_text + "zx", "keyboard A key (X) types in the focused name field instead of confirming (%s)" % user_edit.text)
+			check(get_viewport().gui_get_focus_owner() == user_edit, "the focused name field keeps focus after typing X and Z")
 			# Pad B in the focused field steps back out to the Type button, not out of the menu.
 			await tap_pad(JOY_BUTTON_B)
 			await frames(3)
@@ -3481,6 +3615,23 @@ class AcceptanceDriver extends Node:
 				check(mp_nav != null and mp_nav.enabled, "menu controller navigation resumes after closing the keyboard")
 				var after_focus := get_viewport().gui_get_focus_owner()
 				check(after_focus == name_type, "closing the keyboard returns focus to the Type button")
+				# Keyboard A / B also work in the on-screen keyboard: A types, B closes.
+				await tap_pad(JOY_BUTTON_DPAD_UP)
+				await frames(2)
+				await tap_pad(JOY_BUTTON_A)
+				await wait(0.3)
+				kb = mp.get_node_or_null("OnscreenKeyboard") as OnscreenKeyboard
+				check(kb != null and kb.is_open(), "pad A reopens the name on-screen keyboard")
+				if kb != null:
+					var kb_text := user_edit.text
+					await tap_key(KEY_K)
+					await wait(0.15)
+					check(user_edit.text == kb_text + "A", "keyboard A (K) types the focused on-screen key (%s)" % user_edit.text)
+					await tap_key(KEY_Z)
+					await wait(0.35)
+					check(mp.get_node_or_null("OnscreenKeyboard") == null, "keyboard B (Z) closes the on-screen keyboard")
+					var kb_focus := get_viewport().gui_get_focus_owner()
+					check(kb_focus == name_type, "keyboard B closing the keyboard returns focus to the Type button")
 			mp.call("_open_join_keyboard")
 			await wait(0.35)
 			var kb2 := mp.get_node_or_null("OnscreenKeyboard") as OnscreenKeyboard

@@ -23,7 +23,7 @@ WHAT IS IN THE GAME
   built-in maps or a mod map. Waves are cleared the same way.
 - Tutorial (Training Yard): a guided practice level in seven steps - move,
   jump, take cover, throw, aim over the shoulder, homing shot and the B + A
-  lob - against rival kids that stand still and go down in one hit.
+  lob - against a training dummy that takes any hit and never goes down.
   Solo runs and the tutorial do not record replays; the result screen just
   asks for Start to play again.
 - Multiplayer (2 to 8 players, WebRTC, no server to host): Free for All,
@@ -52,10 +52,11 @@ WHAT IS IN THE GAME
   30 seconds; not on web), or use Save Replay (Copy) to keep a copy in a
   folder you choose so it never expires. On web, Save Replay downloads the
   replay file.
-- Controllers: every menu can be used with the D-pad, A and B. Options >
-  Controller has an Auto / Xbox / Nintendo face-button layout (Nintendo pads
-  have A and B swapped). Multiplayer name / session fields have a Type button
-  that opens an on-screen keyboard.
+- Controllers: every menu can be used with the D-pad, A and B (the keyboard
+  A / B keys X / K and Z / J also work in menus; text fields keep their
+  letters). Options > Controller has an Auto / Xbox / Nintendo face-button
+  layout (Nintendo pads have A and B swapped). Multiplayer name / session
+  fields have a Type button that opens an on-screen keyboard.
 - Mobile and touch web browsers get on-screen touch controls (joystick, A, B,
   Select, Start) that appear while playing the map. Hold B and slide the same
   thumb onto A to hold both (aim, then lob or sidestep); lifting the finger
