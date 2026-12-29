@@ -311,8 +311,8 @@ def build_cover(shot_path, out_png):
     d = ImageDraw.Draw(bg)
     f_title = fit_font(d, "extrabold", "SNOWBALL STREET", 1120, 104)
     draw_centered(d, "SNOWBALL STREET", f_title, 44, WHITE, (18, 42, 92), 10, W)
-    f_sub = find_font("bold", 58)
-    draw_centered(d, "99% Slop", f_sub, 150, SUNNY, (18, 42, 92), 8, W)
+    f_sub = fit_font(d, "bold", "Malicious Compliance Covered in Snow", 980, 58)
+    draw_centered(d, "Malicious Compliance Covered in Snow", f_sub, 150, SUNNY, (18, 42, 92), 8, W)
     f_tag = find_font("semibold", 27)
     draw_centered(d, "A small 3D snowball fight for 1 to 8 players", f_tag, 222, WHITE, (18, 42, 92), 5, W)
 

@@ -383,7 +383,7 @@ class AcceptanceDriver extends Node:
 		var title := menu.find_child("TitleLabel", true, false) as Label
 		check(title != null and title.text == "SNOWBALL\nSTREET", "title label shows the game name")
 		var sub := menu.find_child("SubTitleLabel", true, false) as Label
-		check(sub != null and sub.text == "99% Slop", "subtitle label text")
+		check(sub != null and sub.text == "Malicious Compliance Covered in Snow", "subtitle label text")
 		var box := menu.find_child("MenuButtonsBoxContainer", true, false) as BoxContainer
 		check(box != null, "menu buttons box exists")
 		if box != null:

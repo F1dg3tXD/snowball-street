@@ -434,7 +434,7 @@ class Showcase extends Node:
 		t_title.anchor_right = 1.0
 		t_title.offset_top = 56.0
 		t_title.offset_bottom = 356.0
-		var t_sub := MenuStyle.label("99% Slop", 50, MenuStyle.SUNNY, MenuStyle.NAVY, 12, HORIZONTAL_ALIGNMENT_CENTER)
+		var t_sub := MenuStyle.label("Malicious Compliance Covered in Snow", 40, MenuStyle.SUNNY, MenuStyle.NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
 		_title_group.add_child(t_sub)
 		t_sub.anchor_left = 0.0
 		t_sub.anchor_right = 1.0
@@ -478,7 +478,7 @@ class Showcase extends Node:
 		e_title.anchor_right = 1.0
 		e_title.offset_top = 172.0
 		e_title.offset_bottom = 272.0
-		var e_sub := MenuStyle.label("99% Slop", 42, MenuStyle.SUNNY, MenuStyle.NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
+		var e_sub := MenuStyle.label("Malicious Compliance Covered in Snow", 34, MenuStyle.SUNNY, MenuStyle.NAVY, 8, HORIZONTAL_ALIGNMENT_CENTER)
 		_end_group.add_child(e_sub)
 		e_sub.anchor_left = 0.0
 		e_sub.anchor_right = 1.0

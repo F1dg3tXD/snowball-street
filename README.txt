@@ -147,7 +147,7 @@ MORE
 ----
 The opening intro shows three logos in this order: the Godot logo, the WebRTC
 logo and the F1dg3t logo (about 7 seconds). The main menu subtitle is
-"99% Slop".
+"Malicious Compliance Covered in Snow".
 
 DOCUMENTATION.md tells the whole story of how the game was made, how it
 works today, how it was tested, and where every part came from.
