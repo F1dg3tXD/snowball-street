@@ -162,6 +162,7 @@ class AcceptanceDriver extends Node:
 		DirAccess.make_dir_recursive_absolute(ReplayStore.highlights_dir_override)
 		await wait(0.25)
 		_test_config()
+		_test_web_shell()
 		await _test_turn_relay()
 		await _test_main_menu()
 		await _test_map_picker_loading_and_park()
@@ -286,6 +287,40 @@ class AcceptanceDriver extends Node:
 		var actions := AppSettings.get_action_names()
 		for action: String in ["dpad_up", "dpad_down", "dpad_left", "dpad_right", "button_a", "button_b", "start", "select"]:
 			check(actions.has(StringName(action)), "options input mapping lists action: " + action)
+
+	# -- 1a. Custom Web export loading shell --------------------------------------
+
+	func _test_web_shell() -> void:
+		print("== web loading shell ==")
+		var shell_path := "res://html/shell.html"
+		check(FileAccess.file_exists(shell_path), "custom Web shell exists at res://html/shell.html")
+		var shell := FileAccess.get_file_as_string(shell_path)
+		check(shell.length() > 10000, "custom Web shell is a full HTML page (%d bytes)" % shell.length())
+		var export_cfg := ConfigFile.new()
+		var cfg_err := export_cfg.load("res://export_presets.cfg")
+		check_eq(cfg_err, OK, "export_presets.cfg loads")
+		var web_preset := ""
+		for section: String in export_cfg.get_sections():
+			if section.begins_with("preset.") and not section.ends_with(".options"):
+				if str(export_cfg.get_value(section, "name", "")) == "Web" and str(export_cfg.get_value(section, "platform", "")) == "Web":
+					web_preset = section
+		check(web_preset != "", "export presets include the Web platform preset")
+		if web_preset != "":
+			check_eq(str(export_cfg.get_value(web_preset + ".options", "html/custom_html_shell", "")), shell_path, "Web preset uses the custom HTML shell")
+		for token: String in ["$GODOT_PROJECT_NAME", "$GODOT_HEAD_INCLUDE", "$GODOT_CONFIG", "$GODOT_THREADS_ENABLED", "$GODOT_URL"]:
+			check(shell.contains(token), "custom shell keeps the Godot placeholder " + token)
+		check(shell.contains("<script src=\"$GODOT_URL\"></script>"), "custom shell loads the exported engine script")
+		check(shell.contains("<canvas id=\"canvas\"") and shell.contains("new Engine(GODOT_CONFIG)") and shell.contains("engine.startGame("), "custom shell keeps the Godot game canvas and engine start")
+		check(shell.contains("Engine.getMissingFeatures(") and shell.contains("installServiceWorker()"), "custom shell keeps the Godot feature and service worker checks")
+		check(shell.contains("id=\"loading\"") and shell.contains("id=\"loading-progress\"") and shell.contains("role=\"progressbar\"") and shell.contains("id=\"loading-notice\""), "custom shell has the loading overlay, progress bar and notice")
+		check(shell.contains("<h1>SNOWBALL STREET</h1>") and shell.contains("Malicious Compliance Covered in Snow"), "loading overlay shows the game title and subtitle")
+		check(shell.contains("id=\"scene\"") and shell.contains("getContext('2d')") and shell.contains("function drawScene("), "loading overlay draws an animated 2D scene on its own canvas")
+		check(shell.contains("function drawKid(") and shell.contains("function drawSnowball(") and shell.contains("const BALLS = ["), "the scene draws one running kid and snowballs")
+		check(shell.contains("requestAnimationFrame(") and shell.contains("prefers-reduced-motion"), "the scene animates in a frame loop and respects reduced motion")
+		check(shell.contains("onProgress") and shell.contains("setProgress(current / total)"), "Godot download progress drives the loading bar")
+		check(shell.contains("finishLoading") and shell.contains("classList.add('done')") and shell.contains("removeChild(overlayEl)"), "the loading overlay fades out and is removed after the engine starts")
+		check(shell.contains("displayFailureNotice") and shell.contains("classList.add('failed')"), "a load error is shown in the loading overlay")
+		check(not shell.contains("http://") and not shell.contains("https://"), "the shell is self-contained (no external URLs or assets)")
 
 	# -- 1b. TURN relay configuration (tutorial API) ------------------------------
 
@@ -924,8 +959,14 @@ class AcceptanceDriver extends Node:
 		await tap_key(KEY_ESCAPE)
 		await wait(0.1)
 		check(not pause.is_open() and not get_tree().paused, "Escape then closes the pause menu")
+		# The committed project.godot Start action also includes Escape, so Esc
+		# opens the pause menu; a second Esc closes it again.
 		await tap_key(KEY_ESCAPE)
-		check(not pause.is_open(), "Escape alone does not open the pause menu")
+		await wait(0.1)
+		check(pause.is_open(), "Escape opens the pause menu (Start includes Escape)")
+		await tap_key(KEY_ESCAPE)
+		await wait(0.1)
+		check(not pause.is_open() and not get_tree().paused, "Escape closes the pause menu again")
 
 		# Options window from the pause menu.
 		await tap_key(KEY_ENTER)

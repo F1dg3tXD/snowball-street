@@ -15,6 +15,8 @@ run/main_scene="res://menuExamples/scenes/opening/opening.tscn"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="snowball_street"
 config/features=PackedStringArray("4.7", "Forward Plus")
+boot_splash/bg_color=Color(0.14117648, 0.14117648, 0.14117648, 0)
+boot_splash/image="uid://cg3hthayxvsfh"
 config/icon="res://icon.svg"
 
 [autoload]

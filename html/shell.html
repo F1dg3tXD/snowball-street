@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<meta name="theme-color" content="#0b1730">
+		<title>$GODOT_PROJECT_NAME</title>
+		<style>
+:root {
+	--navy: #0b1730;
+	--soft: #cfe3ff;
+	--sunny: #ffd166;
+	--white: #f8fbff;
+	--rose: #ff8fa3;
+	--bar-h: 16px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+html, body {
+	width: 100%;
+	height: 100%;
+}
+
+body {
+	color: var(--white);
+	background-color: var(--navy);
+	background-image:
+		radial-gradient(1100px 520px at 50% 0%, rgba(111, 180, 246, 0.34), rgba(111, 180, 246, 0) 72%),
+		linear-gradient(180deg, #0b1730 0%, #12285a 55%, #0a142b 100%);
+	overflow: hidden;
+	touch-action: none;
+	font-family: "Trebuchet MS", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	-webkit-font-smoothing: antialiased;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+/* ---------- Loading overlay ---------- */
+
+#loading {
+	position: fixed;
+	inset: 0;
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	overflow: hidden;
+	background:
+		radial-gradient(900px 480px at 50% 8%, rgba(111, 180, 246, 0.30), rgba(111, 180, 246, 0) 70%),
+		linear-gradient(180deg, #0b1730 0%, #12285a 55%, #0a142b 100%);
+	opacity: 1;
+	transition: opacity 0.4s ease;
+}
+
+#loading.done {
+	opacity: 0;
+	pointer-events: none;
+}
+
+.loading-inner {
+	width: min(760px, 94vw, 150vh);
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: clamp(8px, 1.6vh, 14px);
+	text-align: center;
+}
+
+.loading-head h1 {
+	margin: 0;
+	font-size: clamp(28px, 5.6vw, 54px);
+	line-height: 1.04;
+	font-weight: 800;
+	letter-spacing: 0.045em;
+	color: var(--white);
+	text-shadow:
+		0.055em 0 0 var(--navy), -0.055em 0 0 var(--navy),
+		0 0.055em 0 var(--navy), 0 -0.055em 0 var(--navy),
+		0.04em 0.04em 0 var(--navy), -0.04em 0.04em 0 var(--navy),
+		0.04em -0.04em 0 var(--navy), -0.04em -0.04em 0 var(--navy),
+		0 0.11em 0 rgba(4, 10, 24, 0.55);
+}
+
+.loading-head .subtitle {
+	margin: clamp(2px, 0.6vh, 6px) 0 0;
+	font-size: clamp(13px, 2.2vw, 21px);
+	font-weight: 700;
+	letter-spacing: 0.01em;
+	color: var(--sunny);
+	text-shadow:
+		0.07em 0 0 var(--navy), -0.07em 0 0 var(--navy),
+		0 0.07em 0 var(--navy), 0 -0.07em 0 var(--navy),
+		0.05em 0.05em 0 var(--navy), -0.05em 0.05em 0 var(--navy),
+		0.05em -0.05em 0 var(--navy), -0.05em -0.05em 0 var(--navy),
+		0 0.12em 0 rgba(4, 10, 24, 0.5);
+}
+
+.scene-frame {
+	position: relative;
+	border-radius: clamp(12px, 2.4vw, 20px);
+	border: 3px solid rgba(159, 216, 255, 0.72);
+	background: #5aa9ff;
+	box-shadow:
+		0 14px 34px rgba(2, 8, 22, 0.55),
+		0 0 0 1px rgba(11, 23, 48, 0.65),
+		inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+	overflow: hidden;
+	line-height: 0;
+}
+
+#scene {
+	display: block;
+	width: 100%;
+	height: auto;
+	aspect-ratio: 1000 / 340;
+}
+
+.loading-progress {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: clamp(2px, 0.8vh, 8px);
+	padding: 0 clamp(2px, 1vw, 10px);
+}
+
+.progress-labels {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	font-size: clamp(12px, 1.9vw, 16px);
+	font-weight: 700;
+	letter-spacing: 0.14em;
+	color: var(--soft);
+	text-shadow: 0 2px 0 rgba(4, 10, 24, 0.55);
+}
+
+#loading-status {
+	text-transform: uppercase;
+}
+
+#loading-percent {
+	color: var(--white);
+	font-variant-numeric: tabular-nums;
+	letter-spacing: 0.05em;
+}
+
+.progress-track {
+	position: relative;
+	height: var(--bar-h);
+	border-radius: 999px;
+	background: rgba(6, 14, 34, 0.88);
+	border: 2px solid rgba(159, 216, 255, 0.72);
+	box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(2, 8, 22, 0.35);
+}
+
+.progress-fill {
+	position: absolute;
+	left: 0;
+	top: 50%;
+	transform: translateY(-50%);
+	height: calc(100% - 2px);
+	width: 0%;
+	border-radius: 999px;
+	background: linear-gradient(180deg, #ffe08a 0%, #ffd166 55%, #f3b53f 100%);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+	transition: width 0.18s linear;
+}
+
+/* The little snowball that leads the loading bar. */
+.progress-fill::after {
+	content: "";
+	position: absolute;
+	right: -2px;
+	top: 50%;
+	width: calc(var(--bar-h) + 8px);
+	height: calc(var(--bar-h) + 8px);
+	transform: translate(35%, -50%);
+	border-radius: 50%;
+	background: radial-gradient(circle at 36% 32%, #ffffff 0%, #f3f8ff 55%, #cfdff2 100%);
+	border: 2.5px solid #17346b;
+	box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+}
+
+.loading-progress.indeterminate .progress-fill {
+	width: 24% !important;
+	transition: none;
+	animation: bar-slide 1.15s ease-in-out infinite alternate;
+}
+
+/* Slides inside the track, with the snowball leading the strip. */
+@keyframes bar-slide {
+	0% {
+		left: 0%;
+	}
+	100% {
+		left: 72%;
+	}
+}
+
+#loading-notice {
+	display: none;
+	margin: 2px auto 0;
+	padding: 12px 16px;
+	max-width: 640px;
+	border-radius: 12px;
+	border: 1px solid var(--rose);
+	background: rgba(91, 57, 67, 0.92);
+	color: #ffe3e8;
+	font-size: clamp(12px, 1.8vw, 15px);
+	line-height: 1.45;
+	text-align: center;
+	white-space: pre-line;
+	word-break: break-word;
+}
+
+#loading.failed .loading-progress {
+	display: none;
+}
+
+#loading.failed #loading-notice {
+	display: block;
+}
+
+#loading.failed .scene-frame {
+	filter: saturate(0.55) brightness(0.78);
+}
+
+.noscript-note {
+	position: fixed;
+	inset: 0;
+	z-index: 30;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	text-align: center;
+	font-size: 18px;
+	line-height: 1.5;
+	background: #0b1730;
+	color: #f8fbff;
+}
+
+@media (max-width: 520px) {
+	:root {
+		--bar-h: 13px;
+	}
+	.loading-inner {
+		width: 96vw;
+		gap: 8px;
+	}
+	.progress-labels {
+		letter-spacing: 0.08em;
+	}
+}
+
+@media (max-height: 460px) {
+	.loading-head .subtitle {
+		display: none;
+	}
+	.loading-inner {
+		width: min(640px, 90vw, 140vh);
+		gap: 6px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	#loading {
+		transition: none;
+	}
+	.progress-fill {
+		transition: none;
+	}
+	.loading-progress.indeterminate .progress-fill {
+		animation: none;
+		left: 24%;
+	}
+}
+		</style>
+		$GODOT_HEAD_INCLUDE
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			<div class="noscript-note">Snowball Street needs JavaScript to run in your browser. Turn JavaScript on, then reload the page.</div>
+		</noscript>
+
+		<div id="loading">
+			<div class="loading-inner">
+				<header class="loading-head">
+					<h1>SNOWBALL STREET</h1>
+					<p class="subtitle">Malicious Compliance Covered in Snow</p>
+				</header>
+				<div class="scene-frame">
+					<canvas id="scene" aria-hidden="true"></canvas>
+				</div>
+				<div class="loading-progress indeterminate" id="loading-progress">
+					<div class="progress-labels">
+						<span id="loading-status" role="status" aria-live="polite">LOADING</span>
+						<span id="loading-percent" aria-hidden="true">…</span>
+					</div>
+					<div class="progress-track" id="loading-track" role="progressbar" aria-label="Loading Snowball Street" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+						<div class="progress-fill" id="loading-fill"></div>
+					</div>
+				</div>
+				<div id="loading-notice" role="alert"></div>
+			</div>
+		</div>
+
+		<script src="$GODOT_URL"></script>
+		<script>
+const GODOT_CONFIG = $GODOT_CONFIG;
+const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+
+(function () {
+	'use strict';
+
+	const overlayEl = document.getElementById('loading');
+	const progressWrap = document.getElementById('loading-progress');
+	const trackEl = document.getElementById('loading-track');
+	const fillEl = document.getElementById('loading-fill');
+	const percentEl = document.getElementById('loading-percent');
+	const statusEl = document.getElementById('loading-status');
+	const noticeEl = document.getElementById('loading-notice');
+	const sceneEl = document.getElementById('scene');
+
+	// ------------------------------------------------------------------
+	// Loading scene: one kid runs down a snowy street while snowballs
+	// fly past him. The whole picture is a pure function of time, so it
+	// stays smooth, stops with the tab and can be drawn as one still
+	// frame when the visitor prefers reduced motion.
+	// ------------------------------------------------------------------
+
+	const TAU = Math.PI * 2;
+	const VIEW_W = 1000;
+	const VIEW_H = 340;
+	const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+	function hash(n) {
+		const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+		return s - Math.floor(s);
+	}
+
+	function clamp01(v) {
+		return v < 0 ? 0 : (v > 1 ? 1 : v);
+	}
+
+	function roundRect(ctx, x, y, w, h, r) {
+		const rr = Math.min(r, w * 0.5, h * 0.5);
+		ctx.beginPath();
+		ctx.moveTo(x + rr, y);
+		ctx.lineTo(x + w - rr, y);
+		ctx.arcTo(x + w, y, x + w, y + rr, rr);
+		ctx.lineTo(x + w, y + h - rr);
+		ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+		ctx.lineTo(x + rr, y + h);
+		ctx.arcTo(x, y + h, x, y + h - rr, rr);
+		ctx.lineTo(x, y + rr);
+		ctx.arcTo(x, y, x + rr, y, rr);
+		ctx.closePath();
+	}
+
+	const FLAKES = [];
+	for (let i = 0; i < 44; i++) {
+		FLAKES.push({
+			x: hash(i + 1) * 1040,
+			y: hash(i + 101) * (VIEW_H + 30),
+			r: 1.2 + hash(i + 201) * 2.2,
+			v: 16 + hash(i + 301) * 30,
+			drift: 6 + hash(i + 401) * 16,
+			phase: hash(i + 501) * TAU,
+			alpha: 0.35 + hash(i + 601) * 0.5,
+		});
+	}
+
+	// Snowballs come from behind the runner (the left edge) and pass him.
+	// u runs from 0 at the left edge to 1 at the right edge. "front" balls
+	// pass in front of the kid, the others pass behind him.
+	const BALLS = [
+		{ period: 2.35, offset: 0.35, front: false, y0: 134, y1: 310, arc: 40, r: 13, spin: 1.1 },
+		{ period: 1.85, offset: 1.20, front: true, y0: 318, y1: 268, arc: 18, r: 13, spin: -1.3 },
+		{ period: 2.70, offset: 0.05, front: false, y0: 58, y1: 170, arc: 30, r: 11, spin: 0.9 },
+		{ period: 2.10, offset: 1.75, front: false, y0: 240, y1: 325, arc: 16, r: 14, spin: -1.0 },
+		{ period: 3.10, offset: 2.50, front: true, y0: 205, y1: 105, arc: 24, r: 10.5, spin: 0.8 },
+	];
+
+	function ballPos(b, u) {
+		return {
+			x: -45 + u * (VIEW_W + 90),
+			y: b.y0 + (b.y1 - b.y0) * u - b.arc * 4 * u * (1 - u),
+		};
+	}
+
+	function drawSky(ctx, t) {
+		const sky = ctx.createLinearGradient(0, 0, 0, 260);
+		sky.addColorStop(0, '#2f7ad6');
+		sky.addColorStop(0.52, '#66adf5');
+		sky.addColorStop(1, '#d8edff');
+		ctx.fillStyle = sky;
+		ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+		// Low winter sun.
+		const sx = 846;
+		const sy = 64;
+		const glow = ctx.createRadialGradient(sx, sy, 8, sx, sy, 92);
+		glow.addColorStop(0, 'rgba(255, 245, 205, 0.85)');
+		glow.addColorStop(0.35, 'rgba(255, 243, 196, 0.30)');
+		glow.addColorStop(1, 'rgba(255, 243, 196, 0)');
+		ctx.fillStyle = glow;
+		ctx.beginPath();
+		ctx.arc(sx, sy, 92, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#fff3c4';
+		ctx.beginPath();
+		ctx.arc(sx, sy, 24, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+		ctx.beginPath();
+		ctx.arc(sx - 6, sy - 6, 12, 0, TAU);
+		ctx.fill();
+
+		// Soft clouds drifting slowly.
+		ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+		for (let i = 0; i < 3; i++) {
+			const cx = ((i * 430 + 140 - t * 9) % (VIEW_W + 260) + (VIEW_W + 260)) % (VIEW_W + 260) - 130;
+			const cy = 44 + i * 34;
+			const s = 0.8 + i * 0.22;
+			ctx.beginPath();
+			ctx.arc(cx, cy, 20 * s, 0, TAU);
+			ctx.arc(cx + 26 * s, cy - 8 * s, 24 * s, 0, TAU);
+			ctx.arc(cx + 58 * s, cy, 19 * s, 0, TAU);
+			ctx.arc(cx + 28 * s, cy + 9 * s, 23 * s, 0, TAU);
+			ctx.fill();
+		}
+	}
+
+	function drawHills(ctx, t) {
+		const layers = [
+			{ offset: t * 9, base: 228, amp: 17, color: '#b9d6f5', phase: 0.3, k: 0.0052 },
+			{ offset: t * 18, base: 242, amp: 13, color: '#d4e8fc', phase: 2.2, k: 0.0074 },
+		];
+		for (const layer of layers) {
+			ctx.fillStyle = layer.color;
+			ctx.beginPath();
+			ctx.moveTo(0, VIEW_H);
+			for (let x = 0; x <= VIEW_W; x += 25) {
+				const u = (x + layer.offset) * layer.k + layer.phase;
+				const y = layer.base - Math.sin(u) * layer.amp - Math.sin(u * 2.1 + 1.3) * layer.amp * 0.35;
+				ctx.lineTo(x, y);
+			}
+			ctx.lineTo(VIEW_W, VIEW_H);
+			ctx.closePath();
+			ctx.fill();
+		}
+	}
+
+	const HOUSE_COLORS = ['#a8e4d8', '#ffe08a', '#f7c9d3', '#bcd6ff', '#c9b8f5'];
+
+	function drawHouse(ctx, x, baseY, w, h, n) {
+		const top = baseY - h;
+		const body = HOUSE_COLORS[((n % HOUSE_COLORS.length) + HOUSE_COLORS.length) % HOUSE_COLORS.length];
+		const roofPeak = 34 + hash(n * 3.7 + 2) * 10;
+
+		// Soft shadow on the snow.
+		ctx.fillStyle = 'rgba(45, 80, 135, 0.12)';
+		ctx.beginPath();
+		ctx.ellipse(x + w * 0.5, baseY + 2, w * 0.56, 8, 0, 0, TAU);
+		ctx.fill();
+
+		// Walls and a darker base strip for depth.
+		ctx.fillStyle = body;
+		roundRect(ctx, x, top, w, h, 5);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(40, 70, 125, 0.10)';
+		roundRect(ctx, x, baseY - 12, w, 12, 5);
+		ctx.fill();
+
+		// Chimney behind the roof snow.
+		const chX = x + w * 0.68;
+		ctx.fillStyle = '#b7654a';
+		ctx.fillRect(chX, top - roofPeak * 0.72, 13, roofPeak * 0.8);
+		ctx.fillStyle = 'rgba(90, 40, 28, 0.25)';
+		ctx.fillRect(chX + 8, top - roofPeak * 0.72, 5, roofPeak * 0.8);
+		ctx.fillStyle = '#fafcff';
+		roundRect(ctx, chX - 3, top - roofPeak * 0.72 - 7, 19, 9, 4);
+		ctx.fill();
+
+		// Snowy roof: shaded slab first, then the white snow on top.
+		ctx.fillStyle = '#c3d8ef';
+		ctx.beginPath();
+		ctx.moveTo(x - 12, top + 8);
+		ctx.lineTo(x + w * 0.5, top - roofPeak + 6);
+		ctx.lineTo(x + w + 12, top + 8);
+		ctx.closePath();
+		ctx.fill();
+		ctx.fillStyle = '#fafcff';
+		ctx.beginPath();
+		ctx.moveTo(x - 10, top + 3);
+		ctx.lineTo(x + w * 0.5, top - roofPeak);
+		ctx.lineTo(x + w + 10, top + 3);
+		ctx.closePath();
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+		ctx.lineWidth = 2.5;
+		ctx.lineCap = 'round';
+		ctx.beginPath();
+		ctx.moveTo(x - 6, top + 1);
+		ctx.lineTo(x + w * 0.5, top - roofPeak + 5);
+		ctx.stroke();
+
+		// Warm windows on both sides.
+		const winY = top + 22;
+		const winH = 24;
+		const winW = 21;
+		const winXs = [x + 14, x + w - 14 - winW];
+		for (let k = 0; k < 2; k++) {
+			const wx = winXs[k];
+			if (wx + winW > x + w - 8) {
+				continue;
+			}
+			ctx.fillStyle = '#fbfdff';
+			roundRect(ctx, wx - 3, winY - 3, winW + 6, winH + 6, 5);
+			ctx.fill();
+			ctx.fillStyle = '#ffd98a';
+			roundRect(ctx, wx, winY, winW, winH, 3);
+			ctx.fill();
+			ctx.strokeStyle = '#fbfdff';
+			ctx.lineWidth = 2;
+			ctx.beginPath();
+			ctx.moveTo(wx + winW * 0.5, winY);
+			ctx.lineTo(wx + winW * 0.5, winY + winH);
+			ctx.moveTo(wx, winY + winH * 0.5);
+			ctx.lineTo(wx + winW, winY + winH * 0.5);
+			ctx.stroke();
+		}
+
+		// Door with a snowy step.
+		const doorW = 24;
+		const doorH = 34;
+		const dx = x + w * 0.5 - doorW * 0.5;
+		ctx.fillStyle = (n % 2 === 0) ? '#5f83bd' : '#c27a55';
+		roundRect(ctx, dx, baseY - doorH - 3, doorW, doorH, 10);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(30, 50, 95, 0.18)';
+		roundRect(ctx, dx, baseY - doorH - 3, doorW, 8, 4);
+		ctx.fill();
+		ctx.fillStyle = '#ffd166';
+		ctx.beginPath();
+		ctx.arc(dx + doorW - 6, baseY - doorH * 0.5 - 2, 2.3, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#f8fbff';
+		roundRect(ctx, dx - 5, baseY - 6, doorW + 10, 8, 4);
+		ctx.fill();
+	}
+
+	function drawPineTier(ctx, cx, topY, halfW, tierH, green) {
+		ctx.fillStyle = green;
+		ctx.beginPath();
+		ctx.moveTo(cx, topY);
+		ctx.lineTo(cx + halfW, topY + tierH);
+		ctx.quadraticCurveTo(cx, topY + tierH - 5, cx - halfW, topY + tierH);
+		ctx.closePath();
+		ctx.fill();
+		// Snow cap on the upper half of the tier.
+		const cut = topY + tierH * 0.46;
+		const hw = halfW * 0.5 + 2;
+		ctx.fillStyle = '#f8fbff';
+		ctx.beginPath();
+		ctx.moveTo(cx, topY - 1.5);
+		ctx.lineTo(cx + hw, cut);
+		ctx.quadraticCurveTo(cx + hw * 0.45, cut - 5.5, cx, cut + 2.5);
+		ctx.quadraticCurveTo(cx - hw * 0.45, cut + 7, cx - hw, cut + 2.5);
+		ctx.closePath();
+		ctx.fill();
+	}
+
+	function drawPine(ctx, x, baseY, h, s) {
+		ctx.fillStyle = '#8a5a3c';
+		roundRect(ctx, x - 5 * s, baseY - 18 * s, 10 * s, 20 * s, 3);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(60, 32, 18, 0.25)';
+		roundRect(ctx, x + 1 * s, baseY - 18 * s, 4 * s, 20 * s, 2);
+		ctx.fill();
+		const tierH = h * 0.44;
+		const tiers = [
+			{ top: baseY - h + h * 0.50, hw: 39 * s, color: '#2e9a7c' },
+			{ top: baseY - h + h * 0.27, hw: 30 * s, color: '#37a98a' },
+			{ top: baseY - h, hw: 21 * s, color: '#43b997' },
+		];
+		for (const tier of tiers) {
+			drawPineTier(ctx, x, tier.top, tier.hw, tierH, tier.color);
+		}
+		ctx.fillStyle = '#f8fbff';
+		ctx.beginPath();
+		ctx.arc(x, baseY - h, 4.2 * s, 0, TAU);
+		ctx.fill();
+	}
+
+	function drawStreet(ctx, t) {
+		const YARD_TOP = 232;
+		const WALK_TOP = 252;
+		const CURB_TOP = 276;
+		const ROAD_TOP = 282;
+		const HOUSE_BASE = 238;
+		const PINE_BASE = 246;
+
+		// Snowy yard behind the sidewalk.
+		ctx.fillStyle = '#eef6ff';
+		ctx.fillRect(0, YARD_TOP, VIEW_W, WALK_TOP - YARD_TOP + 2);
+
+		// Houses, far layer.
+		const houseSpacing = 236;
+		const houseScroll = t * 58;
+		const houseBase = Math.floor(houseScroll / houseSpacing);
+		const houseShift = houseScroll - houseBase * houseSpacing;
+		for (let i = -1; i <= 5; i++) {
+			const n = i + houseBase;
+			const w = 142 + hash(n * 3.1 + 5) * 18;
+			const h = 112 + hash(n * 5.3 + 7) * 24;
+			const x = i * houseSpacing - houseShift - 22;
+			drawHouse(ctx, x, HOUSE_BASE, w, h, n);
+		}
+
+		// Snowy pines between the houses.
+		const pineSpacing = 310;
+		const pineScroll = t * 74;
+		const pineBase = Math.floor(pineScroll / pineSpacing);
+		for (let i = 0; i < 6; i++) {
+			const n = pineBase + i - 1;
+			const s = 0.86 + hash(n * 7.7 + 11) * 0.3;
+			const h = (118 + hash(n * 9.1 + 13) * 24) * s;
+			const x = n * pineSpacing - pineScroll + 40 + hash(n * 4.3 + 17) * 130;
+			drawPine(ctx, x, PINE_BASE, h, s);
+		}
+
+		// Snow lumps piled on the sidewalk edge.
+		const lumpSpacing = 118;
+		const lumpScroll = t * 95;
+		const lumpBase = Math.floor(lumpScroll / lumpSpacing);
+		for (let i = 0; i < 10; i++) {
+			const n = lumpBase + i - 1;
+			const r = 8 + hash(n * 2.3 + 31) * 8;
+			const x = n * lumpSpacing - lumpScroll + hash(n * 5.9 + 37) * 60;
+			ctx.fillStyle = '#d7e7f8';
+			ctx.beginPath();
+			ctx.arc(x, WALK_TOP + 3, r + 2, Math.PI, 0);
+			ctx.closePath();
+			ctx.fill();
+			ctx.fillStyle = '#f8fbff';
+			ctx.beginPath();
+			ctx.arc(x, WALK_TOP + 1, r, Math.PI, 0);
+			ctx.closePath();
+			ctx.fill();
+		}
+
+		// Sidewalk with seams.
+		ctx.fillStyle = '#e6edf5';
+		ctx.fillRect(0, WALK_TOP, VIEW_W, CURB_TOP - WALK_TOP);
+		ctx.fillStyle = '#ffffff';
+		ctx.fillRect(0, WALK_TOP, VIEW_W, 3);
+		ctx.fillStyle = 'rgba(150, 170, 198, 0.55)';
+		const seamSpacing = 96;
+		const seamShift = lumpScroll % seamSpacing;
+		for (let x = -seamShift; x < VIEW_W; x += seamSpacing) {
+			ctx.fillRect(x, WALK_TOP + 4, 2, CURB_TOP - WALK_TOP - 6);
+		}
+
+		// Curb.
+		ctx.fillStyle = '#a3b4c8';
+		ctx.fillRect(0, CURB_TOP, VIEW_W, ROAD_TOP - CURB_TOP);
+		ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+		ctx.fillRect(0, CURB_TOP, VIEW_W, 1.5);
+		ctx.fillStyle = 'rgba(70, 95, 130, 0.35)';
+		ctx.fillRect(0, ROAD_TOP - 2, VIEW_W, 2);
+
+		// Road, snow line and yellow lane dashes.
+		const road = ctx.createLinearGradient(0, ROAD_TOP, 0, VIEW_H);
+		road.addColorStop(0, '#b9cbe0');
+		road.addColorStop(1, '#a6bad3');
+		ctx.fillStyle = road;
+		ctx.fillRect(0, ROAD_TOP, VIEW_W, VIEW_H - ROAD_TOP);
+		ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+		ctx.fillRect(0, ROAD_TOP, VIEW_W, 2);
+		const dashSpacing = 118;
+		const dashW = 56;
+		const dashShift = (t * 185) % dashSpacing;
+		ctx.fillStyle = '#ffd166';
+		for (let x = -dashShift; x < VIEW_W + dashSpacing; x += dashSpacing) {
+			roundRect(ctx, x, 306, dashW, 7, 3.5);
+			ctx.fill();
+		}
+	}
+
+	function drawSnowball(ctx, b, u) {
+		if (u <= 0 || u >= 1) {
+			return;
+		}
+		const p = ballPos(b, u);
+
+		// Snowy trail left behind the ball.
+		for (let k = 1; k <= 8; k++) {
+			const uu = u - k * 0.011;
+			if (uu < 0) {
+				break;
+			}
+			const tp = ballPos(b, uu);
+			ctx.globalAlpha = 0.40 * (1 - k / 9);
+			ctx.fillStyle = '#ffffff';
+			ctx.beginPath();
+			ctx.arc(tp.x + (hash(k * 7 + b.offset) - 0.5) * 6, tp.y + (hash(k * 3 + b.offset) - 0.5) * 6, b.r * (0.70 - k * 0.062), 0, TAU);
+			ctx.fill();
+		}
+		ctx.globalAlpha = 1;
+
+		// Speed lines behind the ball show the throw.
+		ctx.strokeStyle = '#ffffff';
+		ctx.lineWidth = 2.4;
+		ctx.lineCap = 'round';
+		for (let k = 0; k < 3; k++) {
+			const ly = p.y + (k - 1) * b.r * 0.55;
+			const len = b.r * (k === 1 ? 2.0 : 1.1);
+			ctx.globalAlpha = 0.62 - Math.abs(k - 1) * 0.14;
+			ctx.beginPath();
+			ctx.moveTo(p.x - b.r * 1.18 - len, ly);
+			ctx.lineTo(p.x - b.r * 1.12, ly);
+			ctx.stroke();
+		}
+		ctx.globalAlpha = 1;
+
+		// The snowball itself.
+		ctx.save();
+		ctx.translate(p.x, p.y);
+		ctx.rotate(u * b.spin * TAU);
+		ctx.beginPath();
+		ctx.arc(0, 0, b.r, 0, TAU);
+		ctx.fillStyle = '#f8fbff';
+		ctx.fill();
+		ctx.save();
+		ctx.clip();
+		ctx.fillStyle = 'rgba(190, 210, 236, 0.85)';
+		ctx.beginPath();
+		ctx.arc(-b.r * 0.35, b.r * 0.42, b.r * 0.72, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(150, 178, 214, 0.9)';
+		const speckles = [[0.1, 0.15], [-0.4, -0.25], [0.45, 0.2]];
+		for (const s of speckles) {
+			ctx.beginPath();
+			ctx.arc(s[0] * b.r, s[1] * b.r, Math.max(1, b.r * 0.09), 0, TAU);
+			ctx.fill();
+		}
+		ctx.restore();
+		ctx.lineWidth = 2;
+		ctx.strokeStyle = 'rgba(35, 58, 105, 0.55)';
+		ctx.beginPath();
+		ctx.arc(0, 0, b.r, 0, TAU);
+		ctx.stroke();
+		ctx.restore();
+	}
+
+	function drawLeg(ctx, cx, hipY, groundY, s, color, bootColor) {
+		const fx = cx + Math.cos(s) * 27;
+		const lift = Math.max(0, -Math.sin(s)) * 23;
+		const fy = groundY - lift - 9;
+		const bend = 12 + lift * 0.6;
+		const mx = (cx + fx) * 0.5 + bend;
+		const my = (hipY + fy) * 0.5 - lift * 0.15;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		ctx.strokeStyle = color;
+		ctx.lineWidth = 11;
+		ctx.beginPath();
+		ctx.moveTo(cx, hipY);
+		ctx.quadraticCurveTo(mx, my, fx, fy);
+		ctx.stroke();
+		ctx.save();
+		ctx.translate(fx, fy);
+		ctx.rotate(-lift * 0.018 + (Math.sin(s) < 0 ? -0.12 : 0.04));
+		ctx.fillStyle = bootColor;
+		ctx.beginPath();
+		ctx.ellipse(3.5, 1.5, 11, 6.2, 0, 0, TAU);
+		ctx.fill();
+		ctx.restore();
+	}
+
+	function strokePolyline(ctx, pts, color, width, yOffset) {
+		ctx.strokeStyle = color;
+		ctx.lineWidth = width;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		ctx.beginPath();
+		for (let i = 0; i < pts.length; i++) {
+			if (i === 0) {
+				ctx.moveTo(pts[i][0], pts[i][1] + yOffset);
+			} else {
+				ctx.lineTo(pts[i][0], pts[i][1] + yOffset);
+			}
+		}
+		ctx.stroke();
+	}
+
+	function drawArm(ctx, swing, sleeve, sleeveEdge, mitten) {
+		const ua = swing * 0.95;
+		const ex = 2 + Math.sin(ua) * 15;
+		const ey = -31 + Math.cos(ua) * 15;
+		const fa = ua + 1.3;
+		const hx = ex + Math.sin(fa) * 13;
+		const hy = ey + Math.cos(fa) * 13;
+		const pts = [[2, -31], [ex, ey], [hx, hy]];
+		strokePolyline(ctx, pts, sleeveEdge, 12, 0);
+		strokePolyline(ctx, pts, sleeve, 8.5, 0);
+		ctx.fillStyle = mitten;
+		ctx.beginPath();
+		ctx.arc(hx, hy, 5.6, 0, TAU);
+		ctx.fill();
+	}
+
+	function drawScarfTail(ctx, t) {
+		const pts = [];
+		for (let i = 0; i <= 6; i++) {
+			const px = -8 - i * 7.5;
+			const py = -41 + i * 1.7 + Math.sin(t * 11 - i * 1.05) * (1.1 + i * 1.15);
+			pts.push([px, py]);
+		}
+		strokePolyline(ctx, pts, '#d99f33', 8, 2.4);
+		strokePolyline(ctx, pts, '#ffd166', 6, 0);
+		// Fringe at the tip.
+		const end = pts[pts.length - 1];
+		ctx.strokeStyle = '#ffd166';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.moveTo(end[0], end[1]);
+		ctx.lineTo(end[0] - 5.5, end[1] - 2.5);
+		ctx.moveTo(end[0], end[1] + 1);
+		ctx.lineTo(end[0] - 5.5, end[1] + 2);
+		ctx.stroke();
+	}
+
+	function drawKid(ctx, t) {
+		const ground = 322;
+		const cx = 322;
+		const ph = t * 9.8;
+		const lift = Math.abs(Math.sin(ph)) * 5 - 1;
+		const hipY = ground - lift - 40;
+
+		// Shadow on the road.
+		ctx.fillStyle = 'rgba(24, 44, 84, 0.22)';
+		ctx.beginPath();
+		ctx.ellipse(cx + 4, ground + 3, 36 - lift * 1.5, 7, 0, 0, TAU);
+		ctx.fill();
+
+		// Snow kicked up behind each step.
+		const step = (t * 3.12) % 1;
+		ctx.fillStyle = '#ffffff';
+		for (let k = 0; k < 3; k++) {
+			ctx.globalAlpha = 0.85 * (1 - step) * (1 - k * 0.2);
+			ctx.beginPath();
+			ctx.arc(cx - 16 - step * (24 + k * 10), ground - 3 - step * (10 + k * 5) - k * 2, (4.4 - k * 0.9) * (1 - step * 0.5), 0, TAU);
+			ctx.fill();
+		}
+		ctx.globalAlpha = 1;
+
+		// Legs: far leg first, near leg on top.
+		drawLeg(ctx, cx, hipY, ground, ph + Math.PI, '#243352', '#17233c');
+		drawLeg(ctx, cx, hipY, ground, ph, '#2e3f63', '#1f2d49');
+
+		ctx.save();
+		ctx.translate(cx, hipY);
+		ctx.rotate(0.055);
+
+		// Far arm (behind the coat, swings opposite the near arm).
+		drawArm(ctx, Math.cos(ph) * 0.95, '#c22e3b', '#8f1c29', '#e6d9c6');
+
+		// Red coat with cream zipper and buttons.
+		const coat = ctx.createLinearGradient(0, -42, 0, 2);
+		coat.addColorStop(0, '#f04e5b');
+		coat.addColorStop(1, '#cf2c3b');
+		ctx.fillStyle = coat;
+		roundRect(ctx, -19, -40, 39, 42, 15);
+		ctx.fill();
+		ctx.strokeStyle = '#fff4e6';
+		ctx.lineWidth = 2.4;
+		ctx.lineCap = 'round';
+		ctx.beginPath();
+		ctx.moveTo(5, -33);
+		ctx.lineTo(5, -5);
+		ctx.stroke();
+		ctx.fillStyle = '#fff4e6';
+		ctx.beginPath();
+		ctx.arc(5, -27, 2.3, 0, TAU);
+		ctx.fill();
+		ctx.beginPath();
+		ctx.arc(5, -16, 2.3, 0, TAU);
+		ctx.fill();
+
+		// Scarf tail and wrap.
+		drawScarfTail(ctx, t);
+		ctx.fillStyle = '#ffd166';
+		roundRect(ctx, -12, -46, 31, 12, 6);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(190, 128, 28, 0.35)';
+		roundRect(ctx, -12, -38, 31, 4, 2);
+		ctx.fill();
+
+		// Head.
+		ctx.fillStyle = '#f6c8a8';
+		ctx.beginPath();
+		ctx.arc(7, -57, 17, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#e8b48f';
+		ctx.beginPath();
+		ctx.arc(-7, -56, 4.2, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(240, 154, 138, 0.8)';
+		ctx.beginPath();
+		ctx.arc(14, -51, 4.4, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#f0b392';
+		ctx.beginPath();
+		ctx.arc(23, -55.5, 3.4, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#1f2937';
+		ctx.beginPath();
+		ctx.ellipse(15, -60, 2.5, 3.3, 0, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#ffffff';
+		ctx.beginPath();
+		ctx.arc(16, -61.2, 0.95, 0, TAU);
+		ctx.fill();
+		ctx.strokeStyle = '#7a4a2a';
+		ctx.lineWidth = 2;
+		ctx.lineCap = 'round';
+		ctx.beginPath();
+		ctx.moveTo(10.5, -66.5);
+		ctx.lineTo(19, -65);
+		ctx.stroke();
+		ctx.fillStyle = '#8c3b3b';
+		ctx.beginPath();
+		ctx.ellipse(16.5, -49.5, 2.6, 2.1, 0, 0, TAU);
+		ctx.fill();
+
+		// Winter hat: navy dome, cream brim and pom-pom.
+		const hat = ctx.createLinearGradient(0, -89, 0, -70);
+		hat.addColorStop(0, '#2b51b0');
+		hat.addColorStop(1, '#1c3a82');
+		ctx.fillStyle = hat;
+		ctx.beginPath();
+		ctx.arc(7, -72, 17, Math.PI, 0);
+		ctx.closePath();
+		ctx.fill();
+		ctx.fillStyle = '#fff4e6';
+		roundRect(ctx, -12, -75, 38, 9.5, 4.7);
+		ctx.fill();
+		ctx.fillStyle = 'rgba(160, 130, 95, 0.28)';
+		roundRect(ctx, -12, -69.5, 38, 3.6, 1.8);
+		ctx.fill();
+		const pomY = -92 + Math.sin(ph * 2 + 0.5) * 1.8;
+		ctx.fillStyle = '#e3d5c2';
+		ctx.beginPath();
+		ctx.arc(7, pomY, 6.2, 0, TAU);
+		ctx.fill();
+		ctx.fillStyle = '#fff4e6';
+		ctx.beginPath();
+		ctx.arc(6.2, pomY - 0.9, 5.2, 0, TAU);
+		ctx.fill();
+
+		// Near arm swings in front of the coat.
+		drawArm(ctx, -Math.cos(ph) * 0.95, '#e63946', '#a92432', '#fff4e6');
+
+		ctx.restore();
+	}
+
+	function drawFlakes(ctx, t) {
+		ctx.fillStyle = '#ffffff';
+		for (const f of FLAKES) {
+			const fy = ((f.y + t * f.v) % (VIEW_H + 30)) - 15;
+			const fx = (((f.x + Math.sin(t * 0.9 + f.phase) * f.drift - t * 16) % 1040) + 1040) % 1040 - 20;
+			ctx.globalAlpha = f.alpha;
+			ctx.beginPath();
+			ctx.arc(fx, fy, f.r, 0, TAU);
+			ctx.fill();
+		}
+		ctx.globalAlpha = 1;
+	}
+
+	function drawScene(ctx, t) {
+		drawSky(ctx, t);
+		drawHills(ctx, t);
+		drawStreet(ctx, t);
+		for (const b of BALLS) {
+			if (!b.front) {
+				drawSnowball(ctx, b, ((t + b.offset) % b.period) / b.period);
+			}
+		}
+		drawKid(ctx, t);
+		for (const b of BALLS) {
+			if (b.front) {
+				drawSnowball(ctx, b, ((t + b.offset) % b.period) / b.period);
+			}
+		}
+		drawFlakes(ctx, t);
+	}
+
+	// ------------------------------------------------------------------
+	// Canvas sizing and the animation loop.
+	// ------------------------------------------------------------------
+
+	let sceneCtx = null;
+	let rafId = 0;
+	let animStart = 0;
+
+	function resizeScene() {
+		if (!sceneEl || !sceneCtx) {
+			return;
+		}
+		const cssW = sceneEl.clientWidth || 640;
+		const cssH = sceneEl.clientHeight || Math.round(cssW * VIEW_H / VIEW_W);
+		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		const w = Math.max(1, Math.round(cssW * dpr));
+		const h = Math.max(1, Math.round(cssH * dpr));
+		if (sceneEl.width !== w) {
+			sceneEl.width = w;
+		}
+		if (sceneEl.height !== h) {
+			sceneEl.height = h;
+		}
+	}
+
+	function renderScene(t) {
+		if (!sceneCtx) {
+			return;
+		}
+		const sx = sceneEl.width / VIEW_W;
+		const sy = sceneEl.height / VIEW_H;
+		sceneCtx.setTransform(sx, 0, 0, sy, 0, 0);
+		sceneCtx.clearRect(0, 0, VIEW_W, VIEW_H);
+		drawScene(sceneCtx, t);
+	}
+
+	function startScene() {
+		if (!sceneEl) {
+			return;
+		}
+		try {
+			sceneCtx = sceneEl.getContext('2d');
+		} catch (err) {
+			sceneCtx = null;
+		}
+		if (!sceneCtx) {
+			return;
+		}
+		resizeScene();
+		if (reduceMotion) {
+			// One still frame; redraw it when the card gets a new pixel size.
+			const redraw = function () {
+				resizeScene();
+				renderScene(0.85);
+			};
+			renderScene(0.85);
+			if (window.ResizeObserver) {
+				const observer = new ResizeObserver(redraw);
+				observer.observe(sceneEl);
+			} else {
+				window.addEventListener('resize', redraw);
+			}
+			return;
+		}
+		if (window.ResizeObserver) {
+			const observer = new ResizeObserver(function () {
+				resizeScene();
+			});
+			observer.observe(sceneEl);
+		} else {
+			window.addEventListener('resize', resizeScene);
+		}
+		const tick = function (now) {
+			if (animStart === 0) {
+				animStart = now;
+			}
+			renderScene((now - animStart) / 1000);
+			rafId = window.requestAnimationFrame(tick);
+		};
+		rafId = window.requestAnimationFrame(tick);
+	}
+
+	function stopScene() {
+		if (rafId) {
+			window.cancelAnimationFrame(rafId);
+			rafId = 0;
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// Progress bar, error notice and the fade-out.
+	// ------------------------------------------------------------------
+
+	function setProgress(fraction) {
+		if (fraction === null) {
+			progressWrap.classList.add('indeterminate');
+			percentEl.textContent = '…';
+			trackEl.removeAttribute('aria-valuenow');
+			return;
+		}
+		const f = clamp01(fraction);
+		const pct = Math.round(f * 100);
+		progressWrap.classList.remove('indeterminate');
+		fillEl.style.width = (f * 100).toFixed(1) + '%';
+		percentEl.textContent = pct + '%';
+		trackEl.setAttribute('aria-valuenow', String(pct));
+	}
+
+	function finishLoading() {
+		stopScene();
+		setProgress(1);
+		statusEl.textContent = 'READY';
+		overlayEl.classList.add('done');
+		window.setTimeout(function () {
+			if (overlayEl.parentNode) {
+				overlayEl.parentNode.removeChild(overlayEl);
+			}
+		}, 480);
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		let message;
+		if (err instanceof Error) {
+			message = err.message;
+		} else if (typeof err === 'string') {
+			message = err;
+		} else {
+			message = 'An unknown error occurred.';
+		}
+		statusEl.textContent = 'ERROR';
+		noticeEl.textContent = message;
+		overlayEl.classList.add('failed');
+	}
+
+	startScene();
+
+	// ------------------------------------------------------------------
+	// Engine start. Same checks and order as the default Godot 4.7.2 web
+	// shell (godot.html in the export templates): feature check, service
+	// worker reload for cross-origin isolation, then startGame with
+	// download progress. Update this block when the engine is upgraded.
+	// ------------------------------------------------------------------
+
+	try {
+		if (typeof Engine === 'undefined') {
+			throw new Error('The game engine did not load. Check your connection, then reload the page.');
+		}
+		const engine = new Engine(GODOT_CONFIG);
+		const missing = Engine.getMissingFeatures({
+			threads: GODOT_THREADS_ENABLED,
+		});
+
+		if (missing.length !== 0) {
+			if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+				let serviceWorkerRegistrationPromise;
+				try {
+					serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+				} catch (err) {
+					serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+				}
+				// Installing the service worker can add the missing
+				// cross-origin isolation headers; reload once it is active.
+				Promise.race([
+					serviceWorkerRegistrationPromise.then(function (registration) {
+						if (registration != null) {
+							return Promise.reject(new Error('Service worker already exists.'));
+						}
+						return registration;
+					}).then(function () {
+						return engine.installServiceWorker();
+					}),
+					new Promise(function (resolve) {
+						setTimeout(function () {
+							resolve();
+						}, 2000);
+					}),
+				]).then(function () {
+					window.location.reload();
+				}).catch(function (err) {
+					console.error('Error while registering service worker:', err);
+					const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+					displayFailureNotice(missingMsg + missing.join('\n'));
+				});
+			} else {
+				const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+				displayFailureNotice(missingMsg + missing.join('\n'));
+			}
+		} else {
+			setProgress(null);
+			engine.startGame({
+				onProgress: function (current, total) {
+					if (current > 0 && total > 0) {
+						setProgress(current / total);
+					} else {
+						setProgress(null);
+					}
+				},
+			}).then(function () {
+				finishLoading();
+			}, function (err) {
+				displayFailureNotice(err);
+			});
+		}
+	} catch (err) {
+		displayFailureNotice(err);
+	}
+}());
+		</script>
+	</body>
+</html>

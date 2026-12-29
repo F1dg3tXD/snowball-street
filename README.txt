@@ -69,7 +69,10 @@ WHAT IS IN THE GAME
   lobby; the other players download it when the match starts.
 - Web version: multiplayer replays work (stored in the browser and
   downloadable with Save Replay), but mods from user folders and highlight
-  video rendering are not available.
+  video rendering are not available. The browser build loads through a custom
+  loading page (html/shell.html): the game title and a small animated 2D
+  scene of one kid running down a snowy street while snowballs fly past him,
+  with a snowball-tipped loading bar, then it fades into the game.
 
 HOW TO RUN IT
 -------------
@@ -88,7 +91,9 @@ export_presets.cfg:
   godot --headless --export-release "Linux" build/snowball_street_linux_x86_64.zip
   godot --headless --export-release "Web" build/web/index.html
 
-The macOS build has no Apple developer signature: on first launch, right-click
+The Web preset uses the custom loading shell in html/shell.html (see the Web
+version bullet above). Keep the html/ folder with the project. The macOS build has no Apple
+developer signature: on first launch, right-click
 the app and choose Open. The user data folder is snowball_street on every
 system (Linux ~/.local/share, Windows %APPDATA%, macOS
 ~/Library/Application Support).
