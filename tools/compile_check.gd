@@ -1,6 +1,6 @@
 extends Node
-## Loads every script under res://scripts and res://ent, plus the game, menu,
-## entity and arena map scenes to surface parse and compile errors. Run as a
+## Loads every script under res://scripts, res://ent and res://tools, plus the
+## game, menu, entity and arena map scenes to surface parse and compile errors. Run as a
 ## scene (autoloads must exist so Game/Net resolve):
 ##   godot --headless --path . res://tools/compile_check.tscn
 
@@ -9,6 +9,7 @@ func _ready() -> void:
 	var paths: Array[String] = []
 	paths.append_array(_collect("res://scripts"))
 	paths.append_array(_collect("res://ent"))
+	paths.append_array(_collect("res://tools"))
 	var failed := 0
 	for path: String in paths:
 		var res: Resource = load(path)

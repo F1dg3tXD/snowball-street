@@ -35,6 +35,11 @@ var _homing_gauge: HomingGauge
 var _homing_state: Label
 var _toast_label: Label
 var _down_label: Label
+var _tutorial_panel: PanelContainer
+var _tutorial_step_label: Label
+var _tutorial_title_label: Label
+var _tutorial_text_label: Label
+var _tutorial_tween: Tween
 var _help_panel: PanelContainer
 var _scoreboard_overlay: Control
 var _scoreboard_grid: GridContainer
@@ -69,6 +74,7 @@ func _ready() -> void:
 	_build_status_panel()
 	_build_sound_label()
 	_build_wave_banner()
+	_build_tutorial_panel()
 	_build_homing_panel()
 	_build_cover_badge()
 	_build_toast()
@@ -186,6 +192,34 @@ func _build_wave_banner() -> void:
 	_wave_banner.offset_top = 104.0
 	_wave_banner.offset_bottom = 208.0
 	_wave_banner.visible = false
+
+
+func _build_tutorial_panel() -> void:
+	_tutorial_panel = PanelContainer.new()
+	_tutorial_panel.name = "TutorialPanel"
+	_tutorial_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tutorial_panel.add_theme_stylebox_override("panel", _panel_style(NAVY_PANEL, ICE_BLUE, 2, 16))
+	_root.add_child(_tutorial_panel)
+	_tutorial_panel.anchor_left = 0.5
+	_tutorial_panel.anchor_right = 0.5
+	_tutorial_panel.anchor_top = 0.0
+	_tutorial_panel.anchor_bottom = 0.0
+	_tutorial_panel.offset_left = -340.0
+	_tutorial_panel.offset_right = 340.0
+	_tutorial_panel.offset_top = 16.0
+	_tutorial_panel.grow_vertical = Control.GROW_DIRECTION_END
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 2)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tutorial_panel.add_child(_margin(col, 18, 10))
+	_tutorial_step_label = _label("", 16, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	col.add_child(_tutorial_step_label)
+	_tutorial_title_label = _label("", 28, SUNNY, NAVY, 8, HORIZONTAL_ALIGNMENT_CENTER)
+	col.add_child(_tutorial_title_label)
+	_tutorial_text_label = _label("", 19, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_tutorial_text_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col.add_child(_tutorial_text_label)
+	_tutorial_panel.visible = false
 
 
 func _build_homing_panel() -> void:
@@ -526,8 +560,35 @@ func set_scoreboard_rows(rows: Array[Dictionary]) -> void:
 		_scoreboard_grid.add_child(_label("%05d" % int(row.get("score", 0)), 24, color, NAVY, 5, HORIZONTAL_ALIGNMENT_RIGHT))
 
 
+## Tutorial mode: show the current step at the top centre of the screen.
+func set_tutorial_step(step_number: int, total: int, title: String, text: String) -> void:
+	_tutorial_step_label.text = "TUTORIAL  •  STEP %d / %d" % [step_number, total]
+	_tutorial_title_label.text = title
+	_tutorial_text_label.text = text
+	# The tutorial has no waves or score, so the map chip and the status panel
+	# stay out of the step prompt's way at the top of the screen.
+	_map_chip.visible = false
+	_status_panel.visible = false
+	_wave_banner.visible = false
+	_tutorial_panel.visible = true
+	_tutorial_panel.modulate.a = 0.0
+	if _tutorial_tween != null and _tutorial_tween.is_valid():
+		_tutorial_tween.kill()
+	_tutorial_tween = create_tween()
+	_tutorial_tween.tween_property(_tutorial_panel, "modulate:a", 1.0, 0.22)
+
+
+## Hide the tutorial step prompt (non-tutorial modes and the result screen).
+func clear_tutorial_step() -> void:
+	if _tutorial_tween != null and _tutorial_tween.is_valid():
+		_tutorial_tween.kill()
+	_tutorial_panel.modulate.a = 1.0
+	_tutorial_panel.visible = false
+
+
 func show_playing() -> void:
 	_gameover_overlay.visible = false
+	clear_tutorial_step()
 	_status_panel.visible = true
 	_homing_panel.visible = true
 	_map_chip.visible = true
@@ -558,6 +619,7 @@ func set_result_note(text: String) -> void:
 ## details_override replaces the "DISTANCE x m  •  KNOCKOUTS n" line (arena).
 func show_game_over(score: int, kos: int, distance: float, details_override: String = "", note: String = "") -> void:
 	_gameover_overlay.visible = true
+	clear_tutorial_step()
 	_status_panel.visible = false
 	_homing_panel.visible = false
 	_map_chip.visible = false
@@ -580,6 +642,7 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 ## Multiplayer match result overlay (same panel as game over, new text).
 func show_match_over(title: String, detail: String, score_value: int = -1, win: bool = false, note: String = "") -> void:
 	_gameover_overlay.visible = true
+	clear_tutorial_step()
 	_status_panel.visible = false
 	_homing_panel.visible = false
 	_map_chip.visible = false

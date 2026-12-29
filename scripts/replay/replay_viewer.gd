@@ -281,7 +281,6 @@ func _build_ui() -> void:
 	_focus_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_focus_label.clip_text = true
 	row2.add_child(_focus_label)
-	row2.add_child(_row_spacer())
 	row2.add_child(_row_caption("CLIPS"))
 	_prev_hl_button = _small_button("‹ Clip", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), 78.0)
 	_prev_hl_button.pressed.connect(_on_prev_highlight_pressed)
@@ -354,12 +353,6 @@ func _row_caption(text: String) -> Label:
 	var l := MenuStyle.label(text, 14, MenuStyle.SUNNY, MenuStyle.NAVY, 4)
 	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	return l
-
-
-func _row_spacer() -> Control:
-	var s := Control.new()
-	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	return s
 
 
 func _build_modal() -> void:

@@ -2,7 +2,8 @@ extends Control
 ## Map picker overlay for the main menu (opened as a template sub-menu).
 ## Shows one card per map from GameMaps (built-in arena maps and mod maps).
 ## A card shows the mod's own preview image when it has one, else a hand-drawn
-## preview. A mode row switches the solo mode (Infinite Run or Arena Survival);
+## preview. A mode row switches the solo mode (Infinite Run, Arena Survival or
+## Tutorial);
 ## cards for maps that cannot play the mode are disabled. The whole panel is
 ## sized for a 720 px tall canvas (the smallest canvas the stretch mode gives).
 ## Pressing an enabled card starts a solo run on that map and mode. Backing out
@@ -103,6 +104,18 @@ class MapPreview extends Control:
 				var lx := ix + iw * (0.30 + 0.40 * f)
 				var ly := horizon - ih * 0.36 - sin(f * PI) * ih * 0.09
 				draw_circle(Vector2(lx, ly), 2.4, Color("fff3c4"))
+		elif scenery == "tutorial":
+			# Practice yard: fence posts, a snowbank on the left and a scarf
+			# target post on the right.
+			for i in 6:
+				var fx := ix + iw * (0.06 + float(i) * 0.176)
+				draw_rect(Rect2(fx, horizon - ih * 0.16, 2.2, ih * 0.16), Color("8a5a3c"))
+			draw_circle(Vector2(ix + iw * 0.24, horizon - ih * 0.02), iw * 0.075, Color("cfe0f2"))
+			draw_circle(Vector2(ix + iw * 0.20, horizon - ih * 0.06), iw * 0.042, Color("f6faff"))
+			var tx := ix + iw * 0.74
+			draw_rect(Rect2(tx, horizon - ih * 0.30, iw * 0.035, ih * 0.30), Color("8a947f"))
+			draw_rect(Rect2(tx - iw * 0.02, horizon - ih * 0.26, iw * 0.075, ih * 0.045), Color("ffd166"))
+			draw_circle(Vector2(tx + iw * 0.017, horizon - ih * 0.35), iw * 0.05, Color("e63946"))
 		else:
 			_draw_house(ix + iw * 0.06, horizon + 2.0, iw * 0.23, ih * 0.34)
 			_draw_pine(ix + iw * 0.82, horizon + 3.0, ih * 0.42, Color("2f9270"))
@@ -130,6 +143,10 @@ class MapPreview extends Control:
 					var px := ix + iw * (0.07 + float(col) * 0.108) + (iw * 0.05 if row == 1 else 0.0)
 					var py := road_y + road_h * (0.28 + float(row) * 0.30)
 					draw_rect(Rect2(px, py, iw * 0.075, road_h * 0.16), Color(1.0, 0.97, 0.92, 0.85))
+		elif style == "yard":
+			# Training Yard: yellow lane marks.
+			for i in 5:
+				draw_rect(Rect2(ix + iw * (0.08 + float(i) * 0.185), road_y + road_h * 0.5 - 1.4, iw * 0.10, road_h * 0.12), Color("ffd166"))
 		else:
 			for i in 5:
 				draw_rect(Rect2(ix + iw * (0.08 + float(i) * 0.185), road_y + road_h * 0.5 - 1.4, iw * 0.10, road_h * 0.12), edge)
@@ -252,7 +269,7 @@ func _build() -> void:
 	vbox.add_child(MenuStyle.label("CHOOSE YOUR MAP", 44, MenuStyle.WHITE, Color("1d4fae"), 10, HORIZONTAL_ALIGNMENT_CENTER))
 	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Mod maps with a preview image show it here.", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 
-	# Solo mode selector: Infinite Run or Arena Survival.
+	# Solo mode selector: Infinite Run, Arena Survival or Tutorial.
 	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
 	vbox.add_child(mode_panel)
 	var mode_col := VBoxContainer.new()
@@ -459,7 +476,7 @@ func _cover_summary(config: Dictionary) -> String:
 	return "  •  ".join(PackedStringArray(words))
 
 
-## Switch the solo mode (Infinite Run <-> Arena Survival).
+## Cycle the solo mode (Infinite Run -> Arena Survival -> Tutorial).
 func _cycle_mode(step: int) -> void:
 	var modes: Array[String] = GameModes.SOLO_MODES
 	var idx := maxi(0, modes.find(_selected_mode))
@@ -494,6 +511,10 @@ func _refresh_cards() -> void:
 	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
 	if focus_owner is Button and _buttons.values().has(focus_owner) and (focus_owner as Button).disabled:
 		_focus_selected.call_deferred()
+	# Always bring the card that fits the new mode into view. The strip opens
+	# on the left, and a mode can leave only one enabled card far to the right
+	# (Tutorial mode: only the Training Yard card).
+	_reveal_selected.call_deferred()
 
 
 func _focus_selected() -> void:
@@ -511,6 +532,25 @@ func _focus_selected() -> void:
 			return
 	if _back_button != null:
 		_back_button.grab_focus()
+
+
+## Scroll the card strip to the selected card. When the selected card is
+## disabled in the current mode, select the first enabled card instead.
+func _reveal_selected() -> void:
+	if not is_inside_tree() or _card_scroll == null:
+		return
+	var button := _buttons.get(_selected) as Button
+	if button == null or button.disabled:
+		button = null
+		for id_variant: Variant in _buttons.keys():
+			var candidate := _buttons[id_variant] as Button
+			if candidate != null and not candidate.disabled:
+				_selected = str(id_variant)
+				button = candidate
+				break
+		if button == null:
+			return
+	_card_scroll.ensure_control_visible(button)
 
 
 func _choose(map_id: String) -> void:

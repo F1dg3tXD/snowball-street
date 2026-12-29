@@ -104,7 +104,7 @@ func _layout_menu() -> void:
 	if subtitle_margin != null:
 		subtitle_margin.add_theme_constant_override("margin_top", 208)
 	if _subtitle_label != null:
-		_subtitle_label.text = "The Sloppiest of the Slop"
+		_subtitle_label.text = "99% Slop"
 		_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 		_subtitle_label.anchor_left = 0.0
 		_subtitle_label.anchor_top = 0.0

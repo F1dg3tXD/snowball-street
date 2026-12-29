@@ -461,18 +461,14 @@ class VisualTour extends Node:
 			_expect(heart != null, "health heart spawned in the arena")
 			await _wait(0.35)
 			await _shot("park_arena_heart")
-			# ---- Solo game over -> saved replay + Play of the Game recap -----
+			# ---- Solo game over -> result screen only (no replay, no recap) ---
 			main.call("_trigger_game_over")
 			await _wait(0.45)
-			await _shot("solo_game_over_replay_saved")
+			await _shot("solo_game_over_result")
 			await _wait(2.05)
 			var potg := main.get("_potg_overlay") as PotgOverlay
-			_expect(potg != null, "Play of the Game overlay opens after the solo game over")
-			if potg != null:
-				await _wait(0.4)
-				await _shot("potg_overlay")
-				potg.skip_now()
-				await _wait(0.5)
+			_expect(potg == null, "no Play of the Game overlay opens after a solo game over")
+			_expect(main.get("_replay_recorder") == null and main.get("_replay_data") == null and not bool(main.get("_replay_saved")), "a solo run records and saves no replay")
 			get_tree().paused = false
 
 		# ---- Highlight video render (small 640x360 30 fps clip) ---------------

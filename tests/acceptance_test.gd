@@ -143,9 +143,16 @@ class AcceptanceDriver extends Node:
 	func _run() -> void:
 		_orig_username = Game.username
 		_orig_map = Game.map_id
-		# Keep the user's real mods folder out of the test run.
+		# Keep the user's real mods folder out of the test run. Clean it too: a
+		# stray .pck from an interrupted run would shadow the project mod and,
+		# once mounted, hide the res://mods folders from the project scan.
 		GameMaps.user_mods_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_mods")
 		DirAccess.make_dir_recursive_absolute(GameMaps.user_mods_dir_override)
+		_clean_dir_files(GameMaps.user_mods_dir_override)
+		# The Game autoload already scanned the real user mods folder on start.
+		# Scan again now so this run only sees the cleaned temp folder.
+		GameMaps.reload_mods()
+		check(GameMaps.source_of("example_arena") == "project", "test run ignores the real user mods folder")
 		# Keep the real player replays/highlights folders out of the test run.
 		ReplayStore.dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_replays")
 		ReplayStore.highlights_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_highlights")
@@ -165,6 +172,7 @@ class AcceptanceDriver extends Node:
 		await _test_round5_rules()
 		await _test_multiplayer_menu()
 		await _test_round5_ui()
+		await _test_tutorial()
 		await _test_round6()
 		# Restore the saved settings the tests changed.
 		ReplayStore.dir_override = ""
@@ -201,8 +209,9 @@ class AcceptanceDriver extends Node:
 				for tex: Variant in opening_images as Array:
 					if tex is Texture2D:
 						logo_paths.append((tex as Texture2D).resource_path)
-			check_eq(logo_paths.size(), 2, "opening shows two logos")
+			check_eq(logo_paths.size(), 3, "opening shows three logos")
 			check(logo_paths.has("res://godot-webrtc-logo.png"), "opening shows the godot-webrtc logo")
+			check(logo_paths.has("res://F1dg3t.png"), "opening shows the F1dg3t logo")
 			opening.free()
 		check_eq(str(ProjectSettings.get_setting("autoload/Game", "")), "*res://scripts/game_session.gd", "Game autoload is registered")
 		check_eq(str(ProjectSettings.get_setting("autoload/Net", "")), "*res://scripts/net/network_manager.gd", "Net autoload is registered")
@@ -251,7 +260,7 @@ class AcceptanceDriver extends Node:
 		check(AudioServer.get_bus_index("Music") != -1, "Music audio bus exists")
 		check(AudioServer.get_bus_index("SFX") != -1, "SFX audio bus exists")
 
-		check_eq(GameMaps.ORDER, ["street", "park", "plaza"], "three maps are registered")
+		check_eq(GameMaps.ORDER, ["street", "park", "plaza", "tutorial"], "four maps are registered")
 		for id: String in GameMaps.ORDER:
 			var cfg := GameMaps.get_map(id)
 			check(not str(cfg.get("name", "")).is_empty(), "map has a display name: " + id)
@@ -374,7 +383,7 @@ class AcceptanceDriver extends Node:
 		var title := menu.find_child("TitleLabel", true, false) as Label
 		check(title != null and title.text == "SNOWBALL\nSTREET", "title label shows the game name")
 		var sub := menu.find_child("SubTitleLabel", true, false) as Label
-		check(sub != null and sub.text == "The Sloppiest of the Slop", "subtitle label text")
+		check(sub != null and sub.text == "99% Slop", "subtitle label text")
 		var box := menu.find_child("MenuButtonsBoxContainer", true, false) as BoxContainer
 		check(box != null, "menu buttons box exists")
 		if box != null:
@@ -449,7 +458,7 @@ class AcceptanceDriver extends Node:
 		check(picker != null, "Play Solo opens the map picker sub-menu")
 		if picker == null:
 			return
-		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 4, "picker shows one card per built-in map and the example mod")
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 5, "picker shows one card per built-in map and the example mod")
 		await frames(3)
 		var fo := get_viewport().gui_get_focus_owner()
 		check(fo != null and fo.name == "Card_street", "picker focuses the card for the last played map")
@@ -460,7 +469,7 @@ class AcceptanceDriver extends Node:
 			if card != null:
 				card_names.append(str(card.name))
 				check(card.find_child("Preview", true, false) != null, "card has a painted preview: " + id)
-		check_eq(card_names, ["Card_street", "Card_park", "Card_plaza"], "cards follow map order")
+		check_eq(card_names, ["Card_street", "Card_park", "Card_plaza", "Card_tutorial"], "cards follow map order")
 		var example_card := picker.find_child("Card_example_arena", true, false) as Button
 		check(example_card != null, "picker lists the example mod from res://mods")
 		if example_card != null:
@@ -1187,10 +1196,19 @@ class AcceptanceDriver extends Node:
 	func _test_modes_and_entities() -> void:
 		print("== modes registry, arena maps and key-point entities ==")
 		check_eq(GameModes.ALL, ["infinite", "arena", "koth", "ctf", "tdm", "ffa"], "six modes from mods/ModHelp.txt are registered")
-		check_eq(GameModes.SOLO_MODES, ["infinite", "arena"], "solo modes: infinite and arena")
+		check_eq(GameModes.SOLO_MODES, ["infinite", "arena", "tutorial"], "solo modes: infinite, arena and tutorial")
 		check_eq(GameModes.MULTIPLAYER_MODES, ["ffa", "tdm", "koth", "ctf"], "multiplayer modes: ffa, tdm, koth, ctf")
 		for id: String in GameModes.ALL:
 			check(GameModes.is_id(id) and not GameModes.display_name(id).is_empty() and not GameModes.description(id).is_empty(), "mode is fully described: " + id)
+		check(GameModes.is_id(GameModes.TUTORIAL), "tutorial is a known mode id")
+		check(not GameModes.ALL.has(GameModes.TUTORIAL), "tutorial is not one of the six arena map modes")
+		check_eq(GameModes.display_name(GameModes.TUTORIAL), "Tutorial", "tutorial display name")
+		check_eq(GameModes.short_name(GameModes.TUTORIAL), "TUTORIAL", "tutorial HUD mode title")
+		check_eq(GameModes.normalize("tutorial", false), "tutorial", "solo normalize keeps the tutorial mode")
+		check_eq(GameModes.normalize("tutorial", true), "ffa", "multiplayer never runs the tutorial")
+		check(not GameModes.is_multiplayer_mode(GameModes.TUTORIAL), "tutorial is solo only")
+		check(GameModes.required_features(GameModes.TUTORIAL) == ["any_spawn"], "tutorial mode needs only a spawn point")
+		check(GameModes.supported_by_features(GameModes.TUTORIAL, {"ffa_spawn": 1}) and not GameModes.supported_by_features(GameModes.TUTORIAL, {}), "tutorial mode feature check")
 		check_eq(GameModes.normalize("bogus", false), "infinite", "unknown solo mode falls back to infinite")
 		check_eq(GameModes.normalize("bogus", true), "ffa", "unknown multiplayer mode falls back to ffa")
 		check_eq(GameModes.normalize("ctf", false), "infinite", "multiplayer mode is not offered in solo")
@@ -1212,6 +1230,12 @@ class AcceptanceDriver extends Node:
 			var feats := GameMaps.features_of(id)
 			check(bool(feats.get("ok", false)), "map scene instantiates for analysis: " + id)
 			check_eq(int(feats.get("ffa_spawn", 0)), 8, "map has 8 free-for-all spawns: " + id)
+			if id == "tutorial":
+				# Training Yard is the tutorial-only practice yard: no flags, hill or team pads.
+				check_eq(GameMaps.modes_for_map(id), ["tutorial"], "tutorial map only runs the Tutorial mode")
+				check_eq(int(feats.get("hill", 0)) + int(feats.get("flag_red", 0)) + int(feats.get("flag_blue", 0)) + int(feats.get("team_spawn_red", 0)) + int(feats.get("team_spawn_blue", 0)), 0, "tutorial yard has no tournament entities")
+				check(int(feats.get("covers", 0)) >= 3, "tutorial yard has its cover props (%d)" % int(feats.get("covers", 0)))
+				continue
 			check_eq(int(feats.get("team_spawn_red", 0)), 3, "map has 3 red team spawns: " + id)
 			check_eq(int(feats.get("team_spawn_blue", 0)), 3, "map has 3 blue team spawns: " + id)
 			check_eq(int(feats.get("flag_red", 0)), 1, "map has a red flag point: " + id)
@@ -1221,7 +1245,11 @@ class AcceptanceDriver extends Node:
 			check_eq(GameMaps.modes_for_map(id), GameModes.ALL, "built-in arena map supports all six modes: " + id)
 			for mode_id: String in GameModes.ALL:
 				check(GameMaps.maps_for_mode(mode_id).has(id), "%s map is listed for mode %s" % [id, mode_id])
+			check(not GameMaps.supports_mode(id, GameModes.TUTORIAL), "tournament map is not offered for the Tutorial: " + id)
 		check_eq(GameMaps.maps_for_mode("infinite"), ["street", "park", "plaza"], "all built-in maps can run infinite")
+		check(not GameMaps.maps_for_mode("arena").has("tutorial") and GameMaps.maps_for_mode("arena").has("street"), "the tutorial yard is not part of Arena Survival")
+		check_eq(GameMaps.maps_for_mode("tutorial"), ["tutorial"], "the Tutorial mode only lists the Training Yard")
+		check_eq(GameMaps.display_name("tutorial"), "Training Yard", "tutorial map name")
 		# Stored scene content: boundary walls, ground collider, entity nodes.
 		var packed_street := load("res://maps/street.tscn") as PackedScene
 		if packed_street != null:
@@ -1243,7 +1271,72 @@ class AcceptanceDriver extends Node:
 			check_eq(spawn_nodes.size(), 8, "eight free-for-all spawn entities are stored in the scene")
 			var cover_nodes: Array = nodes.filter(func(n: Node) -> bool: return n is Cover)
 			check(cover_nodes.size() >= 14, "covers are saved as Cover nodes in the scene")
+			# The debug pads, flags, hill ring and labels are visible in the stored
+			# (editor) map scene.
+			var map_markers_visible := true
+			for n: Node in nodes:
+				if n is FfaSpawn or n is TeamSpawn or n is FlagPoint or n is HillZone:
+					for child: Node in n.get_children():
+						if child is Node3D and not (child as Node3D).visible:
+							map_markers_visible = false
+			check(map_markers_visible, "entity debug shapes are visible in the editor map scene")
 			scene.free()
+		# Entity scenes: markers show in the editor (not @tool, so nothing hides
+		# them there) and are hidden as soon as the entity runs in the game.
+		for entity_path: String in ["res://ent/ffa_spawn.tscn", "res://ent/team_spawn.tscn", "res://ent/flag.tscn", "res://ent/hill.tscn"]:
+			var entity_packed := load(entity_path) as PackedScene
+			check(entity_packed != null, "entity scene loads: " + entity_path)
+			if entity_packed == null:
+				continue
+			var entity := entity_packed.instantiate() as Node3D
+			var markers: Array[Node3D] = []
+			for marker_name: String in ["Pad", "Label", "Pole", "Base", "Cloth", "Ring", "Rim"]:
+				var marker := entity.get_node_or_null(marker_name) as Node3D
+				if marker != null:
+					markers.append(marker)
+			var visible_in_editor := not markers.is_empty()
+			for marker: Node3D in markers:
+				if not marker.visible:
+					visible_in_editor = false
+			check(visible_in_editor, "entity debug shapes are visible in the editor scene: " + entity_path)
+			get_tree().root.add_child(entity)
+			var hidden_in_game := not markers.is_empty()
+			for marker: Node3D in markers:
+				if marker.visible:
+					hidden_in_game = false
+			check(hidden_in_game, "entity debug shapes are hidden in the running game: " + entity_path)
+			get_tree().root.remove_child(entity)
+			entity.free()
+		# Editor debug look follows the exported team and radius values.
+		var blue_spawn := (load("res://ent/team_spawn.tscn") as PackedScene).instantiate() as TeamSpawn
+		blue_spawn.team = 1
+		get_tree().root.add_child(blue_spawn)
+		var blue_spawn_pad := blue_spawn.get_node_or_null("Pad") as MeshInstance3D
+		var blue_spawn_label := blue_spawn.get_node_or_null("Label") as Label3D
+		var blue_mat: StandardMaterial3D = null
+		if blue_spawn_pad != null:
+			blue_mat = blue_spawn_pad.material_override as StandardMaterial3D
+		check(blue_spawn_label != null and blue_spawn_label.text == "BLUE SPAWN", "Blue team spawn label reads BLUE SPAWN")
+		check(blue_mat != null and blue_mat.albedo_color.is_equal_approx(GameModes.team_color(GameModes.TEAM_BLUE)), "Blue team spawn pad uses the Blue team colour")
+		get_tree().root.remove_child(blue_spawn)
+		blue_spawn.free()
+		var blue_flag := (load("res://ent/flag.tscn") as PackedScene).instantiate() as FlagPoint
+		blue_flag.team = 1
+		get_tree().root.add_child(blue_flag)
+		var blue_flag_label := blue_flag.get_node_or_null("Label") as Label3D
+		check(blue_flag_label != null and blue_flag_label.text == "BLUE FLAG", "Blue flag label reads BLUE FLAG")
+		blue_flag.set_carried(true)
+		check(blue_flag_label != null and blue_flag_label.text == "BLUE FLAG (TAKEN)" and blue_flag.carried, "flag label marks a carried flag as TAKEN")
+		get_tree().root.remove_child(blue_flag)
+		blue_flag.free()
+		var big_hill := (load("res://ent/hill.tscn") as PackedScene).instantiate() as HillZone
+		big_hill.radius = 6.0
+		get_tree().root.add_child(big_hill)
+		var big_ring := big_hill.get_node_or_null("Ring") as Node3D
+		var big_rim := big_hill.get_node_or_null("Rim") as Node3D
+		check(big_ring != null and big_rim != null and is_equal_approx(big_ring.scale.x, 6.0) and is_equal_approx(big_rim.scale.x, 6.0), "hill ring and rim both follow the radius")
+		get_tree().root.remove_child(big_hill)
+		big_hill.free()
 		# ModHelp.txt text format parser.
 		var meta := GameMaps.parse_meta("MapName: \"My Map\"\nMapAuthor: \"Someone\"\nMapScene: \"my_map.tscn\"\nMapTypes: \"arena, koth, ffa\"")
 		check_eq(str(meta.get("name", "")), "My Map", "parse_meta reads MapName")
@@ -1733,7 +1826,7 @@ class AcceptanceDriver extends Node:
 
 
 	func _test_mods_loaded() -> void:
-		check_eq(GameMaps.ids(), ["street", "park", "plaza", "example_arena", "zz_selftest", "zz_selftest2", "zz_selftest3"], "mod maps are found in res://mods")
+		check_eq(GameMaps.ids(), ["street", "park", "plaza", "tutorial", "example_arena", "zz_selftest", "zz_selftest2", "zz_selftest3"], "mod maps are found in res://mods")
 		check(GameMaps.has_map("zz_selftest") and GameMaps.is_mod("zz_selftest"), "mod map is registered as a mod")
 		check_eq(GameMaps.display_name("zz_selftest"), "Selftest Arena", "mod map name comes from map.gd")
 		check_eq(GameMaps.author_of("zz_selftest"), "Test Writer", "mod map author comes from map.gd")
@@ -1766,7 +1859,7 @@ class AcceptanceDriver extends Node:
 		if picker == null:
 			return
 		await frames(3)
-		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 7, "picker lists built-in and mod maps")
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 8, "picker lists built-in and mod maps")
 		var mode_label := picker.find_child("ModeLabel", true, false) as Label
 		var prev_mode := picker.find_child("PrevModeButton", true, false) as Button
 		var next_mode := picker.find_child("NextModeButton", true, false) as Button
@@ -1781,11 +1874,22 @@ class AcceptanceDriver extends Node:
 			return
 		check(card_mod_tiny.disabled and card_mod_koth.disabled and card_mod_full.disabled, "mod maps are disabled for Infinite Run (it runs on the built-in streamed street)")
 		check(not card_street.disabled, "built-in map is enabled for Infinite Run")
+		var card_tutorial := picker.find_child("Card_tutorial", true, false) as Button
+		check(card_tutorial != null and card_tutorial.disabled, "tutorial yard card is disabled for Infinite Run")
 		next_mode.pressed.emit()
 		await frames(3)
 		check(mode_label.text.contains("ARENA SURVIVAL"), "Next Mode switches the picker to Arena Survival")
 		check(not card_street.disabled and not card_mod_full.disabled and not card_mod_tiny.disabled, "Arena Survival enables the arena and spawn-only mod maps")
 		check(card_mod_koth.disabled, "hill-only mod map stays disabled for Arena Survival")
+		check(card_tutorial != null and card_tutorial.disabled, "tutorial yard card is disabled for Arena Survival")
+		next_mode.pressed.emit()
+		await frames(3)
+		check(mode_label.text.contains("TUTORIAL"), "Next Mode again switches the picker to Tutorial")
+		check(card_tutorial != null and not card_tutorial.disabled, "Tutorial enables the Training Yard card")
+		check(card_street.disabled and card_mod_full.disabled and card_mod_tiny.disabled and card_mod_koth.disabled, "Tutorial disables every other map card")
+		prev_mode.pressed.emit()
+		await frames(3)
+		check(mode_label.text.contains("ARENA SURVIVAL"), "Prev Mode returns to Arena Survival")
 		var menu_id := menu.get_instance_id()
 		card_street.pressed.emit()
 		var main := await _wait_new_scene(menu_id, "Main", 14.0)
@@ -1947,7 +2051,7 @@ class AcceptanceDriver extends Node:
 		var menu: Node = await _wait_new_scene(main_id, "MainMenu", 6.0)
 		check(menu != null and menu.name == "MainMenu" and not get_tree().paused, "leaving the mod arena returns to the main menu")
 		_cleanup_test_mods()
-		check_eq(GameMaps.ids(), ["street", "park", "plaza", "example_arena"], "mod loader forgets removed mods after reload")
+		check_eq(GameMaps.ids(), ["street", "park", "plaza", "tutorial", "example_arena"], "mod loader forgets removed mods after reload")
 		check(not GameMaps.has_map("zz_selftest"), "deleted mod map is no longer offered")
 
 	func _start_mp_scene(map_id: String, mode_id: String) -> Node:
@@ -2477,6 +2581,16 @@ class AcceptanceDriver extends Node:
 			if player.global_position.distance_to(pt_variant as Vector3) < 0.3:
 				near_red = true
 		check(near_red, "Red kid spawns on a Red team spawn entity")
+		var team_markers_shown := false
+		var tdm_arena := main.get_node_or_null("Arena")
+		if tdm_arena != null:
+			for node: Node in tdm_arena.find_children("*", "", true, false):
+				if node is TeamSpawn:
+					for marker_name: String in ["Pad", "Label"]:
+						var marker := node.get_node_or_null(marker_name) as Node3D
+						if marker != null and marker.visible:
+							team_markers_shown = true
+		check(not team_markers_shown, "team spawn debug pads and labels are hidden in the game")
 		# Teams stay fixed when another player leaves mid-match.
 		var red_pal: Dictionary = main.call("_new_mp_record", "Teammate", null)
 		red_pal["team"] = GameModes.TEAM_RED
@@ -2526,6 +2640,10 @@ class AcceptanceDriver extends Node:
 		check(hill != null, "KOTH finds the hill zone entity in the map scene")
 		if hill == null:
 			return
+		var hill_ring := hill.get_node_or_null("Ring") as Node3D
+		var hill_rim := hill.get_node_or_null("Rim") as Node3D
+		var hill_label := hill.get_node_or_null("Label") as Node3D
+		check(hill_ring != null and hill_rim != null and hill_label != null and not hill_ring.visible and not hill_rim.visible and not hill_label.visible, "hill debug shapes are hidden in the game")
 		check_eq((hud.get("_wave_label") as Label).text, "KOTH", "HUD round label shows KOTH")
 		check((hud.get("_ko_label") as Label).text.begins_with("HILL 0.0 s / 20 s"), "KOTH HUD shows the hill timer (%s)" % (hud.get("_ko_label") as Label).text)
 		check(not hill.contains_point(player.global_position), "kid starts outside the hill")
@@ -2578,7 +2696,8 @@ class AcceptanceDriver extends Node:
 		check((hud.get("_ko_label") as Label).text.contains("CAPTURES") and (hud.get("_ko_label") as Label).text.contains("TO 3"), "CTF HUD shows the capture score and target (%s)" % (hud.get("_ko_label") as Label).text)
 		var red_cloth := flag_red.get_node_or_null("Cloth") as MeshInstance3D
 		var blue_cloth := flag_blue.get_node_or_null("Cloth") as MeshInstance3D
-		check(red_cloth != null and blue_cloth != null and red_cloth.visible and blue_cloth.visible, "both flags fly at their bases at the start")
+		check(red_cloth != null and blue_cloth != null and not red_cloth.visible and not blue_cloth.visible, "flag debug shapes stay hidden in the game")
+		check(not flag_red.carried and not flag_blue.carried and flag_red.get_node_or_null("Pole") != null and flag_red.get_node_or_null("Label") != null, "both flags start at their bases with their editor shapes present")
 		check(not bool(main.get("match_over")), "CTF starts with no winner")
 		player.global_position = flag_red.global_position
 		await frames(4)
@@ -2586,8 +2705,8 @@ class AcceptanceDriver extends Node:
 		player.global_position = flag_blue.global_position
 		await frames(4)
 		check_eq(int(main.get("carrying")), 1, "stepping into the Blue flag base takes the Blue flag")
-		check(flag_blue.carried and not blue_cloth.visible, "the taken Blue flag cloth hides")
-		check(not flag_red.carried and red_cloth.visible, "the Red flag stays home")
+		check(flag_blue.carried and not blue_cloth.visible, "the taken Blue flag is marked carried and its debug cloth stays hidden")
+		check(not flag_red.carried and not red_cloth.visible, "the Red flag stays home and its debug cloth stays hidden")
 		check((hud.get("_toast_label") as Label).text.contains("BLUE"), "taking the flag shows a toast")
 		var enemy_carrier: Dictionary = main.call("_new_mp_record", "BlueThief", null)
 		enemy_carrier["team"] = GameModes.TEAM_BLUE
@@ -2601,7 +2720,7 @@ class AcceptanceDriver extends Node:
 		await frames(5)
 		check_eq(int((main.get("_team_captures") as Dictionary).get(0, 0)), 1, "capture scores once the own flag is back home")
 		check_eq(int(main.get("carrying")), -1, "the carried flag resets after the capture")
-		check(blue_cloth.visible, "the Blue flag cloth returns after the capture")
+		check(not flag_blue.carried and not blue_cloth.visible, "the Blue flag returns home and its debug cloth stays hidden")
 		check((hud.get("_ko_label") as Label).text.contains("RED 1"), "CTF HUD counts the Red capture (%s)" % (hud.get("_ko_label") as Label).text)
 		player.global_position = flag_blue.global_position
 		await frames(4)
@@ -2616,7 +2735,7 @@ class AcceptanceDriver extends Node:
 		var ctf_pause := main.get("pause_menu") as PauseMenu
 		await tap_key(KEY_ENTER)
 		await wait(0.15)
-		check(ctf_pause.is_open() and int(main.get("carrying")) == -1 and not flag_blue.carried and blue_cloth.visible, "opening the pause menu drops a carried flag")
+		check(ctf_pause.is_open() and int(main.get("carrying")) == -1 and not flag_blue.carried and not blue_cloth.visible, "opening the pause menu drops a carried flag (debug cloth stays hidden)")
 		check(int(((main.get("mp_players") as Dictionary)[1] as Dictionary).get("carrying", 0)) == -1, "the paused kid reports no flag to the other peers")
 		await tap_key(KEY_ESCAPE)
 		await wait(0.3)
@@ -2624,7 +2743,7 @@ class AcceptanceDriver extends Node:
 		main.call("_on_local_down")
 		await frames(3)
 		check_eq(int(main.get("carrying")), -1, "a downed flag carrier drops the flag")
-		check(blue_cloth.visible and not flag_blue.carried, "the dropped flag cloth shows again at its base")
+		check(not blue_cloth.visible and not flag_blue.carried, "the dropped flag is back home (debug cloth stays hidden)")
 		check(bool(main.get("downed")) and not player.active, "the downed kid waits for respawn")
 		var respawned := await wait_until(func() -> bool: return not bool(main.get("downed")) and player.active, 4.0)
 		check(respawned, "the downed CTF kid respawns")
@@ -2703,7 +2822,179 @@ class AcceptanceDriver extends Node:
 		dir.list_dir_end()
 
 
+	# -- Tutorial level: Training Yard map + guided steps -------------------------
+
+	func _test_tutorial() -> void:
+		print("== tutorial: Training Yard map and guided steps ==")
+		var tutorial_packed := load("res://maps/tutorial.tscn") as PackedScene
+		check(tutorial_packed != null, "Training Yard scene loads")
+		if tutorial_packed != null:
+			var tutorial_scene := tutorial_packed.instantiate()
+			check(tutorial_scene.get_node_or_null("Boundary") is StaticBody3D and tutorial_scene.get_node_or_null("Ground") is StaticBody3D, "Training Yard has ground and boundary colliders")
+			check(tutorial_scene.find_children("*", "Cover", true, false).size() >= 3, "Training Yard stores its cover props")
+			check_eq(tutorial_scene.find_children("*", "HillZone", true, false).size() + tutorial_scene.find_children("*", "FlagPoint", true, false).size(), 0, "Training Yard has no tournament entities")
+			tutorial_scene.free()
+
+		# Start the tutorial the way a player does: open Play Solo, cycle the
+		# solo mode to Tutorial and press the Training Yard card. The window
+		# is set to 1280x720 (the smallest canvas the stretch mode gives),
+		# where the card strip must scroll to reach the card.
+		var window := get_window()
+		var old_window_size := window.size
+		window.size = Vector2i(1280, 720)
+		await frames(3)
+		Game.map_id = "street"
+		var menu: Node = await _set_scene(MENU_SCENE)
+		check(menu != null and menu.name == "MainMenu", "main menu opens for the tutorial picker test")
+		if menu == null or menu.name != "MainMenu":
+			window.size = old_window_size
+			return
+		await wait(0.3)
+		menu.call("new_game")
+		await wait(0.3)
+		var picker := menu.get_node_or_null("MapPicker") as Control
+		check(picker != null, "map picker opens for the tutorial picker test")
+		if picker == null:
+			window.size = old_window_size
+			return
+		await frames(3)
+		var next_mode := picker.find_child("NextModeButton", true, false) as Button
+		var mode_label := picker.find_child("ModeLabel", true, false) as Label
+		var card_tutorial := picker.find_child("Card_tutorial", true, false) as Button
+		check(next_mode != null and mode_label != null and card_tutorial != null, "picker has the mode buttons and the Training Yard card")
+		if next_mode == null or mode_label == null or card_tutorial == null:
+			window.size = old_window_size
+			return
+		next_mode.pressed.emit()
+		await frames(2)
+		next_mode.pressed.emit()
+		await frames(4)
+		check(mode_label.text.contains("TUTORIAL"), "picker mode row reaches Tutorial")
+		check(not card_tutorial.disabled, "Tutorial mode enables the Training Yard card")
+		var scroll := picker.get("_card_scroll") as ScrollContainer
+		var strip := scroll.get_global_rect()
+		var card_rect := card_tutorial.get_global_rect()
+		check(card_rect.position.x >= strip.position.x - 1.0 and card_rect.end.x <= strip.end.x + 1.0, "Tutorial mode scrolls the card strip to the Training Yard card (card %.0f-%.0f, strip %.0f-%.0f)" % [card_rect.position.x, card_rect.end.x, strip.position.x, strip.end.x])
+		var menu_id := menu.get_instance_id()
+		card_tutorial.pressed.emit()
+		var main := await _wait_new_scene(menu_id, "Main", 14.0)
+		window.size = old_window_size
+		check(main != null and main.name == "Main", "pressing the Training Yard card starts the tutorial")
+		if main == null or main.name != "Main":
+			return
+		check_eq(str(main.get("map_id")), "tutorial", "picker ran the Training Yard map")
+		check_eq(str(main.get("game_mode")), "tutorial", "picker ran the Tutorial mode")
+		await wait(0.35)
+		var hud := main.get("hud") as GameHUD
+		var player := main.get("player") as Player
+		var director := main.get("_tutorial") as TutorialDirector
+		check(bool(main.get("is_tutorial")) and bool(main.get("is_arena")) and str(main.get("game_mode")) == "tutorial", "tutorial runs as the solo tutorial mode on the arena scene path")
+		check(main.get("world") == null and main.get("arena") != null, "tutorial uses the Training Yard arena scene, not the streamed street")
+		check((hud.get("_map_label") as Label).text.contains("TRAINING YARD") and (hud.get("_map_label") as Label).text.contains("TUTORIAL"), "HUD chip names the Training Yard and Tutorial (%s)" % (hud.get("_map_label") as Label).text)
+		check(main.get("_replay_recorder") == null, "tutorial does not record a replay")
+		check(director != null and director.step == TutorialDirector.STEP_MOVE and not director.complete, "tutorial starts on the MOVE step")
+		if director == null:
+			return
+		var panel := hud.get("_tutorial_panel") as Control
+		check(panel != null and panel.visible, "HUD shows the tutorial step panel")
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "MOVE", "tutorial panel title shows MOVE")
+		check((hud.get("_tutorial_step_label") as Label).text.contains("STEP 1 / %d" % director.step_count()), "tutorial panel shows step 1 of %d" % director.step_count())
+		check_eq(director.step_count(), 7, "tutorial has seven steps")
+
+		# Step 1 MOVE: walk forward with real d-pad input.
+		Input.action_press("dpad_up")
+		var moved := await wait_until(func() -> bool: return director.step == TutorialDirector.STEP_JUMP, 4.0)
+		Input.action_release("dpad_up")
+		check(moved, "walking forward clears the MOVE step")
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "JUMP", "tutorial advances to the JUMP step")
+
+		# Step 2 JUMP.
+		player.call("_start_jump")
+		await frames(3)
+		check_eq(director.step, TutorialDirector.STEP_COVER, "jumping clears the JUMP step")
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "COVER", "tutorial advances to the COVER step")
+
+		# Step 3 COVER: crouch beside the snowbank at (-2.6, 0, 5.6).
+		player.global_position = Vector3(-0.9, 0.0, 5.6)
+		var landed := await wait_until(func() -> bool: return not player.jumping, 2.5)
+		check(landed, "the jump lands before the cover step")
+		player.call("_on_a_tapped")
+		var covered := await wait_until(func() -> bool: return director.step == TutorialDirector.STEP_THROW, 2.0)
+		check(covered, "crouching behind the snowbank clears the COVER step")
+		check(player.is_protected(), "the kid is IN COVER behind the snowbank")
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "THROW", "tutorial advances to the THROW step")
+
+		# Step 4 THROW: a passive practice target spawns ahead and goes down in one hit.
+		var throw_target := director.target()
+		check(throw_target != null and is_instance_valid(throw_target) and throw_target.passive, "THROW step spawns a passive practice target")
+		if throw_target != null and is_instance_valid(throw_target):
+			check_eq(throw_target.hp, 1, "practice target goes down in one hit")
+			var to_target := throw_target.global_position - player.global_position
+			check(Vector2(to_target.x, to_target.z).length() > 3.0 and Vector2(to_target.x, to_target.z).length() < 7.5, "practice target stands a throw away (%.1f m)" % Vector2(to_target.x, to_target.z).length())
+		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "normal", player.call("hand_position"))
+		await frames(2)
+		check_eq(director.step, TutorialDirector.STEP_AIM, "a normal throw clears the THROW step")
+		var target_down := await wait_until(func() -> bool: return int(main.get("kos")) == 1, 2.5)
+		check(target_down, "the thrown snowball knocks out the passive target (kos=%d)" % int(main.get("kos")))
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "AIM", "tutorial advances to the AIM step")
+
+		# Step 5 AIM: release an over-the-shoulder aimed throw.
+		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "aimed", player.call("hand_position"))
+		await frames(2)
+		check_eq(director.step, TutorialDirector.STEP_HOMING, "an aimed throw clears the AIM step")
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "HOMING SHOT", "tutorial advances to the HOMING SHOT step")
+		var homing_target := director.target()
+		check(homing_target != null and is_instance_valid(homing_target) and homing_target.passive, "HOMING step spawns a passive practice target")
+		var homing_dist := 0.0
+		if homing_target != null and is_instance_valid(homing_target):
+			homing_dist = Vector2(homing_target.global_position.x - player.global_position.x, homing_target.global_position.z - player.global_position.z).length()
+		check(homing_dist > 5.0, "homing target stands far away (%.1f m)" % homing_dist)
+
+		# Step 6 HOMING SHOT: double-tap B.
+		main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "homing", player.call("hand_position"))
+		await frames(2)
+		check_eq(director.step, TutorialDirector.STEP_LOB, "a homing throw clears the HOMING SHOT step")
+		var homing_down := await wait_until(func() -> bool: return int(main.get("kos")) == 2, 3.5)
+		check(homing_down, "the homing snowball chases and knocks out the second target (kos=%d)" % int(main.get("kos")))
+		check_eq((hud.get("_tutorial_title_label") as Label).text, "LOB", "tutorial advances to the LOB step")
+
+		# Step 7 LOB: release B while A is held (strafe_holding is still set during the throw).
+		player.strafe_holding = true
+		main.call("_on_player_throw", Vector3(-0.2, 0.5, -0.8), "aimed", player.call("hand_position"))
+		player.strafe_holding = false
+		await frames(3)
+		check(director.complete and director.step >= director.step_count(), "the B + A lob throw completes the tutorial")
+		check(int(main.get("state")) == 1 and get_tree().paused, "tutorial complete pauses the run on the result screen")
+		check((hud.get("_gameover_overlay") as Control).visible and (hud.get("_gameover_title") as Label).text == "TUTORIAL COMPLETE!", "result overlay says TUTORIAL COMPLETE!")
+		check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "tutorial result asks for Start to play again")
+		check(not panel.visible, "tutorial step prompt hides on the result screen")
+		check(main.get("_replay_data") == null and not bool(main.get("_replay_saved")), "tutorial complete records no replay")
+		check(main.get("_potg_overlay") == null and not bool(main.get("_potg_flow_active")), "tutorial complete has no Play of the Game recap")
+
+		# Start plays the tutorial again from step 1.
+		await tap_key(KEY_ENTER)
+		await wait(0.35)
+		check(int(main.get("state")) == 0 and not get_tree().paused, "Start on the tutorial result restarts the tutorial")
+		check(not director.complete and director.step == TutorialDirector.STEP_MOVE, "restarted tutorial begins again at step 1 (MOVE)")
+		check(panel.visible and (hud.get("_tutorial_title_label") as Label).text == "MOVE", "restarted tutorial shows the MOVE prompt again")
+		check(director.target() == null and get_tree().get_nodes_in_group("enemies").is_empty(), "restarted tutorial clears leftover practice targets")
+		check(player.active and player.hearts == Player.MAX_HEARTS and not player.crouched, "restarted tutorial reactivates the kid and stands them up")
+
+		# A finished tutorial never spawns rival waves or a wave banner.
+		check((hud.get("_wave_banner") as Label).modulate.a <= 0.01 or not (hud.get("_wave_banner") as Label).visible, "tutorial shows no wave banner")
+		for i in 30:
+			await frames(1)
+		check(get_tree().get_nodes_in_group("enemies").is_empty(), "tutorial spawns no rival kids on its own")
+
+
 	func _test_round6() -> void:
+		# The UI bounds checks below assume a 1280x720 canvas. The headless
+		# window starts at 948x502, which gives a 1359x720 expand canvas, so
+		# set the window size (as the round 5 UI test does) and restore it.
+		var window := get_window()
+		var old_window_size := window.size
+		window.size = Vector2i(1280, 720)
+		await frames(3)
 		var now := int(Time.get_unix_time_from_system())
 		var temp_replays := ReplayStore.replays_dir()
 		var temp_root := temp_replays.get_base_dir()
@@ -3279,6 +3570,72 @@ class AcceptanceDriver extends Node:
 				Input.parse_input_event(r2)
 				await frames(2)
 				check(not Input.is_action_pressed(str(dir_case[1])), "releasing the joystick releases %s" % str(dir_case[1]))
+			# Hold B and slide the same finger onto A: B stays held and A goes down too.
+			var slide_down := InputEventScreenTouch.new()
+			slide_down.index = 5
+			slide_down.position = b_pos
+			slide_down.pressed = true
+			Input.parse_input_event(slide_down)
+			await frames(2)
+			check(Input.is_action_pressed("button_b") and not Input.is_action_pressed("button_a"), "slide: B goes down first")
+			var slide_mid := InputEventScreenDrag.new()
+			slide_mid.index = 5
+			slide_mid.position = (a_pos + b_pos) * 0.5
+			slide_mid.relative = (a_pos - b_pos) * 0.5
+			Input.parse_input_event(slide_mid)
+			await frames(2)
+			check(Input.is_action_pressed("button_b") and not Input.is_action_pressed("button_a"), "slide: dragging between the buttons keeps only B")
+			var slide_on := InputEventScreenDrag.new()
+			slide_on.index = 5
+			slide_on.position = a_pos
+			slide_on.relative = a_pos - (a_pos + b_pos) * 0.5
+			Input.parse_input_event(slide_on)
+			await frames(2)
+			check(Input.is_action_pressed("button_b") and mc.pressed_state("b"), "slide: sliding from B to A keeps B held")
+			check(Input.is_action_pressed("button_a") and mc.pressed_state("a"), "slide: sliding onto A presses A as well (B + A held)")
+			var slide_back := InputEventScreenDrag.new()
+			slide_back.index = 5
+			slide_back.position = b_pos + Vector2(-20.0, 10.0)
+			slide_back.relative = Vector2(-20.0, 10.0)
+			Input.parse_input_event(slide_back)
+			await frames(2)
+			check(Input.is_action_pressed("button_b") and not Input.is_action_pressed("button_a"), "slide: sliding back to B lets go of A and keeps B")
+			var slide_on2 := InputEventScreenDrag.new()
+			slide_on2.index = 5
+			slide_on2.position = a_pos
+			slide_on2.relative = a_pos - (b_pos + Vector2(-20.0, 10.0))
+			Input.parse_input_event(slide_on2)
+			await frames(2)
+			check(Input.is_action_pressed("button_a") and Input.is_action_pressed("button_b"), "slide: the finger can slide onto A again")
+			var slide_up := InputEventScreenTouch.new()
+			slide_up.index = 5
+			slide_up.position = a_pos
+			slide_up.pressed = false
+			Input.parse_input_event(slide_up)
+			await frames(2)
+			check(not Input.is_action_pressed("button_a") and not Input.is_action_pressed("button_b"), "slide: lifting the sliding finger releases both A and B")
+			check(not mc.pressed_state("a") and not mc.pressed_state("b"), "slide: both buttons draw released after the lift")
+			# Sliding from A onto B works the same way in reverse.
+			var slide_ab := InputEventScreenTouch.new()
+			slide_ab.index = 6
+			slide_ab.position = a_pos
+			slide_ab.pressed = true
+			Input.parse_input_event(slide_ab)
+			await frames(2)
+			var slide_ab_drag := InputEventScreenDrag.new()
+			slide_ab_drag.index = 6
+			slide_ab_drag.position = b_pos
+			slide_ab_drag.relative = b_pos - a_pos
+			Input.parse_input_event(slide_ab_drag)
+			await frames(2)
+			check(Input.is_action_pressed("button_a") and Input.is_action_pressed("button_b"), "slide: A to B holds both buttons too")
+			var slide_ab_up := InputEventScreenTouch.new()
+			slide_ab_up.index = 6
+			slide_ab_up.position = b_pos
+			slide_ab_up.pressed = false
+			Input.parse_input_event(slide_ab_up)
+			await frames(2)
+			check(not Input.is_action_pressed("button_a") and not Input.is_action_pressed("button_b"), "slide: lifting after the A to B slide releases both")
 			# Holding a button and pausing (hidden) must release the action.
 			var hold := InputEventScreenTouch.new()
 			hold.index = 3
@@ -3298,46 +3655,47 @@ class AcceptanceDriver extends Node:
 		await wait(0.35)
 		check(mc != null and mc.is_active(), "mobile controls come back after closing the pause menu")
 
-		# ---- 4. Solo game over: replay saved + Play of the Game recap ------------
-		print("== round 6: solo game over -> replay + Play of the Game ==")
-		var pending_before := get_tree().get_nodes_in_group("snowball").size()
+		# ---- 4. Solo game over: no replay, no recap, mobile START still drawn ----
+		print("== round 6: solo game over -> no replay, mobile START works ==")
+		check(main != null and main.name == "Main", "solo run is still active for the game over checks")
+		var solo_player: Player = main.get("player") as Player if main != null else null
 		if main != null and main.name == "Main":
-			var player := main.get("player") as Player
-			if player != null:
-				main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "normal", player.global_position + Vector3(0.0, 1.0, 0.0))
+			if solo_player != null:
+				main.call("_on_player_throw", Vector3(0.0, 0.0, -1.0), "normal", solo_player.global_position + Vector3(0.0, 1.0, 0.0))
 				await frames(2)
+			var solo_replays_before := ReplayStore.list_replays().size()
 			main.call("_trigger_game_over")
-		await frames(3)
-		check(int(main.get("state")) == 1 and get_tree().paused, "solo game over pauses the match")
-		check(mc != null and not mc.is_active(), "mobile controls hide on the result screen during the recap")
-		var solo_data := main.get("_replay_data") as ReplayData
-		check(solo_data != null and bool(main.get("_replay_saved")), "solo game over records and saves a replay")
-		check(FileAccess.file_exists(str(main.get("_replay_saved_path"))), "solo replay file exists on disk")
-		if solo_data != null:
-			check(solo_data.is_multiplayer == false and solo_data.players.size() == 1, "solo replay stores the single local player")
-			check(solo_data.events.size() >= 1, "solo replay records the hand throw event (%d events)" % solo_data.events.size())
-			check(solo_data.highlights.size() >= 1, "solo replay has highlights for the recap")
-		check(hud != null and (hud.get("_result_note") as Label).visible and (hud.get("_result_note") as Label).text.contains("Replay saved"), "result overlay says the replay was saved (%s)" % ((hud.get("_result_note") as Label).text if hud != null else ""))
-		check(bool(main.get("_potg_flow_active")), "Play of the Game flow is scheduled after game over")
-		await wait(2.35)
-		var potg := main.get("_potg_overlay") as PotgOverlay
-		check(potg != null, "Play of the Game overlay opens automatically after the solo game over")
-		if potg != null:
-			check(potg.title_text() != "", "Play of the Game overlay names the moment (%s)" % potg.title_text())
-			var potg_clip := potg.clip_end() - potg.clip_start()
-			check(potg_clip > 0.01 and potg_clip <= 30.0 + 0.001, "solo recap clip fits the 10-30 s limit (%.2f s)" % potg_clip)
-			check(potg.clip_start() >= 0.0 and potg.clip_end() <= solo_data.duration + 0.01, "solo recap clip lies inside the replay")
-			var potg_pb := potg.playback()
-			check(potg_pb != null and potg_pb.replay == solo_data, "Play of the Game overlay drives a replay playback")
-			await wait(0.2)
-			potg.skip_now()
-			await frames(4)
-		check(main.get("_potg_overlay") == null, "skipping the recap closes the Play of the Game overlay")
-		check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "prompt returns to PRESS START TO PLAY AGAIN after the recap")
-		check(not bool(main.get("_potg_flow_active")) and float(main.get("_return_timer")) == -1.0, "solo recap never schedules a lobby return")
-		get_tree().paused = false
+			await frames(3)
+			check(int(main.get("state")) == 1 and get_tree().paused, "solo game over pauses the match")
+			check(main.get("_replay_recorder") == null and main.get("_replay_data") == null and not bool(main.get("_replay_saved")) and str(main.get("_replay_saved_path")) == "", "solo game over records and saves no replay")
+			check(ReplayStore.list_replays().size() == solo_replays_before, "solo game over writes no replay file to disk")
+			check(not bool(main.get("_potg_flow_active")) and main.get("_potg_overlay") == null, "solo game over schedules no Play of the Game recap")
+			check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "solo game over prompt says PRESS START TO PLAY AGAIN")
+			check(not (hud.get("_result_note") as Label).visible and (hud.get("_result_note") as Label).text == "", "solo game over shows no replay or recap note")
+			await wait(2.35)
+			check(main.get("_potg_overlay") == null, "no Play of the Game overlay opens after the solo game over")
+			check(mc != null and mc.is_active() and mc.visible and mc.is_result_mode(), "mobile controls stay on the solo result screen in START-only mode")
+			if mc != null:
+				var res_start := mc.button_center("start")
+				var res_touch := InputEventScreenTouch.new()
+				res_touch.index = 7
+				res_touch.position = res_start
+				res_touch.pressed = true
+				Input.parse_input_event(res_touch)
+				await frames(3)
+				var res_up := InputEventScreenTouch.new()
+				res_up.index = 7
+				res_up.position = res_start
+				res_up.pressed = false
+				Input.parse_input_event(res_up)
+				await wait(0.35)
+				check(int(main.get("state")) == 0 and not get_tree().paused, "tapping START on the mobile result screen plays again")
+				check(solo_player != null and solo_player.active and solo_player.hearts == Player.MAX_HEARTS, "mobile START restart refills hearts and reactivates the kid")
+				check(not (hud.get("_gameover_overlay") as Control).visible, "result overlay hides after the mobile START restart")
+				check(mc.is_active() and not mc.is_result_mode(), "mobile controls return to the normal playing layout after the restart")
 		MobileControls.force_for_tests = prev_force
 		await frames(2)
+		get_tree().paused = false
 
 		# ---- 5. Replay viewer: spectating, free-fly camera, scrubbing, highlights --
 		print("== round 6: replay viewer ==")
@@ -3422,5 +3780,6 @@ class AcceptanceDriver extends Node:
 		else:
 			PlayerConfig.erase_section_key(AppSettings.CUSTOM_SECTION, "GamepadLayout")
 			ControllerLayout.apply()
+		window.size = old_window_size
 		await frames(2)
 

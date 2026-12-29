@@ -1,8 +1,10 @@
 extends Node
-## Builds the three built-in arena map scenes stored in res://maps:
-##   res://maps/street.tscn  (Snowball Street)
-##   res://maps/park.tscn    (Frozen Park)
-##   res://maps/plaza.tscn   (Festival Plaza)
+## Builds the built-in arena map scenes stored in res://maps:
+##   res://maps/street.tscn    (Snowball Street)
+##   res://maps/park.tscn      (Frozen Park)
+##   res://maps/plaza.tscn     (Festival Plaza)
+##   res://maps/tutorial.tscn  (Training Yard, solo Tutorial mode: one fixed
+##                              snowbank cover, a clear throwing lane and 8 spawns)
 ## Run with:
 ##   godot --headless --path . res://tools/build_maps.tscn
 ##
@@ -45,6 +47,8 @@ func _build_map(map_id: String) -> bool:
 			_build_park_floor(root, theme)
 		"plaza":
 			_build_plaza_floor(root, theme)
+		"tutorial":
+			_build_tutorial_floor(root, theme)
 		_:
 			_build_street_floor(root, theme)
 	_build_boundary(root)
@@ -53,10 +57,12 @@ func _build_map(map_id: String) -> bool:
 			_build_park_scenery(root)
 		"plaza":
 			_build_plaza_scenery(root)
+		"tutorial":
+			_build_tutorial_scenery(root)
 		_:
 			_build_street_scenery(root)
 	_build_covers(root, map_id, theme)
-	_build_entities(root)
+	_build_entities(root, map_id)
 	var packed := PackedScene.new()
 	var err := packed.pack(root)
 	if err == OK:
@@ -190,6 +196,19 @@ func _build_plaza_floor(root: Node3D, theme: Dictionary) -> void:
 		_box(root, floor_node, Vector3(0.32, 0.03, 26.8), Vector3(side * 13.2, 0.024, 0.0), curb, Vector3.ZERO, "PaverBorder")
 
 
+## Training Yard: one shoveled practice lane running north from the start spot.
+func _build_tutorial_floor(root: Node3D, theme: Dictionary) -> void:
+	var floor_node := _group(root, "TutorialFloor")
+	var lane := GameMaps.color_of(theme, "sidewalk", Color("e4eef9"))
+	var mark := GameMaps.color_of(theme, "accent", Color("ffd166"))
+	_box(root, floor_node, Vector3(4.4, 0.04, 21.0), Vector3(0.0, -0.012, 0.5), lane, Vector3.ZERO, "TrainingLane")
+	for i in 7:
+		var z := 8.5 - float(i) * 2.5
+		_box(root, floor_node, Vector3(1.3, 0.018, 0.24), Vector3(0.0, 0.014, z), mark, Vector3.ZERO, "LaneMark")
+	# Warm-up mat where the tutorial starts (FfaSpawn1 sits here).
+	_box(root, floor_node, Vector3(3.2, 0.03, 2.2), Vector3(0.0, -0.02, 8.0), Color("bfd8f2"), Vector3.ZERO, "StartMat")
+
+
 func _build_boundary(root: Node3D) -> void:
 	var body := StaticBody3D.new()
 	body.name = "Boundary"
@@ -314,10 +333,28 @@ func _build_plaza_scenery(root: Node3D) -> void:
 			_add_prop(root, scenery, MapProps.build_snowman(1.1), Vector3(sx * 17.8, 0.0, sz * 24.4), -0.4 * sx, "Snowman")
 
 
+func _build_tutorial_scenery(root: Node3D) -> void:
+	var scenery := _group(root, "Scenery")
+	# Snowy pine ring around the practice yard.
+	var ring := 20
+	for i in ring:
+		var angle := TAU * float(i) / float(ring)
+		var radius := 25.0 + sin(float(i) * 2.1) * 1.4
+		var scale_factor := 0.92 + fposmod(sin(float(i) * 1.7), 1.0) * 0.42
+		_add_prop(root, scenery, MapProps.build_tree(scale_factor), Vector3(cos(angle) * radius, 0.0, sin(angle) * radius), 0.0, "SnowyPine")
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			_add_prop(root, scenery, MapProps.build_lamp(Color("ffd98a")), Vector3(sx * 19.2, 0.0, sz * 19.2), 0.0, "LampPost")
+			_add_prop(root, scenery, MapProps.build_snowman(1.05), Vector3(sx * 23.8, 0.0, sz * 6.4), PI * 0.5 * sx, "Snowman")
+			_sphere(root, scenery, 0.8, Vector3(sx * 18.9, 0.15, sz * 18.9), SNOW_WHITE, Vector3(1.6, 0.4, 1.3), "BushSnowMound")
+
+
 # -- Covers --------------------------------------------------------------------
 
 ## Entity key points placed in every built-in arena. Covers keep clear of these.
-func _entity_layout() -> Array[Dictionary]:
+func _entity_layout(map_id: String = "") -> Array[Dictionary]:
+	if map_id == "tutorial":
+		return _tutorial_entity_layout()
 	var list: Array[Dictionary] = []
 	list.append({"name": "Hill", "scene": "res://ent/hill.tscn", "pos": Vector3(0.0, 0.0, 0.0), "props": {"radius": 4.2}})
 	list.append({"name": "FlagRed", "scene": "res://ent/flag.tscn", "pos": Vector3(-15.0, 0.0, 0.0), "props": {"team": 0}})
@@ -334,9 +371,24 @@ func _entity_layout() -> Array[Dictionary]:
 	return list
 
 
-func _build_entities(root: Node3D) -> void:
+## Training Yard: the kid starts on FfaSpawn1 looking down the lane (-Z). The
+## other spawns are spread around the yard for completeness.
+func _tutorial_entity_layout() -> Array[Dictionary]:
+	var list: Array[Dictionary] = []
+	var spots: Array[Vector3] = [
+		Vector3(0.0, 0.0, 8.0),
+		Vector3(0.0, 0.0, -9.0), Vector3(9.0, 0.0, -9.0), Vector3(-9.0, 0.0, -9.0),
+		Vector3(13.0, 0.0, 0.0), Vector3(-13.0, 0.0, 0.0),
+		Vector3(9.0, 0.0, 9.0), Vector3(-9.0, 0.0, 9.0),
+	]
+	for i in spots.size():
+		list.append({"name": "FfaSpawn%d" % (i + 1), "scene": "res://ent/ffa_spawn.tscn", "pos": spots[i], "props": {}})
+	return list
+
+
+func _build_entities(root: Node3D, map_id: String = "") -> void:
 	var holder := _group(root, "Entities")
-	for entry: Dictionary in _entity_layout():
+	for entry: Dictionary in _entity_layout(map_id):
 		var packed := load(str(entry["scene"])) as PackedScene
 		if packed == null:
 			printerr("build_maps: missing entity scene ", entry["scene"])
@@ -357,7 +409,10 @@ func _build_covers(root: Node3D, map_id: String, theme: Dictionary) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261228 + map_id.hash() % 1000
 	var avoid: Array[Vector3] = []
-	for entry: Dictionary in _entity_layout():
+	if map_id == "tutorial":
+		_build_tutorial_covers(root, holder)
+		return
+	for entry: Dictionary in _entity_layout(map_id):
 		avoid.append(entry["pos"] as Vector3)
 	var target_count := 16 if map_id != "park" else 15
 	var placed: Array[Vector3] = []
@@ -390,6 +445,29 @@ func _build_covers(root: Node3D, map_id: String, theme: Dictionary) -> void:
 		cover.owner = root
 	if placed.size() < target_count:
 		printerr("build_maps: ", map_id, " placed only ", placed.size(), " of ", target_count, " covers")
+
+
+## Training Yard: a fixed cover layout. The snowbank at (-2.6, 5.6) is the
+## crouch-cover lesson, right beside the start of the lane, and nothing sits in
+## the lane in front of the start spot so every throw has a clear path.
+func _build_tutorial_covers(root: Node3D, holder: Node3D) -> void:
+	var defs := [
+		["snowbank", Vector3(-2.6, 0.0, 5.6)],
+		["fort", Vector3(-8.4, 0.0, -1.6)],
+		["snowbank", Vector3(8.2, 0.0, 1.4)],
+		["bench", Vector3(6.4, 0.0, 9.4)],
+		["bin", Vector3(-6.8, 0.0, 9.6)],
+	]
+	for i in defs.size():
+		var kind_name := str(defs[i][0])
+		var pos: Vector3 = defs[i][1] as Vector3
+		var cover := Cover.new()
+		cover.kind = Cover.kind_from_name(kind_name)
+		cover.variant = 0
+		cover.name = "Cover_%s_%02d" % [kind_name.capitalize(), i + 1]
+		cover.position = pos
+		holder.add_child(cover)
+		cover.owner = root
 
 
 func _weighted_kind(weights: Dictionary, rng: RandomNumberGenerator) -> Cover.Kind:

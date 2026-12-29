@@ -179,7 +179,6 @@ func _build_environment() -> void:
 				if _arena != null:
 					_arena.name = "Arena"
 					_world_root.add_child(_arena)
-					_apply_entity_markers()
 					return
 	_build_fallback_ground(cfg)
 
@@ -237,25 +236,6 @@ func _build_fallback_ground(cfg: Dictionary) -> void:
 	pole.material_override = GameVisuals.mat(Color("b6c8dd"))
 	pole.position = Vector3(0.0, 2.0, 0.0)
 	_world_root.add_child(pole)
-
-
-func _apply_entity_markers() -> void:
-	if _arena == null:
-		return
-	var mode_id := replay.game_mode
-	var show_ffa := mode_id == GameModes.FFA or mode_id == GameModes.ARENA
-	var show_team := GameModes.is_team_mode(mode_id)
-	var show_flags := mode_id == GameModes.CTF
-	var show_hill := mode_id == GameModes.KOTH
-	for node: Node in _arena.find_children("*", "", true, false):
-		if node is FfaSpawn:
-			(node as FfaSpawn).set_markers_visible(show_ffa)
-		elif node is TeamSpawn:
-			(node as TeamSpawn).set_markers_visible(show_team)
-		elif node is FlagPoint:
-			(node as FlagPoint).set_markers_visible(show_flags)
-		elif node is HillZone:
-			(node as HillZone).set_markers_visible(show_hill)
 
 
 func _spawn_actors() -> void:
@@ -767,11 +747,16 @@ func _spawn_puff(pos: Vector3, color: Color = Color("f6faff")) -> void:
 	burst.position = pos
 	_balls_root.add_child(burst)
 	burst.emitting = true
+	# Free the puff by instance id so closing the viewer or the recap before
+	# the timer fires never leaves a pending timer holding a freed node.
+	var burst_id := burst.get_instance_id()
 	var tree := get_tree()
 	if tree != null:
 		tree.create_timer(1.1, false).timeout.connect(func() -> void:
-			if is_instance_valid(burst):
-				burst.queue_free()
+			if is_instance_id_valid(burst_id):
+				var node: Variant = instance_from_id(burst_id)
+				if node is Node:
+					(node as Node).queue_free()
 		)
 
 

@@ -3,7 +3,7 @@ extends RefCounted
 ## Registry of playable maps. Built-in maps have two parts: a theme (sky,
 ## ground, cover mix and scenery used by the infinite streamed lane) and a real
 ## arena scene stored in res://maps/<id>.tscn (the free-area map used by
-## multiplayer and arena survival).
+## multiplayer, arena survival and the tutorial).
 ##
 ## Mods are single maps (no map packs), adapted from the Corpse Tools modding
 ## system: each mod is one folder with a map scene, a map.gd info file, a
@@ -17,7 +17,7 @@ extends RefCounted
 ## A mod map is offered for a mode when the mode is listed in MapTypes AND the
 ## scene holds the entities that mode needs (see GameModes.required_features).
 
-const ORDER: Array[String] = ["street", "park", "plaza"]
+const ORDER: Array[String] = ["street", "park", "plaza", "tutorial"]
 const MODS_DIR := "res://mods"
 ## Folder inside the user data dir (snowball_street) that holds the user's mods.
 const USER_MODS_FOLDER := "mods"
@@ -117,6 +117,37 @@ const MAPS := {
 		"cover_kinds": {"snowbank": 26, "gift": 30, "fort": 26, "bin": 18},
 		"extra_covers": 2,
 	},
+	"tutorial": {
+		"name": "Training Yard",
+		"tagline": "A quiet practice yard: move, jump, cover, throw, aim, homing shot and lob.",
+		"scene": "res://maps/tutorial.tscn",
+		"author": "Built-in (AI-built)",
+		"types": ["tutorial"],
+		"accent": Color("ffd166"),
+		"sky_top": Color("4aa3ff"),
+		"sky_horizon": Color("dff1ff"),
+		"ground_horizon": Color("f3f9ff"),
+		"ground_bottom": Color("dcebfa"),
+		"ambient": Color(0.82, 0.9, 1.0),
+		"ambient_energy": 0.74,
+		"fog": Color(0.88, 0.95, 1.0),
+		"fog_density": 0.005,
+		"sun_color": Color(1.0, 0.96, 0.88),
+		"sun_energy": 1.28,
+		"snow_tint": Color(1.0, 1.0, 1.0, 0.95),
+		"ground": Color("f3f9ff"),
+		"road": Color("cfe0f2"),
+		"tracks": false,
+		"track": Color("bccfe4"),
+		"sidewalk": Color("e4eef9"),
+		"curb": Color("a9bcd2"),
+		"edge_line": Color("f8fbff"),
+		"center_style": "yard",
+		"center_width": 8.0,
+		"scenery": "tutorial",
+		"cover_kinds": {"snowbank": 50, "fort": 30, "bench": 20},
+		"extra_covers": 0,
+	},
 }
 
 const EMPTY_FEATURES := {
@@ -190,6 +221,7 @@ The game creates it on first start:
   <user data>/mods  (the game's user data folder is named snowball_street)
 On Linux:   ~/.local/share/snowball_street/mods
 On Windows: %APPDATA%/snowball_street/mods
+On macOS:   ~/Library/Application Support/snowball_street/mods
 It can hold .pck files exported by you or other players, and plain folders
 with map.gd + scene + preview for quick testing in the editor (when testing a
 folder that uses imported textures or models, press \"Export .pck\" first and
@@ -387,7 +419,7 @@ static func modes_for_map(id: String) -> Array[String]:
 		return out
 	var declared: Array = get_map(id).get("types", [])
 	var features := features_of(id)
-	for mode_id: String in GameModes.ALL:
+	for mode_id: String in GameModes.KNOWN:
 		if not declared.has(mode_id):
 			continue
 		if GameModes.supported_by_features(mode_id, features):
@@ -695,16 +727,48 @@ static func _unload_user_packs(root: String) -> void:
 
 
 static func _scan_project_mods() -> void:
+	var entries: Array[String] = []
 	var dir := DirAccess.open(MODS_DIR)
-	if dir == null:
-		return
+	if dir != null:
+		entries = _sub_folders(dir)
+	# A mounted mod .pck takes over res://mods in DirAccess, so a game that
+	# runs from a project folder (Godot editor) would not see the loose mod
+	# folders in res://mods any more. List that folder on disk as well.
+	var disk_dir := _project_mods_dir_on_disk()
+	if disk_dir != "":
+		var disk := DirAccess.open(disk_dir)
+		if disk != null:
+			for folder_name: String in _sub_folders(disk):
+				if not entries.has(folder_name):
+					entries.append(folder_name)
+	entries.sort()
+	for folder_name: String in entries:
+		_load_mod(MODS_DIR.path_join(folder_name), folder_name, "project")
+
+
+## Sub-folder names of an open folder, skipping hidden and private ("_") ones.
+static func _sub_folders(dir: DirAccess) -> Array[String]:
+	var out: Array[String] = []
 	dir.list_dir_begin()
 	var entry := dir.get_next()
 	while entry != "":
-		if dir.current_is_dir() and not entry.begins_with(".") and not entry.begins_with("_") and not entry.begins_with("__"):
-			_load_mod(MODS_DIR.path_join(entry), entry, "project")
+		if dir.current_is_dir() and not entry.begins_with(".") and not entry.begins_with("_"):
+			out.append(entry)
 		entry = dir.get_next()
 	dir.list_dir_end()
+	return out
+
+
+## The project's mods folder on disk when the game runs from a project folder
+## (editor build), otherwise "". An exported game has res:// packed, so its
+## project mods come from the pack listing of MODS_DIR instead.
+static func _project_mods_dir_on_disk() -> String:
+	if not FileAccess.file_exists("res://project.godot"):
+		return ""
+	var abs_dir := ProjectSettings.globalize_path(MODS_DIR)
+	if abs_dir == "" or abs_dir == MODS_DIR or not DirAccess.dir_exists_absolute(abs_dir):
+		return ""
+	return abs_dir
 
 
 ## Canonical mod id for a folder name: lower case with spaces turned into

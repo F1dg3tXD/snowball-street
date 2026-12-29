@@ -13,8 +13,13 @@ extends CanvasLayer
 ##   - bottom-right: B (throw / aim / homing) and A (crouch / jump / run)
 ##   - top-right: SELECT (help / mute / scoreboard) and START (pause)
 ## Multitouch is handled per finger index, so the player can move with one
-## thumb and throw with the other. On release/hide every held action is
+## thumb and throw with the other. A finger that lands on A or B can slide to
+## the other one without lifting: B stays held while the finger is on A, so
+## one thumb can hold B + A (aim or lob). On release/hide every held action is
 ## released so the kid never keeps walking.
+##
+## On the single-player result screen the controls switch to a result mode
+## that draws only the START button, so a touch player can always play again.
 
 const NAVY := Color(0.06, 0.12, 0.27, 0.55)
 const NAVY_PRESSED := Color(0.15, 0.36, 0.74, 0.82)
@@ -34,6 +39,10 @@ var _joy_vec := Vector2.ZERO
 var _joy_touch := -2
 var _joy_active := false
 var _button_touches: Dictionary = {}
+## Finger index -> button currently held by sliding onto it (A <-> B).
+var _slide_touches: Dictionary = {}
+## Result screen mode: only the START button is drawn and touchable.
+var _result_only := false
 var _pressed := {"a": false, "b": false, "start": false, "select": false}
 var _held_actions: Dictionary = {}
 var _centers: Dictionary = {}
@@ -75,19 +84,27 @@ func is_active() -> bool:
 	return _active
 
 
-## Main calls this every frame: true only while the match is live and unpaused.
-func set_active(active: bool) -> void:
+## Main calls this every frame: true while the match is live and unpaused.
+## result_only switches to the result-screen mode (only START is usable).
+func set_active(active: bool, result_only: bool = false) -> void:
 	var want := active and is_mobile_device()
-	if want == _active:
+	if want == _active and result_only == _result_only:
 		if want and visible != want:
 			visible = true
 		return
+	var mode_changed := want and _active and result_only != _result_only
+	_result_only = result_only
 	_active = want
 	visible = want
-	if not want:
+	if not want or mode_changed:
 		_release_all()
 	if _canvas != null:
 		_canvas.queue_redraw()
+
+
+## True while the touch controls are in result-screen mode (START only).
+func is_result_mode() -> bool:
+	return _result_only and _active
 
 
 func _process(_delta: float) -> void:
@@ -123,20 +140,22 @@ func _draw_controls() -> void:
 	if _canvas == null:
 		return
 	_layout()
-	# Virtual joystick base and knob.
-	var base_center := _joy_origin if _joy_active else _joy_home
-	_canvas.draw_circle(base_center, _joy_radius, NAVY)
-	_canvas.draw_arc(base_center, _joy_radius, 0.0, TAU, 48, OUTLINE_ACTIVE if _joy_active else OUTLINE, 4.0, true)
-	var inner := _joy_radius * 0.62
-	_canvas.draw_arc(base_center, inner, 0.0, TAU, 36, Color(0.65, 0.82, 1.0, 0.22), 2.0, true)
-	var knob := base_center + _joy_vec * _joy_radius * 0.72
-	_canvas.draw_circle(knob, _joy_radius * 0.42, Color(0.55, 0.78, 1.0, 0.42))
-	_canvas.draw_circle(knob, _joy_radius * 0.34, Color(0.82, 0.92, 1.0, 0.85))
-	_canvas.draw_arc(knob, _joy_radius * 0.34, 0.0, TAU, 28, Color(1.0, 1.0, 1.0, 0.75), 3.0, true)
+	if not _result_only:
+		# Virtual joystick base and knob.
+		var base_center := _joy_origin if _joy_active else _joy_home
+		_canvas.draw_circle(base_center, _joy_radius, NAVY)
+		_canvas.draw_arc(base_center, _joy_radius, 0.0, TAU, 48, OUTLINE_ACTIVE if _joy_active else OUTLINE, 4.0, true)
+		var inner := _joy_radius * 0.62
+		_canvas.draw_arc(base_center, inner, 0.0, TAU, 36, Color(0.65, 0.82, 1.0, 0.22), 2.0, true)
+		var knob := base_center + _joy_vec * _joy_radius * 0.72
+		_canvas.draw_circle(knob, _joy_radius * 0.42, Color(0.55, 0.78, 1.0, 0.42))
+		_canvas.draw_circle(knob, _joy_radius * 0.34, Color(0.82, 0.92, 1.0, 0.85))
+		_canvas.draw_arc(knob, _joy_radius * 0.34, 0.0, TAU, 28, Color(1.0, 1.0, 1.0, 0.75), 3.0, true)
 
 	var labels := {"a": "A", "b": "B", "start": "START", "select": "SELECT"}
 	var font_sizes := {"a": 34, "b": 40, "start": 13, "select": 12}
-	for id: String in ["select", "start", "a", "b"]:
+	var order: Array = ["start"] if _result_only else ["select", "start", "a", "b"]
+	for id: String in order:
 		var center: Vector2 = _centers[id]
 		var radius: float = _radii[id]
 		var down := bool(_pressed.get(id, false))
@@ -154,7 +173,8 @@ func _draw_controls() -> void:
 
 func _hit_button(pos: Vector2) -> String:
 	_layout()
-	for id: String in ["b", "a", "start", "select"]:
+	var order: Array = ["start"] if _result_only else ["b", "a", "start", "select"]
+	for id: String in order:
 		var center: Vector2 = _centers[id]
 		var radius: float = float(_radii[id]) + 14.0
 		if pos.distance_to(center) <= radius:
@@ -193,9 +213,12 @@ func _touch_down(index: int, pos: Vector2) -> void:
 	var hit := _hit_button(pos)
 	if hit != "":
 		_button_touches[index] = hit
+		_slide_touches.erase(index)
 		_set_button(hit, true)
 		if _canvas != null:
 			_canvas.queue_redraw()
+		return
+	if _result_only:
 		return
 	# Left / lower part of the screen: floating joystick.
 	var size := _canvas.size if _canvas != null else Vector2(1280.0, 720.0)
@@ -210,6 +233,9 @@ func _touch_down(index: int, pos: Vector2) -> void:
 
 
 func _touch_drag(index: int, pos: Vector2) -> void:
+	if _button_touches.has(index):
+		_slide_drag(index, pos)
+		return
 	if index != _joy_touch or not _joy_active:
 		return
 	var offset := pos - _joy_origin
@@ -233,13 +259,48 @@ func _touch_up(index: int) -> void:
 		return
 	if _button_touches.has(index):
 		var id := str(_button_touches[index])
+		var overlay := str(_slide_touches.get(index, ""))
 		_button_touches.erase(index)
-		# Another finger might still hold the same button.
-		var still_held := _button_touches.values().has(id)
-		if not still_held:
+		_slide_touches.erase(index)
+		# Release the slid-onto button first, then the button the finger landed
+		# on, unless another finger still holds it.
+		if overlay != "" and not _button_held_by_other(overlay, index):
+			_set_button(overlay, false)
+		if not _button_held_by_other(id, index):
 			_set_button(id, false)
 		if _canvas != null:
 			_canvas.queue_redraw()
+
+
+## A finger that landed on A or B slides to the other button without lifting:
+## the first button (for example B while aiming) stays held and the other one
+## (A) goes down while the finger is over it. Sliding back lets go of it again.
+func _slide_drag(index: int, pos: Vector2) -> void:
+	var anchor := str(_button_touches[index])
+	var overlay := str(_slide_touches.get(index, ""))
+	var hit := _hit_button(pos)
+	var next := ""
+	if (anchor == "a" or anchor == "b") and (hit == "a" or hit == "b") and hit != anchor:
+		next = hit
+	if next == overlay:
+		return
+	_slide_touches[index] = next
+	if overlay != "" and not _button_held_by_other(overlay, index):
+		_set_button(overlay, false)
+	if next != "":
+		_set_button(next, true)
+	if _canvas != null:
+		_canvas.queue_redraw()
+
+
+func _button_held_by_other(id: String, index: int) -> bool:
+	for key: Variant in _button_touches.keys():
+		if int(key) != index and str(_button_touches[key]) == id:
+			return true
+	for key: Variant in _slide_touches.keys():
+		if int(key) != index and str(_slide_touches[key]) == id:
+			return true
+	return false
 
 
 func _update_dpad_actions() -> void:
@@ -291,6 +352,7 @@ func _release_all() -> void:
 	_joy_touch = -2
 	_joy_vec = Vector2.ZERO
 	_button_touches.clear()
+	_slide_touches.clear()
 	_mouse_active = false
 	for action_variant: Variant in _held_actions.keys():
 		var action := str(action_variant)

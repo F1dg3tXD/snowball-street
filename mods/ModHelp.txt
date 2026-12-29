@@ -55,6 +55,7 @@ The game creates it on first start:
   <user data>/mods  (the game's user data folder is named snowball_street)
 On Linux:   ~/.local/share/snowball_street/mods
 On Windows: %APPDATA%/snowball_street/mods
+On macOS:   ~/Library/Application Support/snowball_street/mods
 It can hold .pck files exported by you or other players, and plain folders
 with map.gd + scene + preview for quick testing in the editor (when testing a
 folder that uses imported textures or models, press "Export .pck" first and

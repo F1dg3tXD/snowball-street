@@ -8,6 +8,11 @@ extends Node3D
 ## Solo Arena Survival: waves of rival kids over a finite arena scene from
 ## res://maps. The wave grows with time, score = 100 per KO + seconds alive.
 ##
+## Solo Tutorial: guided steps in the Training Yard map (TutorialDirector):
+## move, jump, cover, throw, aim, homing shot and lob against passive targets.
+## Replays and the Play of the Game recap exist for multiplayer matches only;
+## a solo game over just shows the result screen, where Start plays again.
+##
 ## Multiplayer (Game.mode == MULTIPLAYER): top-down player-vs-player snowball
 ## match on a finite arena scene. Modes (GameModes): ffa, tdm, koth, ctf.
 ## Each peer simulates its own kid, broadcasts its state at 20 Hz through
@@ -43,11 +48,13 @@ var state: GameState = GameState.PLAYING
 var state_time := 0.0
 var mode: int = 0
 var map_id := "street"
-## Mode id from GameModes: infinite, arena, koth, ctf, tdm, ffa.
+## Mode id from GameModes: infinite, arena, tutorial, koth, ctf, tdm, ffa.
 var game_mode := GameModes.INFINITE
 var is_multiplayer := false
-## True in solo Arena Survival (arena scene, no streamed street).
+## True in solo Arena Survival and in the Tutorial (arena scene, no stream).
 var is_arena := false
+## True in the solo Tutorial mode (Training Yard).
+var is_tutorial := false
 ## True in team modes (TDM and CTF).
 var is_team_mode := false
 var my_peer_id := 1
@@ -114,8 +121,6 @@ var _replay_recorder: ReplayRecorder = null
 var _replay_data: ReplayData = null
 var _replay_saved := false
 var _replay_saved_path := ""
-var _replay_enemy_ids: Dictionary = {}
-var _replay_next_enemy_id := 1
 var _potg_overlay: PotgOverlay = null
 var _potg_flow_active := false
 var _potg_info_ready := false
@@ -126,6 +131,7 @@ var _potg_info: Dictionary = {}
 var _return_timer := -1.0
 var _lobby_returning := false
 var _mobile_controls: MobileControls = null
+var _tutorial: TutorialDirector = null
 
 @onready var _camera_node: FollowCamera = $MainCamera
 @onready var _world_root: Node3D = $World
@@ -158,7 +164,8 @@ func _ready() -> void:
 	else:
 		my_peer_id = 1
 	_resolve_mode(game)
-	is_arena = not is_multiplayer and game_mode == GameModes.ARENA
+	is_tutorial = not is_multiplayer and game_mode == GameModes.TUTORIAL
+	is_arena = not is_multiplayer and (game_mode == GameModes.ARENA or is_tutorial)
 	is_team_mode = GameModes.is_team_mode(game_mode)
 
 	_setup_environment()
@@ -218,6 +225,8 @@ func _ready() -> void:
 	state = GameState.PLAYING
 	state_time = 0.0
 	var mode_title := "ARENA SURVIVAL" if is_arena else "SOLO RUN"
+	if is_tutorial:
+		mode_title = "TUTORIAL"
 	if is_multiplayer:
 		mode_title = GameModes.short_name(game_mode)
 	hud.set_mode(is_multiplayer, GameMaps.display_name(map_id), 1, mode_title)
@@ -236,7 +245,10 @@ func _ready() -> void:
 	else:
 		if is_arena:
 			hud.set_score(0, 0, 0.0, _arena_info())
-		hud.show_wave_banner(1)
+		if is_tutorial:
+			_begin_tutorial()
+		else:
+			hud.show_wave_banner(1)
 	# Touch controls only on mobile / touchscreen web builds, only while playing.
 	if MobileControls.is_mobile_device():
 		_mobile_controls = MobileControls.new()
@@ -262,13 +274,17 @@ func _resolve_mode(game: Node) -> void:
 	else:
 		game_mode = GameModes.normalize(requested, false)
 		if not GameMaps.supports_mode(map_id, game_mode):
-			game_mode = GameModes.INFINITE if GameMaps.supports_mode(map_id, GameModes.INFINITE) else GameModes.ARENA
+			game_mode = GameModes.ARENA
+			for candidate: String in [GameModes.INFINITE, GameModes.ARENA, GameModes.TUTORIAL]:
+				if GameMaps.supports_mode(map_id, candidate):
+					game_mode = candidate
+					break
 
 
-## Multiplayer and solo Arena Survival play on the map's arena scene. Only
-## solo Infinite Run uses the streamed street.
+## Multiplayer, solo Arena Survival and the Tutorial play on the map's arena
+## scene. Only solo Infinite Run uses the streamed street.
 func _uses_arena_scene() -> bool:
-	return is_multiplayer or game_mode == GameModes.ARENA
+	return is_multiplayer or game_mode == GameModes.ARENA or game_mode == GameModes.TUTORIAL
 
 
 func _session() -> Node:
@@ -412,8 +428,14 @@ func _process(delta: float) -> void:
 	_update_replay_recording(delta)
 	_update_potg_flow(delta)
 	if _mobile_controls != null:
-		var pad_live := state == GameState.PLAYING and not match_over and not pause_menu.is_open() and _potg_overlay == null
-		_mobile_controls.set_active(pad_live)
+		# On a result screen without a recap (all solo game overs, the tutorial
+		# complete screen and the end of a multiplayer match) the touch controls
+		# switch to result mode, which draws only START so the player can never
+		# get stuck without buttons.
+		var paused := pause_menu.is_open()
+		var pad_live := state == GameState.PLAYING and not match_over and not paused and _potg_overlay == null
+		var on_result := (state == GameState.GAME_OVER or (is_multiplayer and match_over)) and not paused and _potg_overlay == null
+		_mobile_controls.set_active(pad_live or on_result, on_result and not pad_live)
 
 
 func _update_snow_position() -> void:
@@ -482,27 +504,8 @@ func _collect_map_entities() -> void:
 		for i in GameModes.MAX_PLAYERS:
 			var angle := TAU * float(i) / float(GameModes.MAX_PLAYERS)
 			_ffa_spawns.append(Vector3(cos(angle) * 8.0, 0.0, sin(angle) * 8.0))
-	_apply_entity_markers()
-
-
-## Show only the entity markers the current mode uses, so a solo arena run is
-## not cluttered with flags, team pads and the hill ring.
-func _apply_entity_markers() -> void:
-	if arena == null:
-		return
-	var show_ffa := game_mode == GameModes.FFA or game_mode == GameModes.ARENA
-	var show_team := GameModes.is_team_mode(game_mode)
-	var show_flags := game_mode == GameModes.CTF
-	var show_hill := game_mode == GameModes.KOTH
-	for node: Node in arena.find_children("*", "", true, false):
-		if node is FfaSpawn:
-			(node as FfaSpawn).set_markers_visible(show_ffa)
-		elif node is TeamSpawn:
-			(node as TeamSpawn).set_markers_visible(show_team)
-		elif node is FlagPoint:
-			(node as FlagPoint).set_markers_visible(show_flags)
-		elif node is HillZone:
-			(node as HillZone).set_markers_visible(show_hill)
+	# The entity pads, flags, hill ring and labels are editor-only debug shapes:
+	# each entity hides them in its own _ready(), so nothing else to do here.
 
 
 func _look_for(pos: Vector3) -> Vector3:
@@ -660,31 +663,50 @@ func _start_new_game() -> void:
 	hud.set_cover(false)
 	hud.set_homing(0.0, Player.HOMING_COOLDOWN, true)
 	audio.play("start")
-	hud.show_wave_banner(1)
+	if is_tutorial:
+		_begin_tutorial()
+	else:
+		hud.show_wave_banner(1)
 	_begin_replay_recording()
 
 
-func _trigger_game_over() -> void:
+## Freeze a solo run on its result screen. Returns false when the run already
+## ended. Shared by the solo game over and the tutorial complete screen.
+func _freeze_solo_run() -> bool:
 	if state == GameState.GAME_OVER:
-		return
+		return false
 	state = GameState.GAME_OVER
 	state_time = 0.0
 	player.set_active(false)
 	for enemy in enemies:
 		if is_instance_valid(enemy):
 			enemy.active = false
+	get_tree().paused = true
+	hud.set_cover(false)
+	return true
+
+
+func _trigger_game_over() -> void:
+	if not _freeze_solo_run():
+		return
 	var details := ""
 	if is_arena:
 		details = "TIME %d s  •  KNOCKOUTS %d  •  WAVE %d" % [int(run_time), kos, wave]
-	# Save the replay and line up the Play of the Game recap before pausing.
-	_finalize_replay({"result_title": "GAME OVER", "result_detail": details, "win": false, "winner_peer": -1, "score": score, "kos": kos, "distance": distance})
-	get_tree().paused = true
 	audio.play("game_over")
-	hud.set_cover(false)
-	var note := "Replay saved  •  Play of the Game coming up..." if _replay_saved else "Play of the Game coming up..."
-	hud.show_game_over(score, kos, int(distance), details, note)
-	_begin_potg_flow()
+	# Solo runs never record a replay and have no Play of the Game recap: the
+	# result screen is the end state, and Start plays again right away.
+	hud.show_game_over(score, kos, int(distance), details)
 
+
+## Tutorial finished: same result screen as a solo game over so Start plays the
+## tutorial again.
+func _trigger_tutorial_complete() -> void:
+	if not _freeze_solo_run():
+		return
+	audio.play("win")
+	score = kos * 100
+	hud.show_match_over("TUTORIAL COMPLETE!", "MOVE  •  JUMP  •  COVER  •  THROW  •  AIM  •  HOMING  •  LOB", score, true, "You are ready for Snowball Street!")
+	hud.set_result_prompt("PRESS START TO PLAY AGAIN")
 
 func _clear_transient_actors() -> void:
 	for child in _actors_root.get_children():
@@ -702,6 +724,9 @@ func _clear_transient_actors() -> void:
 
 func _update_playing(delta: float) -> void:
 	if not player.active:
+		return
+	if is_tutorial:
+		_update_tutorial(delta)
 		return
 	if is_arena:
 		_update_arena(delta)
@@ -787,7 +812,75 @@ func _begin_wave(wave_number: int) -> void:
 
 
 func _arena_info() -> String:
+	if is_tutorial:
+		return "TUTORIAL"
 	return "WAVE %d  •  %d s" % [wave, int(run_time)]
+
+
+## Solo Tutorial: guided steps in the Training Yard. No waves, no timer.
+func _update_tutorial(delta: float) -> void:
+	score = kos * 100
+	hud.set_score(score, kos, 0.0, _arena_info())
+	_cleanup_actors()
+	if _tutorial != null:
+		_tutorial.update(delta)
+
+
+func _begin_tutorial() -> void:
+	if _tutorial == null:
+		_tutorial = TutorialDirector.new()
+		_tutorial.name = "TutorialDirector"
+		add_child(_tutorial)
+		_tutorial.finished.connect(_on_tutorial_finished)
+	_tutorial.begin(self, player, hud)
+
+
+func _on_tutorial_finished() -> void:
+	if state == GameState.PLAYING:
+		_trigger_tutorial_complete()
+
+
+## Spawn a still practice target for the tutorial (one hit knocks it out).
+func _tutorial_spawn_target(pos: Vector3) -> Enemy:
+	_add_enemy(pos, false)
+	if enemies.is_empty():
+		return null
+	var target := enemies[enemies.size() - 1] as Enemy
+	if target != null:
+		target.make_target(1)
+	return target
+
+
+## Pick a clear spot for a practice target `distance` metres in front of the
+## kid, turning away from snowbanks or other cover in the line of throw.
+func tutorial_target_spot(distance: float) -> Vector3:
+	var base := player.global_position
+	var facing := Vector3(player.facing.x, 0.0, player.facing.z)
+	if facing.length() < 0.05:
+		facing = Vector3(0.0, 0.0, -1.0)
+	facing = facing.normalized()
+	for offset: float in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, PI]:
+		var pos := base + facing.rotated(Vector3.UP, offset) * distance
+		pos.x = clampf(pos.x, -15.5, 15.5)
+		pos.z = clampf(pos.z, -15.5, 15.5)
+		pos.y = 0.0
+		if Vector2(pos.x - base.x, pos.z - base.z).length() < 2.5:
+			continue
+		if not _enemy_spot_free(pos):
+			continue
+		if _tutorial_line_clear(base + Vector3(0.0, 1.0, 0.0), pos + Vector3(0.0, 1.0, 0.0)):
+			return pos
+	var fallback := base + facing * distance
+	fallback.y = 0.0
+	return Vector3(clampf(fallback.x, -15.5, 15.5), 0.0, clampf(fallback.z, -15.5, 15.5))
+
+
+func _tutorial_line_clear(from: Vector3, to: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return true
+	var query := PhysicsRayQueryParameters3D.create(from, to, 1)
+	return space.intersect_ray(query).is_empty()
 
 
 func _spawn_enemy() -> void:
@@ -902,6 +995,9 @@ func _on_player_throw(direction: Vector3, mode_name: String, origin: Vector3) ->
 		return
 	_spawn_snowball("player", mode_name, origin, direction, 14.0)
 	_play_throw_sound(mode_name)
+	if _tutorial != null:
+		# strafe_holding is still set while B is released: "aimed" + strafe = lob.
+		_tutorial.notify_throw(mode_name, player.strafe_holding)
 	_replay_add_event("throw", {"peer": my_peer_id, "v": origin, "v2": direction.normalized(), "mode": mode_name, "speed": _replay_throw_speed(mode_name)})
 
 
@@ -1036,6 +1132,8 @@ func _on_player_aiming_changed(aiming: bool) -> void:
 func _on_player_jumped() -> void:
 	if state == GameState.PLAYING:
 		audio.play("jump")
+	if _tutorial != null and state == GameState.PLAYING:
+		_tutorial.notify_jump()
 
 
 func _on_player_crouched(crouched: bool) -> void:
@@ -1064,8 +1162,13 @@ func _on_player_hit(hearts_left: int) -> void:
 func _on_enemy_defeated(_enemy: Enemy, pos: Vector3) -> void:
 	if is_multiplayer or state != GameState.PLAYING:
 		return
+	if _tutorial != null:
+		_tutorial.notify_target_down(_enemy)
 	kos += 1
-	if is_arena:
+	if is_tutorial:
+		score = kos * 100
+		hud.set_score(score, kos, 0.0, _arena_info())
+	elif is_arena:
 		score = kos * 100 + int(run_time)
 		hud.set_score(score, kos, 0.0, _arena_info())
 	else:
@@ -1073,7 +1176,8 @@ func _on_enemy_defeated(_enemy: Enemy, pos: Vector3) -> void:
 		hud.set_score(score, kos, int(distance))
 	audio.play("ko")
 	_replay_add_event("hit", {"peer": my_peer_id, "victim": 0, "v": pos + Vector3(0.0, 0.8, 0.0), "value": 2})
-	_maybe_drop_heart(pos)
+	if not is_tutorial:
+		_maybe_drop_heart(pos)
 
 
 func _on_cover_destroyed(_cover: Cover, pos: Vector3) -> void:
@@ -1628,36 +1732,31 @@ func _finish_match(title: String, detail: String, win: bool, announce: bool = tr
 # -- Replays and Play of the Game ---------------------------------------------
 
 func _replay_players_meta() -> Array:
+	# Only called for multiplayer matches: solo runs record no replay.
 	var out: Array = []
-	if is_multiplayer:
-		var ids := _sorted_peer_ids()
-		for id: int in ids:
-			var rec: Dictionary = mp_players.get(id, {})
-			out.append({
-				"peer": id,
-				"name": str(rec.get("name", "Player")),
-				"color": int(rec.get("color", 0)),
-				"team": int(rec.get("team", GameModes.TEAM_NONE)),
-				"is_local": id == my_peer_id,
-			})
-	else:
+	var ids := _sorted_peer_ids()
+	for id: int in ids:
+		var rec: Dictionary = mp_players.get(id, {})
 		out.append({
-			"peer": my_peer_id,
-			"name": Game.username if _session() != null else "Snow Kid",
-			"color": player.color_index if player != null else 0,
-			"team": GameModes.TEAM_NONE,
-			"is_local": true,
+			"peer": id,
+			"name": str(rec.get("name", "Player")),
+			"color": int(rec.get("color", 0)),
+			"team": int(rec.get("team", GameModes.TEAM_NONE)),
+			"is_local": id == my_peer_id,
 		})
 	return out
 
 
 func _begin_replay_recording() -> void:
-	_replay_recorder = ReplayRecorder.new()
+	_replay_recorder = null
 	_replay_data = null
 	_replay_saved = false
 	_replay_saved_path = ""
-	_replay_enemy_ids.clear()
-	_replay_next_enemy_id = 1
+	# Replays, highlights and the Play of the Game recap are multiplayer only.
+	# Solo games never record, so there is no recap to get stuck in.
+	if not is_multiplayer:
+		return
+	_replay_recorder = ReplayRecorder.new()
 	var now := int(Time.get_unix_time_from_system())
 	_replay_recorder.begin({
 		"created_unix": now,
@@ -1693,7 +1792,7 @@ func _local_replay_state() -> Dictionary:
 		flags |= 2
 	if player.jumping:
 		flags |= 4
-	if is_multiplayer and downed:
+	if downed:
 		flags |= 8
 	var yaw := atan2(-player.facing.x, -player.facing.z)
 	return {
@@ -1703,7 +1802,7 @@ func _local_replay_state() -> Dictionary:
 		"input": _local_input_mask(),
 		"hearts": player.hearts,
 		"flags": flags,
-		"score": kos * 100 if is_multiplayer else score,
+		"score": kos * 100,
 	}
 
 
@@ -1721,53 +1820,27 @@ func _flags_from_rec(rec: Dictionary) -> int:
 
 
 func _replay_players_states() -> Array:
+	# Multiplayer only (solo runs have no recorder). Enemy snapshots stay empty:
+	# the arena enemies are not part of multiplayer replays.
 	var out: Array = []
 	if _replay_recorder == null:
 		return out
-	if is_multiplayer:
-		for entry_variant: Variant in _replay_recorder.players:
-			var entry: Dictionary = entry_variant
-			var peer := int(entry.get("peer", 1))
-			if peer == my_peer_id:
-				out.append(_local_replay_state())
-				continue
-			var rec: Dictionary = mp_players.get(peer, {})
-			out.append({
-				"pos": rec.get("pos", Vector3.ZERO),
-				"yaw": float(rec.get("yaw", 0.0)),
-				"jump_t": float(rec.get("jump_t", 0.0)),
-				"input": int(rec.get("input", 0)),
-				"hearts": int(rec.get("hearts", 0)),
-				"flags": _flags_from_rec(rec),
-				"score": int(rec.get("score", 0)),
-			})
-	else:
-		out.append(_local_replay_state())
-	return out
-
-
-func _replay_enemies_states() -> Array:
-	var out: Array = []
-	if is_multiplayer or _replay_recorder == null:
-		return out
-	var seen: Dictionary = {}
-	for enemy_variant: Variant in enemies:
-		var enemy := enemy_variant as Enemy
-		if enemy == null or not is_instance_valid(enemy) or not enemy.active or enemy.is_knocked_out():
+	for entry_variant: Variant in _replay_recorder.players:
+		var entry: Dictionary = entry_variant
+		var peer := int(entry.get("peer", 1))
+		if peer == my_peer_id:
+			out.append(_local_replay_state())
 			continue
-		var key := enemy.get_instance_id()
-		seen[key] = true
-		if not _replay_enemy_ids.has(key):
-			_replay_enemy_ids[key] = _replay_next_enemy_id
-			_replay_next_enemy_id = (_replay_next_enemy_id % 240) + 1
-		var to := player.global_position - enemy.global_position
-		var yaw := 0.0
-		if Vector2(to.x, to.z).length() > 0.05:
-			yaw = atan2(-to.x, -to.z)
-		out.append({"id": int(_replay_enemy_ids[key]), "pos": enemy.global_position, "yaw": yaw})
-	for key_variant: Variant in _replay_enemy_ids.keys():
-		if not seen.has(int(key_variant)):
-			_replay_enemy_ids.erase(key_variant)
+		var rec: Dictionary = mp_players.get(peer, {})
+		out.append({
+			"pos": rec.get("pos", Vector3.ZERO),
+			"yaw": float(rec.get("yaw", 0.0)),
+			"jump_t": float(rec.get("jump_t", 0.0)),
+			"input": int(rec.get("input", 0)),
+			"hearts": int(rec.get("hearts", 0)),
+			"flags": _flags_from_rec(rec),
+			"score": int(rec.get("score", 0)),
+		})
 	return out
 
 
@@ -1776,9 +1849,7 @@ func _update_replay_recording(delta: float) -> void:
 		return
 	if state != GameState.PLAYING or match_over:
 		return
-	if pause_menu.is_open() and not is_multiplayer:
-		return
-	_replay_recorder.tick(delta, _replay_players_states(), _replay_enemies_states())
+	_replay_recorder.tick(delta, _replay_players_states(), [])
 
 
 func _replay_add_event(kind: String, fields: Dictionary = {}) -> void:
@@ -1798,12 +1869,13 @@ func _replay_throw_speed(mode_name: String) -> float:
 
 
 func _finalize_replay(result: Dictionary) -> void:
+	# Solo runs never create a recorder, so this only runs for multiplayer.
 	if _replay_recorder == null or not _replay_recorder.active:
 		return
-	_replay_recorder.snapshot_now(_replay_players_states(), _replay_enemies_states())
+	_replay_recorder.snapshot_now(_replay_players_states(), [])
 	var net := _net()
 	var map_title_text := ""
-	if is_multiplayer and net != null:
+	if net != null:
 		map_title_text = str(net.call("map_title"))
 	else:
 		map_title_text = GameMaps.display_name(map_id)
@@ -1863,6 +1935,8 @@ func _local_potg_info() -> Dictionary:
 ## seconds from the end of the replay (tail + length), so every peer maps it
 ## onto its own recording of the same round.
 func _begin_potg_flow() -> void:
+	if not is_multiplayer:
+		return
 	if _replay_data == null or _replay_data.duration <= 0.01:
 		return
 	_potg_flow_active = true

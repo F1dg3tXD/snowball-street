@@ -4,5 +4,4 @@
 .venv/
 .freebuff/
 build/
-
-itch/
+/itch/
