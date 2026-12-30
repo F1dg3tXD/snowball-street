@@ -66,6 +66,10 @@ class AcceptanceDriver extends Node:
 		for i in count:
 			await get_tree().process_frame
 
+	func physics_frames(count: int) -> void:
+		for i in count:
+			await get_tree().physics_frame
+
 	func wait_until(cond: Callable, timeout: float) -> bool:
 		var start := Time.get_ticks_msec()
 		while Time.get_ticks_msec() - start < int(timeout * 1000.0):
@@ -73,6 +77,54 @@ class AcceptanceDriver extends Node:
 				return true
 			await get_tree().process_frame
 		return bool(cond.call())
+
+	func _despawn_enemies(main_node: Node) -> void:
+		for e_variant: Variant in (main_node.get("enemies") as Array).duplicate():
+			var e := e_variant as Enemy
+			if e != null and is_instance_valid(e):
+				e.despawn()
+
+	## Clear every rival wave of the active district plot, picking one card after
+	## each wave. Returns how many waves were cleared.
+	func _clear_plot(main_node: Node, player_node: Node) -> int:
+		var waves := 0
+		var guard := 0
+		while str(main_node.get("_coop_phase")) == "wave" and guard < 12:
+			guard += 1
+			_despawn_enemies(main_node)
+			await frames(3)
+			if str(main_node.get("_coop_phase")) != "pick":
+				break
+			waves += 1
+			var ov := main_node.get("upgrade_overlay") as UpgradeOverlay
+			if ov != null and ov.is_picking():
+				ov.choose_index(0)
+			await frames(5)
+		return waves
+
+	## Walk the kid over every uncollected key; returns how many were collected.
+	func _collect_keys(main_node: Node, player_node: Node) -> int:
+		var collected := 0
+		var guard := 0
+		while guard < 16:
+			guard += 1
+			if player_node == null or main_node == null or not is_instance_valid(main_node):
+				break
+			var pickups := main_node.get("_key_pickups") as Array
+			var next: KeyPickup = null
+			for pv: Variant in pickups:
+				var p := pv as KeyPickup
+				if p != null and is_instance_valid(p) and not p.collected_flag:
+					next = p
+					break
+			if next == null:
+				break
+			var keys_before := int(main_node.get("_keys"))
+			player_node.global_position = next.global_position
+			await frames(3)
+			if int(main_node.get("_keys")) > keys_before:
+				collected += 1
+		return collected
 
 	func send_key(keycode: Key, pressed: bool) -> void:
 		var ev := InputEventKey.new()
@@ -156,13 +208,28 @@ class AcceptanceDriver extends Node:
 		# Keep the real player replays/highlights folders out of the test run.
 		ReplayStore.dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_replays")
 		ReplayStore.highlights_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_highlights")
+		ReplayStore.exports_dir_override = OS.get_temp_dir().path_join("snowball_street_acceptance_exports")
 		_clean_dir_files(ReplayStore.dir_override)
 		_clean_dir_files(ReplayStore.highlights_dir_override)
+		_clean_dir_files(ReplayStore.exports_dir_override)
 		DirAccess.make_dir_recursive_absolute(ReplayStore.dir_override)
 		DirAccess.make_dir_recursive_absolute(ReplayStore.highlights_dir_override)
+		DirAccess.make_dir_recursive_absolute(ReplayStore.exports_dir_override)
+		# Tests write settings (username, last map, input probes), so use a temp
+		# player_config.cfg and never touch the player's real config file.
+		var temp_config := OS.get_temp_dir().path_join("snowball_street_acceptance_config.cfg")
+		if FileAccess.file_exists(temp_config):
+			DirAccess.remove_absolute(temp_config)
+		PlayerConfig.use_config_path(temp_config)
+		# Keep the test run on the project's input bindings, not on whatever the
+		# player saved in Options > Controls.
+		InputMap.load_from_project_settings()
+		ControllerLayout.apply()
 		await wait(0.25)
 		_test_config()
 		_test_web_shell()
+		await _test_kid_model()
+		await _test_ragdoll()
 		await _test_turn_relay()
 		await _test_main_menu()
 		await _test_map_picker_loading_and_park()
@@ -175,15 +242,23 @@ class AcceptanceDriver extends Node:
 		await _test_round5_ui()
 		await _test_tutorial()
 		await _test_round6()
+		await _test_round7()
+		await _test_round8()
+		await _test_round9()
+		await _test_round24()
 		# Restore the saved settings the tests changed.
 		ReplayStore.dir_override = ""
 		ReplayStore.highlights_dir_override = ""
+		ReplayStore.exports_dir_override = ""
 		GameMaps.user_mods_dir_override = ""
 		Game.set_username(_orig_username)
 		Game.set_last_map(_orig_map)
 		Game.mode = Game.Mode.SOLO
 		Net.leave_game()
 		await wait(0.2)
+		PlayerConfig.use_config_path("")
+		if FileAccess.file_exists(temp_config):
+			DirAccess.remove_absolute(temp_config)
 		_finish()
 
 	func _finish() -> void:
@@ -215,6 +290,10 @@ class AcceptanceDriver extends Node:
 			check(logo_paths.has("res://F1dg3t.png"), "opening shows the F1dg3t logo")
 			opening.free()
 		check_eq(str(ProjectSettings.get_setting("autoload/Game", "")), "*res://scripts/game_session.gd", "Game autoload is registered")
+		check_eq(str(ProjectSettings.get_setting("autoload/Net", "")), "*res://scripts/net/network_manager.gd", "Net autoload is registered")
+		check_eq(str(ProjectSettings.get_setting("autoload/InputIcons", "")), "*res://scripts/input_icons.gd", "InputIcons autoload is registered")
+		check_eq(str(ProjectSettings.get_setting("dialogue_manager/runtime/balloon_path", "")), "res://scenes/dialogue_balloon.tscn", "Dialogue Manager uses the game's balloon scene")
+		check(FileAccess.file_exists("res://dialogues/tutorial.dialogue") and FileAccess.file_exists("res://dialogues/story.dialogue"), "tutorial and story dialogue files exist")
 		check_eq(str(ProjectSettings.get_setting("autoload/Net", "")), "*res://scripts/net/network_manager.gd", "Net autoload is registered")
 		check_eq(str(ProjectSettings.get_setting("gui/theme/custom", "")), "res://menuExamples/resources/themes/lab.tres", "Maaack menu theme is applied")
 		check(Game != null and Net != null, "Game and Net autoloads exist")
@@ -257,6 +336,27 @@ class AcceptanceDriver extends Node:
 				elif ev is InputEventJoypadButton or ev is InputEventJoypadMotion:
 					has_pad = true
 			check(has_key and has_pad, "action has keyboard and gamepad events: " + action)
+
+		# The default D-pad actions must use the physical D-pad buttons, never a
+		# face button. Regression guard for the D-pad Up bound to Y problem.
+		var dpad_defaults := {
+			"dpad_up": JOY_BUTTON_DPAD_UP,
+			"dpad_down": JOY_BUTTON_DPAD_DOWN,
+			"dpad_left": JOY_BUTTON_DPAD_LEFT,
+			"dpad_right": JOY_BUTTON_DPAD_RIGHT,
+		}
+		for action: String in dpad_defaults:
+			var expected_button := int(dpad_defaults[action])
+			var has_physical := false
+			var has_face_button := false
+			for ev: InputEvent in InputMap.action_get_events(action):
+				if ev is InputEventJoypadButton:
+					var button_index := (ev as InputEventJoypadButton).button_index
+					if button_index == expected_button:
+						has_physical = true
+					if button_index in [JOY_BUTTON_A, JOY_BUTTON_B, JOY_BUTTON_X, JOY_BUTTON_Y]:
+						has_face_button = true
+			check(has_physical and not has_face_button, "default %s uses its physical D-pad button and no face buttons" % action)
 
 		check(AudioServer.get_bus_index("Music") != -1, "Music audio bus exists")
 		check(AudioServer.get_bus_index("SFX") != -1, "SFX audio bus exists")
@@ -321,6 +421,424 @@ class AcceptanceDriver extends Node:
 		check(shell.contains("finishLoading") and shell.contains("classList.add('done')") and shell.contains("removeChild(overlayEl)"), "the loading overlay fades out and is removed after the engine starts")
 		check(shell.contains("displayFailureNotice") and shell.contains("classList.add('failed')"), "a load error is shown in the loading overlay")
 		check(not shell.contains("http://") and not shell.contains("https://"), "the shell is self-contained (no external URLs or assets)")
+
+
+	# -- 1a. Rigged kid model, baked maps and animation blend tree ----------------
+
+	func _test_kid_model() -> void:
+		print("== Kid model, baked maps and blend tree ==")
+		check(FileAccess.file_exists("res://models/kid.glb"), "kid model GLB is in the models folder")
+		for tex_name: String in ["kid_diffuse.png", "kid_normal.png", "kid_roughness.png"]:
+			check(FileAccess.file_exists("res://models/kid_textures/" + tex_name), "baked kid map %s exists" % tex_name)
+		var ps := load("res://models/kid.glb") as PackedScene
+		check(ps != null, "kid.glb loads as a PackedScene")
+		var scene: Node = ps.instantiate() if ps != null else null
+		var skel := scene.find_child("Skeleton3D", true, false) as Skeleton3D if scene != null else null
+		check(skel != null and skel.get_bone_count() == 25, "kid GLB has the 25-bone humanoid skeleton")
+		check(skel != null and skel.find_bone("Hand_R") >= 0 and skel.find_bone("Head") >= 0 and skel.find_bone("Foot_L") >= 0, "skeleton includes hand, head and foot bones")
+		var glb_anim := scene.find_child("AnimationPlayer", true, false) as AnimationPlayer if scene != null else null
+		var has_all := glb_anim != null
+		var loops_ok := glb_anim != null
+		if glb_anim != null:
+			for anim_name: String in ["Idle", "Run", "Crouch", "Jump", "Aim", "Throw", "Hit", "Knockout"]:
+				if not glb_anim.has_animation(anim_name):
+					has_all = false
+			for loop_name: String in ["Idle", "Run", "Crouch", "Aim"]:
+				if not glb_anim.has_animation(loop_name) or glb_anim.get_animation(loop_name).loop_mode != Animation.LOOP_LINEAR:
+					loops_ok = false
+			for once_name: String in ["Jump", "Throw", "Hit", "Knockout"]:
+				if not glb_anim.has_animation(once_name) or glb_anim.get_animation(once_name).loop_mode != Animation.LOOP_NONE:
+					loops_ok = false
+		check(has_all, "kid GLB holds all 8 game actions (Idle, Run, Crouch, Jump, Aim, Throw, Hit, Knockout)")
+		check(loops_ok, "the _loop clips import as linear loops and the one-shot clips do not loop")
+		var glb_body := scene.find_child("Kid_Body", true, false) as MeshInstance3D if scene != null else null
+		var glb_head := scene.find_child("Kid_Head", true, false) as MeshInstance3D if scene != null else null
+		check(glb_body != null and glb_head != null, "kid GLB is split into a body mesh and a head mesh")
+		var mat_names: Array[String] = []
+		var baked_ok := glb_body != null and glb_head != null
+		if glb_body != null and glb_head != null:
+			for part: MeshInstance3D in [glb_body, glb_head]:
+				for i in part.mesh.get_surface_count():
+					var gm := part.mesh.surface_get_material(i) as StandardMaterial3D
+					var mname := String(gm.resource_name) if gm != null else ""
+					if not mat_names.has(mname):
+						mat_names.append(mname)
+					if gm == null or gm.albedo_texture == null or gm.normal_texture == null or gm.roughness_texture == null:
+						baked_ok = false
+		mat_names.sort()
+		check(mat_names == ["KidCoat", "KidDark", "KidHat", "KidScarf", "KidSkin", "KidTrim"], "kid GLB has the 6 separate colour materials")
+		check(baked_ok, "GLB materials embed baked diffuse, normal and roughness maps")
+		var shape_names: Array[String] = []
+		if glb_head != null:
+			for i in glb_head.mesh.get_blend_shape_count():
+				shape_names.append(String(glb_head.mesh.get_blend_shape_name(i)))
+		check(shape_names == ["Blink", "Smile", "Angry"], "head mesh carries the Blink, Smile and Angry facial blend shapes")
+		if scene != null:
+			scene.free()
+		# Baked maps import as Godot 4.8 streamed textures for the runtime materials.
+		for tex_path: String in ["res://models/kid_textures/kid_diffuse.png", "res://models/kid_textures/kid_normal.png", "res://models/kid_textures/kid_roughness.png"]:
+			var tex := load(tex_path)
+			check(tex is StreamedTexture2D, "%s imports as a 4.8 StreamedTexture2D" % tex_path.get_file())
+		# Godot 4.8 low-end rendering: streaming budget, occlusion and distance
+		# culling, mobile renderer and lighter shadows.
+		check(bool(ProjectSettings.get_setting("rendering/textures/streaming/enabled")), "texture streaming is enabled in the project")
+		check(bool(ProjectSettings.get_setting("rendering/textures/streaming/memory_budget_enabled")) and int(ProjectSettings.get_setting("rendering/textures/streaming/memory_budget_mb")) == 128, "streamed textures use the 128 MB low-end memory budget")
+		check(bool(ProjectSettings.get_setting("rendering/occlusion_culling/use_occlusion_culling")), "occlusion culling is enabled in the project")
+		check(str(ProjectSettings.get_setting("rendering/renderer/rendering_method.mobile")) == "gl_compatibility", "mobile devices (Android) use the Compatibility renderer")
+		var house := MapProps.build_house(0, 0)
+		var occ := house.get_node_or_null("HouseOccluder") as OccluderInstance3D
+		check(occ != null and occ.occluder is BoxOccluder3D, "houses carry a box occluder for occlusion culling")
+		house.free()
+		var test_world := StreetWorld.new()
+		test_world.configure("street")
+		test_world.call("_build_segment", 1)
+		var seg := test_world.get_node_or_null("Segment_01")
+		var ranged := 0
+		var total_gi := 0
+		var bad_range := 0
+		var seg_houses := 0
+		var seg_occluded := 0
+		if seg != null:
+			for node: Node in seg.find_children("*", "GeometryInstance3D", true, false):
+				var gi := node as GeometryInstance3D
+				total_gi += 1
+				if gi.visibility_range_end > 0.0:
+					ranged += 1
+				if gi.visibility_range_end != 95.0 or gi.visibility_range_fade_mode != GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF:
+					bad_range += 1
+			for h: Node in seg.find_children("House*", "Node3D", true, false):
+				if h is OccluderInstance3D:
+					continue
+				seg_houses += 1
+				if h.get_node_or_null("HouseOccluder") != null:
+					seg_occluded += 1
+		check(total_gi > 10 and ranged == total_gi and bad_range == 0, "streamed street segments fade scenery out past 80 m (gone by 95 m)")
+		check(seg_houses >= 2 and seg_occluded == seg_houses, "streamed street houses include their occluders")
+		test_world.free()
+		# The player pawn builds the rigged kid, palette materials and blend tree.
+		var pawn := PlayerPawn.new()
+		add_child(pawn)
+		await frames(2)
+		var model := pawn.model
+		check(model != null and model.mesh != null and model.skeleton != null, "PlayerPawn builds the rigged KidModel")
+		check(model != null and model.meshes.size() == 2 and model.meshes[0].mesh.get_surface_count() + model.meshes[1].mesh.get_surface_count() == 8, "pawn kid has a body and a head mesh with 8 surfaces together")
+		check(model != null and model.anim_tree != null and model.anim_tree.active and model.anim_tree.tree_root is AnimationNodeBlendTree, "pawn kid uses an active AnimationTree blend tree")
+		var tree_ok := model != null and model.tree != null
+		if tree_ok:
+			for node_name: String in ["Locomotion", "Ground", "AimBlend", "ThrowShot", "JumpShot", "HitShot", "KnockoutBlend"]:
+				if not model.tree.has_node(node_name):
+					tree_ok = false
+		check(tree_ok, "blend tree blends Idle/Run, Crouch, Aim, Throw, Jump, Hit and Knockout")
+		var clips_ok := model != null and model.tree != null and model.anim_player != null
+		if clips_ok:
+			for entry: Array in [["Idle", Animation.LOOP_LINEAR], ["Run", Animation.LOOP_LINEAR], ["Crouch", Animation.LOOP_LINEAR], ["Aim", Animation.LOOP_LINEAR], ["Knockout", Animation.LOOP_NONE], ["Throw", Animation.LOOP_NONE], ["Jump", Animation.LOOP_NONE], ["Hit", Animation.LOOP_NONE]]:
+				var clip_node := model.tree.get_node(entry[0]) as AnimationNodeAnimation
+				if clip_node == null or not model.anim_player.has_animation(clip_node.animation) or model.anim_player.get_animation(clip_node.animation).loop_mode != entry[1]:
+					clips_ok = false
+		check(clips_ok, "blend tree plays the imported clips with the right loop modes")
+		if model != null:
+			pawn.drive_anim(1.0, 1.0, 1.0)
+			check_near(model.blend_amount("Locomotion"), 1.0, 0.001, "drive_anim sets the Idle<->Run blend")
+			check_near(model.blend_amount("Ground"), 1.0, 0.001, "drive_anim sets the Crouch blend")
+			check_near(model.blend_amount("AimBlend"), 1.0, 0.001, "drive_anim sets the Aim blend")
+			pawn.set_knockout(1.0)
+			check_near(model.blend_amount("KnockoutBlend"), 1.0, 0.001, "set_knockout blends to the Knockout clip")
+			pawn.reset_anim()
+			check_near(model.blend_amount("Locomotion"), 0.0, 0.001, "reset_anim returns to the Idle pose")
+			# Smooth blending: drive_anim_smooth eases toward the targets instead of snapping.
+			model.drive_anim_smooth(1.0, 1.0, 1.0, 0.016)
+			var eased_ok := model.blend_amount("Locomotion") > 0.01 and model.blend_amount("Locomotion") < 0.99 and model.blend_amount("Ground") > 0.01 and model.blend_amount("Ground") < 0.99 and model.blend_amount("AimBlend") > 0.01 and model.blend_amount("AimBlend") < 0.99
+			for smooth_step in 60:
+				model.drive_anim_smooth(1.0, 1.0, 1.0, 0.016)
+			check(eased_ok and model.blend_amount("Locomotion") > 0.95 and model.blend_amount("Ground") > 0.95 and model.blend_amount("AimBlend") > 0.95, "drive_anim_smooth eases Idle/Run, Crouch and Aim blends toward their targets")
+			model.drive_anim_smooth(0.0, 0.0, 0.0, 0.016)
+			check(model.blend_amount("Locomotion") < 0.99 and model.blend_amount("Locomotion") > 0.0, "drive_anim_smooth eases back down instead of snapping to Idle")
+			pawn.drive_anim(0.0, 0.0, 0.0)
+			check_near(model.blend_amount("Locomotion"), 0.0, 0.001, "drive_anim still snaps immediately (tests and respawns)")
+			var coat_mat := model.surface_material("KidCoat")
+			var trim_mat := model.surface_material("KidTrim")
+			check(coat_mat != null and coat_mat.albedo_texture is StreamedTexture2D and coat_mat.albedo_color.is_equal_approx(GameModes.player_color(0)), "coat uses the streamed diffuse atlas tinted with the palette colour")
+			check(coat_mat != null and coat_mat.normal_texture is StreamedTexture2D and coat_mat.roughness_texture is StreamedTexture2D, "tinted materials use the streamed normal and roughness maps")
+			check(trim_mat != null and trim_mat.albedo_texture is StreamedTexture2D and trim_mat.albedo_color.is_equal_approx(Color("fff4e6")), "trim keeps the baked diffuse map (streamed)")
+			check(trim_mat != null and trim_mat.normal_texture is StreamedTexture2D and trim_mat.roughness_texture is StreamedTexture2D, "trim uses the streamed normal and roughness maps")
+			var all_overridden := true
+			var overrides_streamed := true
+			for part: MeshInstance3D in model.meshes:
+				for i in part.mesh.get_surface_count():
+					var om := part.get_surface_override_material(i) as StandardMaterial3D
+					if om == null:
+						all_overridden = false
+					elif not (om.albedo_texture is StreamedTexture2D and om.normal_texture is StreamedTexture2D and om.roughness_texture is StreamedTexture2D):
+						overrides_streamed = false
+			check(all_overridden, "every kid surface on both meshes gets a runtime material override")
+			check(overrides_streamed, "every runtime override uses the streamed atlas, normal and roughness maps")
+			# KidTrim and KidDark exist on both meshes: a custom trim colour must
+			# reach the body fur/placket/mittens as well as the head hat band.
+			model.apply_colors(GameModes.player_color(0), GameModes.player_palette(0)["hat"] as Color, GameModes.player_palette(0)["scarf"] as Color, Color("f6c8a8"), Color("ffeedd"))
+			var trim_surfaces_ok := true
+			var trim_surface_count := 0
+			for part: MeshInstance3D in model.meshes:
+				for i in part.mesh.get_surface_count():
+					var gm := part.mesh.surface_get_material(i) as StandardMaterial3D
+					if gm != null and String(gm.resource_name) == "KidTrim":
+						trim_surface_count += 1
+						var tm := part.get_surface_override_material(i) as StandardMaterial3D
+						if tm == null or not tm.albedo_color.is_equal_approx(Color("ffeedd")):
+							trim_surfaces_ok = false
+			check(trim_surface_count == 2 and trim_surfaces_ok, "a custom trim colour reaches both the body and the head trim surfaces")
+			pawn.apply_palette(3)
+			check(pawn.part_color("coat").is_equal_approx(GameModes.player_color(3)) and pawn.part_color("hat").is_equal_approx((GameModes.player_palette(3)["hat"] as Color)), "apply_palette repaints the rigged kid")
+			pawn.apply_team(GameModes.TEAM_BLUE)
+			check(pawn.part_color("coat").is_equal_approx(GameModes.team_color(GameModes.TEAM_BLUE)) and pawn.part_color("scarf").is_equal_approx((GameModes.player_palette(3)["scarf"] as Color)), "apply_team paints the coat in the team colour and keeps hat and scarf")
+		# Rivals use the same model, recoloured per rival palette and skin tone.
+		var rival := Enemy.new()
+		rival.name = "KidRivalTest"
+		rival.setup(1, 5, null, Vector3.ZERO, 4)
+		add_child(rival)
+		await frames(2)
+		var rmodel := rival._model
+		check(rmodel != null and rmodel.mesh != null and rmodel.skeleton.get_bone_count() == 25, "rival kid uses the same rigged KidModel")
+		var rival_pal: Dictionary = Enemy.PALETTES[5 % Enemy.PALETTES.size()] as Dictionary
+		check(rmodel != null and rmodel.part_color("coat").is_equal_approx(rival_pal["coat"] as Color), "rival kid uses its own palette materials")
+		check(rmodel != null and rmodel.part_color("skin").is_equal_approx(KidVisual.SKIN_TONES[5 % KidVisual.SKIN_TONES.size()]), "rival kid gets its own skin tone material")
+		check(rmodel != null and model != null and rmodel.mesh.mesh == model.mesh.mesh, "rival kid shares the same mesh resource (recoloured, not duplicated)")
+		check(rmodel != null and model != null and rmodel.surface_material("KidCoat") != model.surface_material("KidCoat"), "rival coat material differs from the player coat material")
+		rival.despawn()
+		pawn.queue_free()
+		await frames(2)
+
+
+	# -- 1a. Ragdolls on death (round 16) ---------------------------------------
+
+	func _test_ragdoll() -> void:
+		print("== ragdolls on death ==")
+		var world := Node3D.new()
+		world.name = "RagdollTestWorld"
+		add_child(world)
+		var floor_body := StaticBody3D.new()
+		floor_body.collision_layer = 1
+		var floor_shape := CollisionShape3D.new()
+		var floor_box := BoxShape3D.new()
+		floor_box.size = Vector3(40.0, 0.4, 40.0)
+		floor_shape.shape = floor_box
+		floor_shape.position = Vector3(0.0, -0.2, 0.0)
+		floor_body.add_child(floor_shape)
+		world.add_child(floor_body)
+
+		# KidModel: start, launch, land, skeleton follows, stop cleans up.
+		var model := KidModel.new()
+		model.name = "RagdollModel"
+		world.add_child(model)
+		model.ensure_built()
+		model.drive_anim(0.0, 0.0, 0.0)
+		await frames(4)
+		await physics_frames(2)
+		var started := model.start_ragdoll(Vector3(2.4, 2.4, 0.0), Vector3(0.0, 0.3, 2.0))
+		check(started and model.is_ragdolled(), "KidModel.start_ragdoll turns the kid into a ragdoll")
+		check_eq(model.ragdoll.bodies().size(), 22, "ragdoll has 22 physics bodies")
+		var joint_count := 0
+		for child in model.ragdoll.get_children():
+			if child is Joint3D:
+				joint_count += 1
+		check_eq(joint_count, 21, "ragdoll has 21 joints")
+		check(not model.anim_tree.active, "ragdoll turns the AnimationTree off")
+		var hips := model.ragdoll.body_for_bone("Hips")
+		check_eq(hips.collision_layer, KidRagdoll.LAYER, "ragdoll bodies sit on the ragdoll layer")
+		check_eq(hips.collision_mask, 1 | 2 | 4 | 16, "ragdoll bodies collide with the ground, kids and other ragdolls")
+		var hips_start := hips.global_position
+		await physics_frames(40)
+		var lowest := 99.0
+		for body: RigidBody3D in model.ragdoll.bodies():
+			lowest = minf(lowest, body.global_position.y)
+		var travel := hips.global_position.distance_to(hips_start)
+		check(travel > 0.5, "launched ragdoll travels away from the hit (%.2f m)" % travel)
+		check(lowest > -0.05, "ragdoll bodies stay above the floor (min y %.3f)" % lowest)
+		# Let the body settle: the skeleton is written from the bodies each
+		# physics step, so a moving body is one step ahead of its bone.
+		await physics_frames(110)
+		var hips_bone := model.skeleton.get_bone_global_pose(model.skeleton.find_bone("Hips"))
+		var hips_in_skel := model.skeleton.global_transform.affine_inverse() * hips.global_position
+		check(hips_bone.origin.distance_to(hips_in_skel) < 0.03, "skeleton hips bone follows the physics body")
+		model.stop_ragdoll()
+		check(not model.is_ragdolled() and model.anim_tree.active and model.ragdoll.bodies().is_empty(), "stop_ragdoll removes the bodies and restores the blend tree")
+		await frames(2)
+
+		# Player: a lethal hit ragdolls; revive restores the kid and keeps facing.
+		var player := Player.new()
+		player.name = "RagdollPlayer"
+		world.add_child(player)
+		await frames(4)
+		player.set_spawn(Vector3(-2.0, 0.0, 1.5), Vector3(1.0, 0.0, 0.0))
+		player.set_active(true)
+		var yaw_before := player._visual.rotation.y
+		var lethal := player.take_hit(Player.MAX_HEARTS, Vector3(1.0, 0.0, -0.6))
+		await physics_frames(2)
+		check(lethal and player.downed and player._pawn.is_ragdolled(), "lethal hit ragdolls the player")
+		check_eq(player.collision_layer, 0, "downed player no longer blocks rivals")
+		check_eq(player.collision_mask, 0, "downed player capsule collides with nothing (own ragdoll stays free)")
+		var yaw_while_down := player._visual.rotation.y
+		await physics_frames(30)
+		player.revive()
+		await frames(2)
+		check(not player._pawn.is_ragdolled() and player._pawn.model.anim_tree.active, "revive stops the ragdoll and restores the blend tree")
+		check_eq(player.collision_layer, 2, "revived player blocks rivals again")
+		check_eq(player.collision_mask, 1 | 4 | 16, "player body scans the ragdoll layer")
+		check_near(player._visual.rotation.y, yaw_while_down, 0.05, "revive keeps the facing yaw")
+		check_near(yaw_before, atan2(-1.0, 0.0), 0.01, "spawn facing yaw is the model yaw")
+		player.queue_free()
+		await frames(2)
+
+		# Rival kid knocked out right after spawning (scaled-down emerge pose).
+		var enemy := Enemy.new()
+		enemy.setup(1, 0, null, Vector3(1.5, 0.0, -1.5), 5)
+		world.add_child(enemy)
+		await frames(2)
+		check_eq(enemy.collision_mask, 1 | 2 | 4 | 16, "rival body scans the ragdoll layer")
+		enemy.take_hit(99, Vector3(0.0, 0.0, 1.0))
+		await physics_frames(2)
+		check(enemy.is_knocked_out() and enemy._model.is_ragdolled(), "knocked-out rival kid ragdolls even during emerge")
+		check_eq(enemy.collision_mask, 0, "knocked-out rival capsule collides with nothing")
+		check_near(enemy._visual.scale.x, 1.0, 0.01, "emerge-scaled rival is normalised before the ragdoll starts")
+		var e_hips := enemy._model.ragdoll.body_for_bone("Hips")
+		var e_head := enemy._model.ragdoll.body_for_bone("Head")
+		check(e_hips.global_position.distance_to(e_head.global_position) > 0.4, "emerge ragdoll keeps full-size body spacing")
+		enemy.despawn()
+		await frames(2)
+
+		# Streamed Infinite Run lane: the street itself has solid ground, so a
+		# ragdoll lands on the snow instead of falling through the level.
+		var lane := StreetWorld.new()
+		lane.name = "RagdollLane"
+		lane.configure("street")
+		world.add_child(lane)
+		await frames(1)
+		var lane_ground := lane.get_node_or_null("Ground") as StaticBody3D
+		check(lane_ground != null and lane_ground.collision_layer == 1, "streamed lane has a ground collider on the world layer")
+		var lane_shape := lane_ground.get_node_or_null("GroundShape") as CollisionShape3D if lane_ground != null else null
+		var lane_box := lane_shape.shape as BoxShape3D if lane_shape != null else null
+		check(lane_box != null and lane_box.size.z >= 20000.0 and lane_box.size.x >= 100.0, "lane ground collider spans the whole streamed street")
+		var lane_model := KidModel.new()
+		lane_model.name = "LaneRagdoll"
+		world.add_child(lane_model)
+		# x = 30 is outside the 40 m test floor, so only the lane ground holds it.
+		lane_model.position = Vector3(30.0, 0.0, -2.0)
+		await frames(1)
+		lane_model.ensure_built()
+		await physics_frames(2)
+		lane_model.start_ragdoll(Vector3(1.6, 2.2, 0.0), Vector3(0.0, 0.3, 1.5))
+		await physics_frames(150)
+		var lane_low := 99.0
+		for body: RigidBody3D in lane_model.ragdoll.bodies():
+			lane_low = minf(lane_low, body.global_position.y)
+		var lane_hips := lane_model.ragdoll.body_for_bone("Hips")
+		check(lane_low > -0.05, "ragdoll in the lane lands on the ground (min y %.3f)" % lane_low)
+		check(lane_hips.global_position.y > 0.05 and lane_hips.global_position.y < 0.8, "lane ragdoll rests on the snow surface (hips y %.3f)" % lane_hips.global_position.y)
+		lane_model.queue_free()
+		lane.queue_free()
+		await frames(2)
+
+		# Walking into a body: the player capsule collides with the ragdoll
+		# bodies, is turned aside or shoves the body, and stays on the ground.
+		var raggie := KidModel.new()
+		raggie.name = "WalkRagdoll"
+		world.add_child(raggie)
+		raggie.position = Vector3(-7.0, 0.0, -3.0)
+		await frames(1)
+		raggie.ensure_built()
+		await physics_frames(2)
+		raggie.start_ragdoll(Vector3.ZERO, Vector3.ZERO)
+		await physics_frames(150)
+		var walk_hips := raggie.ragdoll.body_for_bone("Hips")
+		var walk_hips0 := walk_hips.global_position
+		var walker := Player.new()
+		walker.name = "WalkPlayer"
+		world.add_child(walker)
+		await frames(2)
+		walker.lane_bounds = false
+		walker.set_spawn(Vector3(walk_hips0.x, 0.0, walk_hips0.z + 2.2), Vector3(0.0, 0.0, -1.0))
+		walker.set_active(true)
+		await physics_frames(2)
+		Input.action_press("dpad_up")
+		var walk_hit := false
+		var walk_max_y := 0.0
+		for i in 45:
+			await get_tree().physics_frame
+			walk_max_y = maxf(walk_max_y, walker.global_position.y)
+			for ci in walker.get_slide_collision_count():
+				var col_body := walker.get_slide_collision(ci).get_collider() as RigidBody3D
+				if col_body != null and (col_body.collision_layer & KidRagdoll.LAYER) != 0:
+					walk_hit = true
+		Input.action_release("dpad_up")
+		await physics_frames(6)
+		var walk_hips1 := walk_hips.global_position
+		var shoved := Vector2(walk_hips1.x - walk_hips0.x, walk_hips1.z - walk_hips0.z).length()
+		var deflected := absf(walker.global_position.x - walk_hips0.x)
+		check(walk_hit, "player walking into a ragdoll collides with its bodies")
+		check(walk_hit and (deflected > 0.1 or shoved > 0.05), "the kid is turned aside by the body or shoves it (%.2f m / %.2f m)" % [deflected, shoved])
+		check(walk_max_y < 0.001 and absf(walker.global_position.y) < 0.001, "player stays on the ground plane after walking into a ragdoll")
+		walker.queue_free()
+		raggie.queue_free()
+		await frames(2)
+
+		# Rival fade-out: solid while the body is visible (the player walks into
+		# the fading body at ~1 s), no collision once it has fully faded, freed
+		# right after. The fade-off check watches the state each frame.
+		var fading := Enemy.new()
+		fading.lane_bounds = false
+		fading.setup(1, 1, null, Vector3(2.0, 0.0, 2.0), 9)
+		world.add_child(fading)
+		await frames(2)
+		fading.take_hit(99, Vector3(0.0, 0.0, -1.0))
+		await physics_frames(2)
+		var fading_hips := fading._model.ragdoll.body_for_bone("Hips")
+		check(fading._model.ragdoll.is_solid() and fading_hips.collision_layer == KidRagdoll.LAYER, "fading rival ragdoll starts solid")
+		await physics_frames(58)
+		check(is_instance_valid(fading) and fading._model.ragdoll.is_solid() and fading_hips.collision_layer == KidRagdoll.LAYER, "fading rival ragdoll stays solid while visible")
+		check(is_instance_valid(fading) and fading._meshes[0].transparency < 1.0, "fading rival is not yet fully faded at 1 s")
+		var fade_hit := false
+		var fade_hit_visible := false
+		if is_instance_valid(fading):
+			var fade_walker := Player.new()
+			fade_walker.name = "FadeWalker"
+			world.add_child(fade_walker)
+			await frames(2)
+			fade_walker.lane_bounds = false
+			var fade_hips_at := fading_hips.global_position
+			fade_walker.set_spawn(Vector3(fade_hips_at.x, 0.0, fade_hips_at.z + 1.3), Vector3(0.0, 0.0, -1.0))
+			fade_walker.set_active(true)
+			await physics_frames(1)
+			Input.action_press("dpad_up")
+			for i in 12:
+				await get_tree().physics_frame
+				for ci in fade_walker.get_slide_collision_count():
+					var fade_body := fade_walker.get_slide_collision(ci).get_collider() as RigidBody3D
+					if fade_body != null and (fade_body.collision_layer & KidRagdoll.LAYER) != 0:
+						fade_hit = true
+						if is_instance_valid(fading) and fading._meshes[0].transparency < 1.0:
+							fade_hit_visible = true
+			Input.action_release("dpad_up")
+			fade_walker.queue_free()
+			await frames(1)
+		check(fade_hit and fade_hit_visible, "player can walk into a rival ragdoll before it finishes fading")
+		var soft_before_free := false
+		var soft_layers_ok := false
+		var soft_fade_full := false
+		for i in 40:
+			if not is_instance_valid(fading):
+				break
+			if not fading._model.ragdoll.is_solid():
+				soft_before_free = true
+				soft_layers_ok = fading_hips.collision_layer == 0 and fading_hips.collision_mask == 0
+				soft_fade_full = fading._meshes[0].transparency >= 0.999
+				break
+			await get_tree().physics_frame
+		check(soft_before_free and soft_layers_ok, "fully faded rival ragdoll stops blocking players")
+		check(soft_before_free and soft_fade_full, "rival ragdoll stops blocking only once fully faded")
+		var freed := await wait_until(func() -> bool: return not is_instance_valid(fading), 0.4)
+		check(freed, "fully faded rival is freed after the fade")
+		world.queue_free()
+		await frames(2)
+
 
 	# -- 1b. TURN relay configuration (tutorial API) ------------------------------
 
@@ -493,23 +1011,20 @@ class AcceptanceDriver extends Node:
 		check(picker != null, "Play Solo opens the map picker sub-menu")
 		if picker == null:
 			return
-		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 5, "picker shows one card per built-in map and the example mod")
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 3, "picker shows only the maps compatible with Infinite Run")
 		await frames(3)
 		var fo := get_viewport().gui_get_focus_owner()
 		check(fo != null and fo.name == "Card_street", "picker focuses the card for the last played map")
 		var card_names: Array[String] = []
-		for id: String in GameMaps.ORDER:
+		for id: String in ["street", "park", "plaza"]:
 			var card := picker.find_child("Card_" + id, true, false) as Button
 			check(card != null, "map card exists: " + id)
 			if card != null:
 				card_names.append(str(card.name))
 				check(card.find_child("Preview", true, false) != null, "card has a painted preview: " + id)
-		check_eq(card_names, ["Card_street", "Card_park", "Card_plaza", "Card_tutorial"], "cards follow map order")
-		var example_card := picker.find_child("Card_example_arena", true, false) as Button
-		check(example_card != null, "picker lists the example mod from res://mods")
-		if example_card != null:
-			var example_preview := example_card.find_child("Preview", true, false)
-			check(example_preview is TextureRect and (example_preview as TextureRect).texture != null, "mod card shows the mod preview image")
+		check_eq(card_names, ["Card_street", "Card_park", "Card_plaza"], "Infinite Run cards follow map order")
+		check(picker.find_child("Card_example_arena", true, false) == null, "mod cards are hidden for Infinite Run (mods cannot run it)")
+		check(picker.find_child("Card_tutorial", true, false) == null, "tutorial card is hidden for Infinite Run")
 
 		# Cancel with the gamepad B button.
 		await tap_pad(JOY_BUTTON_B)
@@ -821,6 +1336,49 @@ class AcceptanceDriver extends Node:
 		check(player.jumping, "double-tap A jumps")
 		await wait(0.85)
 		check(not player.jumping, "jump lands again")
+		# The capsule collider rides with the kid model through the jump arc.
+		var player_visual := player.get("_visual") as Node3D
+		var body_shape := player.get_node_or_null("BodyShape") as CollisionShape3D
+		check(player_visual != null and body_shape != null, "the player has a body collider and visual model")
+		player.call("_start_jump")
+		await wait(0.25)
+		if player_visual != null and body_shape != null:
+			check(player.jumping and player_visual.position.y > 0.5, "jumping lifts the kid visual off the ground (%.2f)" % player_visual.position.y)
+			check(body_shape.position.y > 1.0 and absf(body_shape.position.y - (Player.BODY_CENTER_Y + player_visual.position.y)) < 0.05, "the player collider follows the jumping visual mesh (shape %.2f, visual %.2f)" % [body_shape.position.y, player_visual.position.y])
+		await wait_until(func() -> bool: return not player.jumping, 2.0)
+		await frames(2)
+		if player_visual != null and body_shape != null:
+			check(absf(body_shape.position.y - Player.BODY_CENTER_Y) < 0.01 and absf(player_visual.position.y) < 0.01, "the player collider returns to the feet after landing")
+		# A spawn/seed teleport during a jump ends the jump cleanly.
+		player.call("_start_jump")
+		await wait(0.1)
+		player.set_spawn(Vector3(0.0, 0.0, 4.0), Vector3(0.0, 0.0, -1.0))
+		await frames(2)
+		check(not player.jumping and body_shape != null and player_visual != null and absf(body_shape.position.y - Player.BODY_CENTER_Y) < 0.01 and absf(player_visual.position.y) < 0.01, "a spawn teleport during a jump resets the kid, visual and collider to the ground")
+		# Landing inside low cover pushes the grounded capsule back out.
+		var jump_cover: Cover = null
+		for node: Node in get_tree().get_nodes_in_group("cover"):
+			var cov := node as Cover
+			if cov != null and cov.is_alive():
+				jump_cover = cov
+				break
+		check(jump_cover != null, "a cover is available for the jump landing check")
+		if jump_cover != null and body_shape != null:
+			player.call("_start_jump")
+			await wait(0.1)
+			player.global_position = Vector3(jump_cover.global_position.x, 0.0, jump_cover.global_position.z)
+			await wait_until(func() -> bool: return not player.jumping, 2.0)
+			await frames(3)
+			var land_space := player.get_world_3d().direct_space_state
+			var land_query := PhysicsShapeQueryParameters3D.new()
+			land_query.shape = body_shape.shape
+			land_query.transform = Transform3D(Basis.IDENTITY, Vector3(player.global_position.x, player.global_position.y + Player.BODY_CENTER_Y, player.global_position.z))
+			land_query.collision_mask = 1
+			land_query.exclude = [player.get_rid()]
+			var land_overlaps := land_space.intersect_shape(land_query, 4)
+			var cover_top := jump_cover.collider_top()
+			var on_cover_top := absf(player.global_position.y - cover_top) <= 0.12 and not player.jumping
+			check(land_overlaps.is_empty() and on_cover_top, "landing inside a low cover footprint lands the kid on top of the cover instead of sticking in it (y %.2f, top %.2f)" % [player.global_position.y, cover_top])
 		send_key(KEY_X, true)
 		await wait(0.36)
 		check(player.running, "holding A runs")
@@ -1237,8 +1795,14 @@ class AcceptanceDriver extends Node:
 	func _test_modes_and_entities() -> void:
 		print("== modes registry, arena maps and key-point entities ==")
 		check_eq(GameModes.ALL, ["infinite", "arena", "koth", "ctf", "tdm", "ffa"], "six modes from mods/ModHelp.txt are registered")
-		check_eq(GameModes.SOLO_MODES, ["infinite", "arena", "tutorial"], "solo modes: infinite, arena and tutorial")
-		check_eq(GameModes.MULTIPLAYER_MODES, ["ffa", "tdm", "koth", "ctf"], "multiplayer modes: ffa, tdm, koth, ctf")
+		check_eq(GameModes.SOLO_MODES, ["infinite", "arena", "tutorial", "coop"], "solo modes: infinite, arena, tutorial and Santa Hunt (merged with story)")
+		check(not GameModes.KNOWN.has("story") and not GameModes.SOLO_MODES.has("story"), "story is no longer a listed mode")
+		check_eq(GameModes.normalize("story", false), "coop", "legacy story saves normalize to solo Santa Hunt")
+		check_eq(GameModes.normalize("story", true), "ffa", "story is never a multiplayer mode")
+		check_eq(GameModes.display_name("story"), "Santa Hunt", "legacy story id shares the Santa Hunt name")
+		check_eq(GameModes.description("story"), GameModes.description("coop"), "legacy story id shares the Santa Hunt description")
+		check(GameModes.description("coop").to_lower().contains("charity") and GameModes.description("coop").to_lower().contains("witnesses") and GameModes.description("coop").to_lower().contains("solo play runs the full story") and GameModes.description("coop").to_lower().contains("co-op"), "Santa Hunt description explains the solo story and online co-op (%s)" % GameModes.description("coop"))
+		check_eq(GameModes.MULTIPLAYER_MODES, ["ffa", "tdm", "koth", "ctf", "coop"], "multiplayer modes: ffa, tdm, koth, ctf and co-op")
 		for id: String in GameModes.ALL:
 			check(GameModes.is_id(id) and not GameModes.display_name(id).is_empty() and not GameModes.description(id).is_empty(), "mode is fully described: " + id)
 		check(GameModes.is_id(GameModes.TUTORIAL), "tutorial is a known mode id")
@@ -1256,10 +1820,10 @@ class AcceptanceDriver extends Node:
 		check_eq(GameModes.team_for_index(0), GameModes.TEAM_RED, "peer index 0 is Red")
 		check_eq(GameModes.team_for_index(1), GameModes.TEAM_BLUE, "peer index 1 is Blue")
 		check_eq(GameModes.team_for_index(2), GameModes.TEAM_RED, "peer index 2 is Red again")
-		check_eq(GameModes.target("ffa"), 10, "FFA target is 10 KOs")
-		check_eq(GameModes.target("tdm"), 20, "TDM target is 20 KOs")
-		check_eq(GameModes.target("koth"), 20, "KOTH target is 20 seconds")
-		check_eq(GameModes.target("ctf"), 3, "CTF target is 3 captures")
+		check_eq(GameModes.target("ffa"), 3, "FFA round target is 3 KOs")
+		check_eq(GameModes.target("tdm"), 8, "TDM round target is 8 KOs")
+		check_eq(GameModes.target("koth"), 10, "KOTH round target is 10 seconds")
+		check_eq(GameModes.target("ctf"), 1, "CTF round target is 1 capture")
 		check_eq(GameModes.target("infinite"), 0, "infinite has no target")
 		# Every built-in map is a real scene in res://maps.
 		for id: String in GameMaps.ORDER:
@@ -1273,7 +1837,7 @@ class AcceptanceDriver extends Node:
 			check_eq(int(feats.get("ffa_spawn", 0)), 8, "map has 8 free-for-all spawns: " + id)
 			if id == "tutorial":
 				# Training Yard is the tutorial-only practice yard: no flags, hill or team pads.
-				check_eq(GameMaps.modes_for_map(id), ["tutorial"], "tutorial map only runs the Tutorial mode")
+				check_eq(GameMaps.modes_for_map(id), ["tutorial", "coop"], "tutorial map runs the Tutorial mode and Santa Hunt")
 				check_eq(int(feats.get("hill", 0)) + int(feats.get("flag_red", 0)) + int(feats.get("flag_blue", 0)) + int(feats.get("team_spawn_red", 0)) + int(feats.get("team_spawn_blue", 0)), 0, "tutorial yard has no tournament entities")
 				check(int(feats.get("covers", 0)) >= 3, "tutorial yard has its cover props (%d)" % int(feats.get("covers", 0)))
 				continue
@@ -1283,7 +1847,7 @@ class AcceptanceDriver extends Node:
 			check_eq(int(feats.get("flag_blue", 0)), 1, "map has a blue flag point: " + id)
 			check_eq(int(feats.get("hill", 0)), 1, "map has a hill zone: " + id)
 			check(int(feats.get("covers", 0)) >= 14, "map scene holds cover nodes: %s (%d)" % [id, int(feats.get("covers", 0))])
-			check_eq(GameMaps.modes_for_map(id), GameModes.ALL, "built-in arena map supports all six modes: " + id)
+			check_eq(GameMaps.modes_for_map(id), ["infinite", "arena", "koth", "ctf", "tdm", "ffa", "coop"], "built-in arena map supports all six arena modes and Santa Hunt: " + id)
 			for mode_id: String in GameModes.ALL:
 				check(GameMaps.maps_for_mode(mode_id).has(id), "%s map is listed for mode %s" % [id, mode_id])
 			check(not GameMaps.supports_mode(id, GameModes.TUTORIAL), "tournament map is not offered for the Tutorial: " + id)
@@ -1397,7 +1961,7 @@ class AcceptanceDriver extends Node:
 		check(GameMaps.has_map("example_arena") and GameMaps.is_mod("example_arena"), "example mod is loaded from res://mods")
 		check_eq(GameMaps.display_name("example_arena"), "Snow Fort Arena", "example mod name")
 		check_eq(GameMaps.author_of("example_arena"), "F1dg3t", "example mod author")
-		check_eq(GameMaps.modes_for_map("example_arena"), ["arena", "koth", "ctf", "tdm", "ffa"], "example mod supports arena and every multiplayer mode")
+		check_eq(GameMaps.modes_for_map("example_arena"), ["arena", "koth", "ctf", "tdm", "ffa", "coop"], "example mod supports arena, every versus mode and Santa Hunt")
 		check(GameMaps.description_of("example_arena").length() > 10, "example mod has a description")
 		check(GameMaps.source_of("example_arena") == "project", "example mod is loaded as a project mod")
 		check(GameMaps.can_export("example_arena"), "project mods can be exported as .pck")
@@ -1642,12 +2206,15 @@ class AcceptanceDriver extends Node:
 		await wait(0.8)
 		check_eq(enemy.hp, enemy_hp, "a flat aimed throw is still blocked by the cover")
 		# Aimed throw tilted up: the arc clears the cover and lands on the enemy.
+		# The Aim pose holds the throwing hand up by the ear (about 1.23 m), so
+		# the arc starts higher than before; a small pitch clears the 1.06 m
+		# cover and comes down on the rival 6 m away.
 		send_key(KEY_Z, true)
 		await wait(0.36)
-		cam.set("_aim_pitch", 0.23)
+		cam.set("_aim_pitch", 0.10)
 		await frames(4)
-		check_near(player.aim_pitch, 0.23, 0.02, "aim pitch feeds the throw direction")
-		check(player.aim_dir.y > 0.2, "aimed direction points upward (y=%.2f)" % player.aim_dir.y)
+		check_near(player.aim_pitch, 0.10, 0.02, "aim pitch feeds the throw direction")
+		check(player.aim_dir.y > 0.08, "aimed direction points upward (y=%.2f)" % player.aim_dir.y)
 		send_key(KEY_Z, false)
 		await wait(0.04)
 		var arc_ball := _newest_ball(main)
@@ -1655,7 +2222,7 @@ class AcceptanceDriver extends Node:
 		if arc_ball != null:
 			check_near(arc_ball.speed, Player.AIMED_THROW_SPEED, 0.01, "aimed ball uses the arc speed")
 			check(arc_ball.arc_gravity > 0.0, "aimed ball flies under gravity")
-			check(arc_ball.direction.y > 0.2, "aimed ball starts upward")
+			check(arc_ball.direction.y > 0.08, "aimed ball starts upward")
 		var hit_ok := await wait_until(func() -> bool: return is_instance_valid(enemy) and enemy.hp < enemy_hp, 1.4)
 		check(hit_ok, "the arcing snowball clears the cover and hits the enemy behind it")
 		player.invuln_time = 60.0
@@ -1879,7 +2446,7 @@ class AcceptanceDriver extends Node:
 		var tiny_modes := GameMaps.modes_for_map("zz_selftest2")
 		check(not tiny_modes.has("koth") and not tiny_modes.has("infinite"), "mod map is not offered modes its scene has no entities for")
 		check(tiny_modes.has("arena") and tiny_modes.has("ffa"), "spawn-only mod map still runs arena and ffa (%s)" % str(tiny_modes))
-		check_eq(GameMaps.modes_for_map("zz_selftest3"), ["koth", "ffa"], "hill-only mod map runs only koth and ffa")
+		check_eq(GameMaps.modes_for_map("zz_selftest3"), ["koth", "ffa", "coop"], "hill-only mod map runs koth, ffa and Santa Hunt")
 		check(GameMaps.maps_for_mode("ctf").has("zz_selftest") and not GameMaps.maps_for_mode("ctf").has("zz_selftest2"), "maps_for_mode filters mod maps by entities")
 
 	func _test_picker_modes_and_mods() -> void:
@@ -1900,37 +2467,54 @@ class AcceptanceDriver extends Node:
 		if picker == null:
 			return
 		await frames(3)
-		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 8, "picker lists built-in and mod maps")
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 3, "Infinite Run lists only the 3 compatible built-in maps")
 		var mode_label := picker.find_child("ModeLabel", true, false) as Label
 		var prev_mode := picker.find_child("PrevModeButton", true, false) as Button
 		var next_mode := picker.find_child("NextModeButton", true, false) as Button
 		check(mode_label != null and mode_label.text.contains("INFINITE RUN"), "picker starts on the Infinite Run solo mode")
 		check(prev_mode != null and next_mode != null, "picker has Prev Mode and Next Mode buttons")
-		var card_mod_full := picker.find_child("Card_zz_selftest", true, false) as Button
-		var card_mod_tiny := picker.find_child("Card_zz_selftest2", true, false) as Button
-		var card_mod_koth := picker.find_child("Card_zz_selftest3", true, false) as Button
-		var card_street := picker.find_child("Card_street", true, false) as Button
-		check(card_mod_full != null and card_mod_tiny != null and card_mod_koth != null and card_street != null, "picker cards exist for built-in and mod maps")
-		if card_mod_full == null or card_mod_tiny == null or card_mod_koth == null or card_street == null:
+		check(picker.find_child("Card_street", true, false) is Button and prev_mode != null, "Infinite Run shows the street card")
+		check(picker.find_child("Card_zz_selftest", true, false) == null and picker.find_child("Card_zz_selftest3", true, false) == null and picker.find_child("Card_tutorial", true, false) == null, "mod and tutorial cards are hidden for Infinite Run")
+		if next_mode == null or mode_label == null:
 			return
-		check(card_mod_tiny.disabled and card_mod_koth.disabled and card_mod_full.disabled, "mod maps are disabled for Infinite Run (it runs on the built-in streamed street)")
-		check(not card_street.disabled, "built-in map is enabled for Infinite Run")
-		var card_tutorial := picker.find_child("Card_tutorial", true, false) as Button
-		check(card_tutorial != null and card_tutorial.disabled, "tutorial yard card is disabled for Infinite Run")
 		next_mode.pressed.emit()
-		await frames(3)
+		await frames(4)
 		check(mode_label.text.contains("ARENA SURVIVAL"), "Next Mode switches the picker to Arena Survival")
-		check(not card_street.disabled and not card_mod_full.disabled and not card_mod_tiny.disabled, "Arena Survival enables the arena and spawn-only mod maps")
-		check(card_mod_koth.disabled, "hill-only mod map stays disabled for Arena Survival")
-		check(card_tutorial != null and card_tutorial.disabled, "tutorial yard card is disabled for Arena Survival")
+		var arena_ids: Array[String] = ["street", "park", "plaza", "example_arena", "zz_selftest", "zz_selftest2"]
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), arena_ids.size(), "Arena Survival lists only the compatible built-in and mod maps")
+		for id: String in arena_ids:
+			var arena_card := picker.find_child("Card_" + id, true, false) as Button
+			check(arena_card != null and not arena_card.disabled, "Arena Survival shows an enabled card: " + id)
+		check(picker.find_child("Card_zz_selftest3", true, false) == null and picker.find_child("Card_tutorial", true, false) == null, "hill-only mod and tutorial maps are hidden in Arena Survival")
+		var example_card := picker.find_child("Card_example_arena", true, false) as Button
+		if example_card != null:
+			var example_preview := example_card.find_child("Preview", true, false)
+			check(example_preview is TextureRect and (example_preview as TextureRect).texture != null, "mod card shows the mod preview image")
 		next_mode.pressed.emit()
-		await frames(3)
+		await frames(4)
 		check(mode_label.text.contains("TUTORIAL"), "Next Mode again switches the picker to Tutorial")
-		check(card_tutorial != null and not card_tutorial.disabled, "Tutorial enables the Training Yard card")
-		check(card_street.disabled and card_mod_full.disabled and card_mod_tiny.disabled and card_mod_koth.disabled, "Tutorial disables every other map card")
+		var tut_cards := picker.find_children("Card_*", "Button", true, false)
+		check(tut_cards.size() == 1 and picker.find_child("Card_tutorial", true, false) is Button, "Tutorial lists only the Training Yard map")
+		next_mode.pressed.emit()
+		await frames(4)
+		check(mode_label.text.contains("SANTA HUNT"), "Next Mode reaches the merged Santa Hunt mode (%s)" % mode_label.text)
+		check_eq(picker.find_children("Card_*", "Button", true, false).size(), 8, "Santa Hunt lists every installed map (built-in and mods)")
+		check(picker.find_child("Card_tutorial", true, false) is Button and picker.find_child("Card_example_arena", true, false) is Button, "Santa Hunt lists the training yard and mod maps")
+		next_mode.pressed.emit()
+		await frames(4)
+		check(mode_label.text.contains("INFINITE RUN"), "Next Mode wraps from Santa Hunt back to Infinite Run")
+		next_mode.pressed.emit()
+		await frames(4)
+		check(mode_label.text.contains("ARENA SURVIVAL"), "Next Mode from Infinite Run returns to Arena Survival")
 		prev_mode.pressed.emit()
-		await frames(3)
-		check(mode_label.text.contains("ARENA SURVIVAL"), "Prev Mode returns to Arena Survival")
+		await frames(4)
+		check(mode_label.text.contains("INFINITE RUN"), "Prev Mode returns to Infinite Run")
+		next_mode.pressed.emit()
+		await frames(4)
+		var card_street := picker.find_child("Card_street", true, false) as Button
+		check(card_street != null, "Arena Survival rebuilds the street card")
+		if card_street == null:
+			return
 		var menu_id := menu.get_instance_id()
 		card_street.pressed.emit()
 		var main := await _wait_new_scene(menu_id, "Main", 14.0)
@@ -2027,11 +2611,18 @@ class AcceptanceDriver extends Node:
 				e.despawn()
 		await wait(0.3)
 		check_eq((main.get("enemies") as Array).size(), 0, "every wave 1 rival kid is cleared")
-		check_eq(int(main.get("wave")), 1, "wave 2 waits for the short break after wave 1 is cleared")
-		check(float(main.get("_wave_break")) > 0.0, "a short break starts when the arena wave is cleared")
-		check((hud.get("_toast_label") as Label).text.contains("WAVE 1 CLEARED"), "clearing a wave shows a WAVE CLEARED toast")
+		check_eq(int(main.get("wave")), 1, "wave 2 waits for the upgrade pick after wave 1 is cleared")
+		var upgrade_overlay := main.get("upgrade_overlay") as UpgradeOverlay
+		check(upgrade_overlay != null and upgrade_overlay.is_picking(), "clearing an arena wave opens the upgrade picker")
+		check(get_tree().paused and bool(main.get("_upgrade_pick_pending")), "the arena run pauses while the upgrade is picked")
+		check_eq(upgrade_overlay.offers().size() if upgrade_overlay != null else 0, 3, "the upgrade picker offers 3 cards")
+		var arena_card := upgrade_overlay.offers()[0] if upgrade_overlay != null and upgrade_overlay.offers().size() > 0 else ""
+		check(upgrade_overlay != null and upgrade_overlay.choose_index(0), "picking a wave upgrade card succeeds")
+		await frames(1)
+		check(player.cards.has(arena_card), "the picked arena upgrade is applied to the kid (%s)" % arena_card)
+		check(not get_tree().paused and not bool(main.get("_upgrade_pick_pending")), "picking an upgrade resumes the arena run")
 		var wave2_started := await wait_until(func() -> bool: return int(main.get("wave")) == 2, 4.0)
-		check(wave2_started, "Arena Survival starts wave 2 after wave 1 is cleared")
+		check(wave2_started, "Arena Survival starts wave 2 after the upgrade pick")
 		if wave2_started:
 			check_eq((hud.get("_wave_label") as Label).text, "WAVE 2", "HUD shows wave 2")
 			check_eq(int(main.get("_wave_spawned")), 0, "wave 2 starts its own spawn count")
@@ -2050,6 +2641,7 @@ class AcceptanceDriver extends Node:
 		var title := hud.get("_gameover_title") as Label
 		var details := hud.get("_final_details") as Label
 		check(title != null and title.text == "GAME OVER" and (hud.get("_gameover_overlay") as Control).visible, "arena game over overlay is shown")
+		check((hud.get("_play_again_button") as Button) != null and (hud.get("_play_again_button") as Button).visible and (hud.get("_menu_button") as Button) != null and (hud.get("_menu_button") as Button).visible, "arena game over offers PLAY AGAIN and MAIN MENU buttons")
 		check(details != null and details.text.contains("TIME") and details.text.contains("KNOCKOUTS"), "arena game over shows time and knockouts (%s)" % (details.text if details != null else "missing"))
 		var old_arena_id := (main.get("arena") as Node3D).get_instance_id()
 		var pause := main.get("pause_menu") as PauseMenu
@@ -2154,11 +2746,15 @@ class AcceptanceDriver extends Node:
 				e.despawn()
 		await wait(0.3)
 		check_eq((main.get("enemies") as Array).size(), 0, "every wave 1 rival kid is cleared on the lane")
-		check_eq(int(main.get("wave")), 1, "wave 2 waits for the short break after wave 1 is cleared")
-		check(float(main.get("_wave_break")) > 0.0, "a short break starts when the infinite wave is cleared")
-		check((hud.get("_toast_label") as Label).text.contains("WAVE 1 CLEARED"), "clearing an infinite wave shows a WAVE CLEARED toast")
-		var lane_wave2 := await wait_until(func() -> bool: return int(main.get("wave")) == 2, 3.0)
-		check(lane_wave2, "Infinite Run starts wave 2 after wave 1 is cleared")
+		check_eq(int(main.get("wave")), 1, "wave 2 waits for the upgrade pick after wave 1 is cleared")
+		var lane_overlay := main.get("upgrade_overlay") as UpgradeOverlay
+		check(lane_overlay != null and lane_overlay.is_picking(), "clearing an Infinite Run wave opens the upgrade picker")
+		check(get_tree().paused and bool(main.get("_upgrade_pick_pending")), "the Infinite Run pauses while the upgrade is picked")
+		check(lane_overlay != null and lane_overlay.choose_index(0), "picking an Infinite Run upgrade card succeeds")
+		await frames(1)
+		check(not get_tree().paused and not bool(main.get("_upgrade_pick_pending")), "picking the card resumes the Infinite Run")
+		var lane_wave2 := await wait_until(func() -> bool: return int(main.get("wave")) == 2, 4.0)
+		check(lane_wave2, "Infinite Run starts wave 2 after the upgrade pick")
 		if lane_wave2:
 			check_eq((hud.get("_wave_label") as Label).text, "WAVE 2", "HUD shows wave 2 on the lane")
 			for i in 6:
@@ -2172,6 +2768,13 @@ class AcceptanceDriver extends Node:
 			var e2 := e_variant as Enemy
 			if e2 != null and is_instance_valid(e2):
 				e2.despawn()
+		await frames(2)
+		# Clearing the wave is about to open the upgrade picker: pick so the
+		# solo hit checks below run on an active, unpaused kid.
+		var clear_overlay := main.get("upgrade_overlay") as UpgradeOverlay
+		if clear_overlay != null and clear_overlay.is_picking():
+			clear_overlay.choose_index(0)
+			await frames(1)
 		player.invuln_time = 0.0
 		var solo_hearts := player.hearts
 		check(player.take_hit(1), "a solo hit costs a heart")
@@ -2256,8 +2859,8 @@ class AcceptanceDriver extends Node:
 		check_eq(int(mp_main.call("_color_index_of", 8)), 7, "colour index of peer 8 is 7 in an 8-player roster")
 		for peer_id in range(2, 9):
 			fake_records.erase(peer_id)
-		var local_body := mp_player.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
-		var local_mat := local_body.material_override as StandardMaterial3D if local_body != null else null
+		var local_pawn := mp_player.get_node_or_null("Pawn") as PlayerPawn
+		var local_mat := local_pawn.model.surface_material("KidCoat") if local_pawn != null and local_pawn.model != null else null
 		check(local_mat != null and local_mat.albedo_color.is_equal_approx(GameModes.player_color(0)), "local kid coat uses palette 0")
 		var local_rec: Dictionary = (mp_main.get("mp_players") as Dictionary).get(1, {}) as Dictionary
 		check_eq(int(local_rec.get("color", -1)), 0, "player record stores the colour index")
@@ -2267,28 +2870,27 @@ class AcceptanceDriver extends Node:
 		actors.add_child(buddy)
 		await frames(2)
 		check(buddy.get_node_or_null("Pawn") is PlayerPawn, "remote kid uses the reusable PlayerPawn scene")
-		var rbody := buddy.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
-		var rmat := rbody.material_override as StandardMaterial3D if rbody != null else null
+		var rpawn := buddy.get_node_or_null("Pawn") as PlayerPawn
+		var rmat := rpawn.model.surface_material("KidCoat") if rpawn != null and rpawn.model != null else null
 		check(rmat != null and rmat.albedo_color.is_equal_approx(GameModes.player_color(1)), "remote kid coat uses its synced palette (index 1)")
-		check(not rmat.albedo_color.is_equal_approx(local_mat.albedo_color), "remote kid colour differs from the local kid")
+		check(rmat != null and not rmat.albedo_color.is_equal_approx(local_mat.albedo_color), "remote kid colour differs from the local kid")
 		var rtag := buddy.find_child("NameTag", true, false) as Label3D
 		check(rtag != null and rtag.modulate.is_equal_approx(GameModes.player_color(1).lightened(0.35)), "remote name tag uses the player colour")
 		buddy.apply_palette(4)
 		await frames(2)
-		rmat = rbody.material_override as StandardMaterial3D if rbody != null else null
+		rmat = rpawn.model.surface_material("KidCoat") if rpawn != null and rpawn.model != null else null
 		check(buddy.color_index == 4 and rmat != null and rmat.albedo_color.is_equal_approx(GameModes.player_color(4)), "a palette update repaints the remote kid")
 		buddy.apply_team(GameModes.TEAM_BLUE)
 		await frames(2)
-		var team_mat := rbody.material_override as StandardMaterial3D if rbody != null else null
-		var hat := buddy.get_node_or_null("Pawn/Visual/Hat") as MeshInstance3D
-		var hat_mat := hat.material_override as StandardMaterial3D if hat != null else null
+		var team_mat := rpawn.model.surface_material("KidCoat") if rpawn != null and rpawn.model != null else null
+		var hat_mat := rpawn.model.surface_material("KidHat") if rpawn != null and rpawn.model != null else null
 		check(team_mat != null and team_mat.albedo_color.is_equal_approx(GameModes.team_color(GameModes.TEAM_BLUE)), "team mode paints the remote coat in the team colour")
 		check(hat_mat != null and hat_mat.albedo_color.is_equal_approx((GameModes.player_palette(4)["hat"] as Color)), "team mode keeps the personal hat colour for teammates")
 		buddy.queue_free()
 		await frames(2)
 		mp_player.apply_team_color(GameModes.TEAM_RED)
 		await frames(2)
-		local_mat = local_body.material_override as StandardMaterial3D if local_body != null else null
+		local_mat = local_pawn.model.surface_material("KidCoat") if local_pawn != null and local_pawn.model != null else null
 		check(local_mat != null and local_mat.albedo_color.is_equal_approx(GameModes.team_color(GameModes.TEAM_RED)), "team mode paints the local coat in the team colour")
 
 	# -- Round 5 UI: everything fits the 1280x720 canvas ------------------------
@@ -2489,6 +3091,43 @@ class AcceptanceDriver extends Node:
 		await frames(2)
 		var hud_off := _offscreen_controls(hud)
 		check(hud_off.is_empty(), "HUD controls all stay on screen (%s)" % str(hud_off))
+		var status_panel := hud.get("_status_panel") as Control
+		var map_chip := hud.get("_map_chip") as Control
+		var homing_panel := hud.get("_homing_panel") as Control
+		var sound_label := hud.get("_sound_label") as Control
+		var cover_panel := hud.get("_cover_panel") as Control
+		var tutorial_panel := hud.get("_tutorial_panel") as Control
+		var bottom_widgets: Array[Control] = [status_panel, map_chip, homing_panel, sound_label, cover_panel, tutorial_panel]
+		var all_bottom := true
+		for c: Control in bottom_widgets:
+			if c == null or c.get_global_rect().position.y < vis.size.y * 0.5:
+				all_bottom = false
+		check(all_bottom, "player HUD (status, map chip, homing, sound, cover, tutorial) sits in the bottom half")
+		var status_rect := status_panel.get_global_rect() if status_panel != null else Rect2()
+		check(status_panel != null and status_rect.size.x <= 320.0 and status_rect.size.y <= 100.0, "status panel is compact (rect %s)" % str(status_rect))
+		var hbar := hud.get("_heart_bar") as HeartBar
+		check(hbar != null and hbar.size.x <= 120.0 and hbar.size.y <= 24.0, "heart bar is compact (size %s)" % (str(hbar.size) if hbar != null else "missing"))
+		var homing_rect := homing_panel.get_global_rect() if homing_panel != null else Rect2()
+		check(homing_panel != null and homing_rect.size.x <= 230.0 and homing_rect.size.y <= 80.0, "homing panel is compact (rect %s)" % str(homing_rect))
+		var gauge_ctrl := hud.get("_homing_gauge") as HomingGauge
+		check(gauge_ctrl != null and gauge_ctrl.size.x <= 50.0 and gauge_ctrl.size.y <= 50.0, "homing gauge is compact (size %s)" % (str(gauge_ctrl.size) if gauge_ctrl != null else "missing"))
+		# Real long mode text (TDM) wraps inside the fixed panel width and stays
+		# clear of the centred map chip.
+		hud.set_score(1234, 5, 0.0, "ROUND 2  •  TEAM KOs  RED 20 — 20 BLUE  •  TO 20  •  ROUNDS 2—2")
+		await frames(3)
+		var long_status := status_panel.get_global_rect() if status_panel != null else Rect2()
+		var map_rect := map_chip.get_global_rect() if map_chip != null else Rect2()
+		check(status_panel != null and long_status.size.x <= 300.0 and long_status.end.x + 8.0 <= map_rect.position.x and long_status.position.y >= vis.size.y * 0.5, "status panel wraps long mode text and keeps clear of the map chip (status %s, map %s)" % [str(long_status), str(map_rect)])
+		# The touch joystick rest position stays above the bottom HUD strip even
+		# with the tallest (wrapped) status panel.
+		var touch := MobileControls.new()
+		add_child(touch)
+		await frames(2)
+		var joy_center := touch.joystick_center()
+		var joy_radius := touch.joystick_radius()
+		check(joy_center.y + joy_radius <= long_status.position.y + 1.0, "virtual joystick home sits above the bottom HUD strip (joystick bottom %.0f, HUD top %.0f)" % [joy_center.y + joy_radius, long_status.position.y])
+		touch.queue_free()
+		await frames(1)
 		hud.toggle_help()
 		await frames(2)
 		var help_panel := hud.get("_help_panel") as Control
@@ -2496,6 +3135,8 @@ class AcceptanceDriver extends Node:
 		if help_panel != null:
 			var hr := help_panel.get_global_rect()
 			check(hr.end.y <= vis.size.y - 8.0 and hr.position.x >= 8.0 and hr.end.x <= vis.size.x - 8.0 and hr.position.y >= 8.0, "help panel fits on screen with padding (rect %s)" % str(hr))
+			var sound_rect := sound_label.get_global_rect() if sound_label != null else Rect2()
+			check(not hr.intersects(sound_rect), "help panel clears the sound hint (help %s, sound %s)" % [str(hr), str(sound_rect)])
 			var tip_label: Label = null
 			for node: Node in help_panel.find_children("*", "Label", true, false):
 				var l := node as Label
@@ -2508,14 +3149,32 @@ class AcceptanceDriver extends Node:
 		await frames(2)
 		var go_off := _offscreen_controls(hud)
 		check(go_off.is_empty(), "game over overlay stays on screen (%s)" % str(go_off))
+		var again_btn := hud.get("_play_again_button") as Button
+		var menu_btn := hud.get("_menu_button") as Button
+		check(again_btn != null and again_btn.visible and again_btn.text == "PLAY AGAIN" and menu_btn != null and menu_btn.visible and menu_btn.text == "MAIN MENU", "game over offers PLAY AGAIN and MAIN MENU buttons")
+		check(again_btn != null and again_btn.has_focus(), "PLAY AGAIN has focus when the result screen opens")
+		var again_rect := again_btn.get_global_rect() if again_btn != null else Rect2()
+		var menu_rect := menu_btn.get_global_rect() if menu_btn != null else Rect2()
+		check(again_rect.size.x >= 150.0 and again_rect.size.y >= 40.0 and menu_rect.size.x >= 150.0 and menu_rect.size.y >= 40.0, "result buttons are big enough to read and click (again %s, menu %s)" % [str(again_rect), str(menu_rect)])
+		check(not again_rect.intersects(menu_rect) and again_rect.end.x <= menu_rect.position.x, "result buttons do not overlap and PLAY AGAIN sits left of MAIN MENU")
+		var result_fired := [0, 0]
+		hud.play_again_requested.connect(func() -> void: result_fired[0] += 1)
+		hud.menu_requested.connect(func() -> void: result_fired[1] += 1)
+		if again_btn != null:
+			again_btn.pressed.emit()
+		if menu_btn != null:
+			menu_btn.pressed.emit()
+		check(result_fired[0] == 1 and result_fired[1] == 1, "result buttons emit the play again and menu requests")
 		hud.show_match_over("PLAYER WITH A LONG NAME WINS", "First to 10 knockouts  •  A much longer result line that wraps onto a second line to check the padding of the multiplayer result panel", 1234, true)
 		await frames(2)
 		var mo_off := _offscreen_controls(hud)
 		check(mo_off.is_empty(), "multiplayer match result overlay stays on screen with long text (%s)" % str(mo_off))
+		check(again_btn != null and again_btn.visible and again_btn.has_focus() and menu_btn != null and menu_btn.visible, "match result keeps both buttons visible and PLAY AGAIN focused")
 		var rows: Array[Dictionary] = []
 		for i in 8:
 			rows.append({"name": "Snow Kid %d" % (i + 1), "team": "—", "kos": 9 - i, "downs": i, "hearts": 3, "score": (9 - i) * 100, "team_id": -1, "is_me": i == 0})
 		hud.show_playing()
+		check(not (hud.get("_gameover_overlay") as Control).visible and again_btn != null and not again_btn.is_visible_in_tree(), "result buttons hide when a new run starts")
 		hud.set_scoreboard_rows(rows)
 		hud.set_scoreboard_visible(true)
 		await frames(2)
@@ -2540,36 +3199,84 @@ class AcceptanceDriver extends Node:
 		check(bool(main.get("is_multiplayer")) and str(main.get("game_mode")) == "ffa", "FFA match starts in multiplayer FFA")
 		check_eq(int(main.get("my_peer_id")), 1, "single peer plays as peer 1")
 		check_eq(int(main.get("my_team")), GameModes.TEAM_NONE, "FFA has no teams")
-		check((hud.get("_map_label") as Label).text.contains("FFA") and (hud.get("_ko_label") as Label).text.contains("FIRST TO 10 KOs"), "FFA HUD shows the mode and target")
+		check((hud.get("_map_label") as Label).text.contains("FFA") and (hud.get("_ko_label") as Label).text.contains("FIRST TO 3 KOs"), "FFA HUD shows the mode and round target (%s)" % (hud.get("_ko_label") as Label).text)
+		check((hud.get("_ko_label") as Label).text.contains("ROUND 1") and (hud.get("_ko_label") as Label).text.contains("ROUNDS WON 0/2"), "FFA HUD shows the round and rounds won")
 		check_eq((hud.get("_wave_label") as Label).text, "FFA", "FFA HUD round label")
 		var rival: Dictionary = main.call("_new_mp_record", "Rival", null)
-		rival["kos"] = 10
+		rival["kos"] = 3
 		(main.get("mp_players") as Dictionary)[2] = rival
 		main.call("_evaluate_match_end")
 		await frames(2)
-		check(bool(main.get("match_over")), "another player reaching 10 KOs ends the FFA match")
+		check(not bool(main.get("match_over")), "winning one FFA round does not end the best-of-3 match")
+		check_eq(int((main.get("_round_wins") as Dictionary).get(2, 0)), 1, "Rival is credited with round 1")
+		check(bool(main.get("_round_waiting_cards")), "a finished versus round waits for the losers to pick modifier cards")
+		var vs_overlay := main.get("upgrade_overlay") as UpgradeOverlay
+		check(vs_overlay != null and vs_overlay.is_picking(), "the FFA round loser (local kid) gets the modifier card picker")
+		check(not get_tree().paused, "the versus modifier pick does not pause the shared game")
+		check(not player.active, "the local round loser is frozen while picking")
+		var vs_offers: Array[String] = vs_overlay.offers() if vs_overlay != null else []
+		check_eq(vs_offers.size(), 3, "the loser is offered 3 modifier cards")
+		var vs_bad := false
+		for card_id: String in vs_offers:
+			if card_id == "dash" or card_id == "all_homing" or not Upgrades.has_card(card_id):
+				vs_bad = true
+		check(not vs_bad, "versus modifier cards never offer dash or all-homing")
+		var vs_pick := vs_offers[0] if vs_offers.size() > 0 else ""
+		check(vs_overlay != null and vs_overlay.choose_index(0), "the loser picks a modifier card")
+		await frames(3)
+		check(player.cards.has(vs_pick), "the picked modifier card is applied to the loser (%s)" % vs_pick)
+		check(int(main.get("_round_number")) == 2 and bool(main.get("_round_active")), "round 2 starts after the only loser picked")
+		check(not vs_overlay.is_open() and player.active, "round 2 closes the picker and unfreezes the kid")
+		check_eq(int((main.get("mp_players") as Dictionary)[2].get("kos", -1)), 0, "round 2 resets the round KO count")
+		rival = (main.get("mp_players") as Dictionary)[2]
+		rival["kos"] = 3
+		main.call("_evaluate_match_end")
+		await frames(2)
+		check(bool(main.get("match_over")), "Rival winning a second round ends the best-of-3 match")
 		check_eq((hud.get("_gameover_title") as Label).text, "RIVAL WINS", "result overlay names the FFA winner")
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0") and (hud.get("_final_details") as Label).text.contains("Best of 3"), "FFA result shows the series score (%s)" % (hud.get("_final_details") as Label).text)
 		check((hud.get("_gameover_title") as Label).get_theme_color("font_color") == Color("ff8fa3"), "a loss title (RIVAL WINS) uses the red result colour, not win yellow")
 		check((hud.get("_gameover_overlay") as Control).visible and not player.active, "FFA result overlay shows and the kid stops")
 		check_eq((hud.get("_gameover_prompt") as Label).text, "PRESS START FOR OPTIONS", "result overlay hints Start for options")
-		await tap_key(KEY_ENTER)
+		var mp_again := hud.get("_play_again_button") as Button
+		var mp_menu := hud.get("_menu_button") as Button
+		check(mp_again != null and mp_again.visible and mp_again.text == "PLAY AGAIN" and mp_menu != null and mp_menu.visible and mp_menu.text == "MAIN MENU", "multiplayer result overlay offers PLAY AGAIN and MAIN MENU buttons")
+		var ffa_vc := main.get("_victory_cinematic") as VictoryCinematic
+		check(ffa_vc != null and ffa_vc.winner_name().to_upper() == "RIVAL" and ffa_vc.title_text() == "VICTORY", "the victory cinematic names the FFA winner before the replay")
+		check(UiModal.any(), "the victory cinematic is modal")
+		if ffa_vc != null:
+			ffa_vc.skip_now()
+		await frames(2)
+		check(not UiModal.any(), "skipping the victory cinematic closes its modal")
+		# After the recap closes, focus returns to PLAY AGAIN. Start (the pad
+		# button) opens the pause menu options; Enter / A would press PLAY AGAIN.
+		check(mp_again != null and mp_again.has_focus(), "PLAY AGAIN has focus on the result overlay after the victory cinematic")
+		await tap_pad(JOY_BUTTON_START)
 		await wait(0.15)
 		check(pause.is_open() and not get_tree().paused, "Start opens the pause menu on the result overlay")
 		await tap_key(KEY_ESCAPE)
 		await wait(0.1)
 		check(not pause.is_open(), "Escape closes the pause menu after a finished match")
+		check(mp_again != null and mp_again.has_focus(), "closing the pause menu returns focus to PLAY AGAIN")
+		# Local single-peer match result: PLAY AGAIN reloads the match scene.
+		var ffa_main_id := main.get_instance_id()
+		if mp_again != null:
+			mp_again.pressed.emit()
+		var ffa_reloaded: Node = await _wait_new_scene(ffa_main_id, "Main", 6.0)
+		check(ffa_reloaded != null and ffa_reloaded.name == "Main" and int(ffa_reloaded.get("state")) == 0 and not bool(ffa_reloaded.get("match_over")), "PLAY AGAIN on a local multiplayer result reloads the match")
+		check(ffa_reloaded != null and ffa_reloaded.get_instance_id() != ffa_main_id and ffa_reloaded.get("hud") is GameHUD and not (ffa_reloaded.get("hud") as GameHUD).is_result_visible(), "the reloaded multiplayer match starts with the result overlay hidden")
 		# ---- A reliable match_over event from the winner's peer ends the match --
 		main = await _start_mp_scene("street", "ffa")
 		if main == null or main.name != "Main":
 			return
 		hud = main.get("hud") as GameHUD
 		var event_rival: Dictionary = main.call("_new_mp_record", "Rival", null)
-		event_rival["kos"] = 10
+		event_rival["kos"] = 3
 		(main.get("mp_players") as Dictionary)[2] = event_rival
 		main.call("_on_mp_event", 2, "match_over", GameModes.TEAM_NONE, 2)
 		await frames(2)
 		check(bool(main.get("match_over")) and (hud.get("_gameover_title") as Label).text == "RIVAL WINS", "a match_over event from the winner's peer ends the match (FFA)")
-		check((hud.get("_final_details") as Label).text.contains("First to 10 knockouts"), "remote match_over shows the FFA target detail")
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0") and (hud.get("_final_details") as Label).text.contains("Best of 3"), "remote match_over shows the FFA series detail (%s)" % (hud.get("_final_details") as Label).text)
 		check((hud.get("_gameover_title") as Label).get_theme_color("font_color") == Color("ff8fa3"), "remote loss title uses the red result colour")
 		# KOTH is the case where the winner's last state packet can be missing, so
 		# the event alone must end the match on the other peers.
@@ -2578,12 +3285,12 @@ class AcceptanceDriver extends Node:
 			return
 		hud = main.get("hud") as GameHUD
 		var koth_rival: Dictionary = main.call("_new_mp_record", "HillHog", null)
-		koth_rival["hill_points"] = 20.0
+		koth_rival["hill_points"] = 10.0
 		(main.get("mp_players") as Dictionary)[2] = koth_rival
 		main.call("_on_mp_event", 2, "match_over", GameModes.TEAM_NONE, 2)
 		await frames(2)
 		check(bool(main.get("match_over")) and (hud.get("_gameover_title") as Label).text == "HILLHOG WINS", "a match_over event ends KOTH even without a final state packet")
-		check((hud.get("_final_details") as Label).text.contains("Held the hill for 20 s"), "remote KOTH result shows the hill time")
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0") and (hud.get("_final_details") as Label).text.contains("Best of 3"), "remote KOTH result shows the series score (%s)" % (hud.get("_final_details") as Label).text)
 		# ---- FFA: the local kid wins with a confirmed 10th KO -------------------
 		main = await _start_mp_scene("street", "ffa")
 		if main == null or main.name != "Main":
@@ -2591,16 +3298,35 @@ class AcceptanceDriver extends Node:
 		hud = main.get("hud") as GameHUD
 		player = main.get("player") as Player
 		check(not bool(main.get("match_over")), "new FFA match is not over yet")
-		main.set("kos", 9)
+		main.set("_mp_sync_enabled", true)
+		main.set("kos", 2)
+		main.call("_send_mp_state")
+		main.call("_on_mp_hit", 1, 99, Vector3(0.0, 0.5, 0.0), true)
+		check_eq(int(main.get("kos")), 3, "the 3rd KO is counted for the local kid")
+		check(not bool(main.get("match_over")), "one FFA round win does not end the match")
+		check_eq(int((main.get("_round_wins") as Dictionary).get(1, 0)), 1, "the local kid is credited with round 1")
+		check(bool(main.get("_round_waiting_cards")), "the FFA round winner goes through the card step")
+		var win_overlay := main.get("upgrade_overlay") as UpgradeOverlay
+		check(win_overlay != null and win_overlay.is_open() and not win_overlay.is_picking(), "the round winner sees the waiting panel, not cards")
+		await frames(3)
+		check_eq(int(main.get("_round_number")), 2, "with no losers left the next FFA round starts at once")
+		check(not win_overlay.is_open() and player.active, "the waiting panel closes when round 2 starts")
+		check_eq(int(main.get("kos")), 0, "round 2 resets the local KO count")
+		main.set("kos", 2)
 		main.call("_send_mp_state")
 		main.call("_on_mp_hit", 1, 99, Vector3(0.0, 0.5, 0.0), true)
 		await frames(2)
-		check_eq(int(main.get("kos")), 10, "the 10th KO is counted for the local kid")
-		check(bool(main.get("match_over")) and (hud.get("_gameover_title") as Label).text == "YOU WIN!", "10th KO wins the FFA match (YOU WIN!)")
-		check((hud.get("_final_details") as Label).text.contains("First to 10 knockouts"), "FFA win detail names the target (%s)" % (hud.get("_final_details") as Label).text)
-		check_eq(int(main.get("score")), 1000, "FFA score is 100 per KO (1000)")
+		check_eq(int(main.get("kos")), 3, "the local kid reaches the round target again")
+		check(bool(main.get("match_over")) and (hud.get("_gameover_title") as Label).text == "YOU WIN!", "winning a second FFA round wins the match (YOU WIN!)")
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0") and (hud.get("_final_details") as Label).text.contains("Best of 3"), "FFA win detail shows the series score (%s)" % (hud.get("_final_details") as Label).text)
+		check_eq(int(main.get("score")), 300, "FFA round score is 100 per KO (300)")
 		check(bool(main.get("_match_over_sent")), "the winning peer announces the result to the other peers")
 		check((hud.get("_gameover_title") as Label).get_theme_color("font_color") == GameHUD.SUNNY, "a win title (YOU WIN!) uses the sunny result colour")
+		var win_vc := main.get("_victory_cinematic") as VictoryCinematic
+		check(win_vc != null and win_vc.title_text() == "VICTORY" and win_vc.clip_name() != "", "the winner gets the victory cinematic with a victory animation (%s)" % (win_vc.clip_name() if win_vc != null else "missing"))
+		if win_vc != null:
+			win_vc.skip_now()
+		await frames(2)
 		# ---- TDM: red team (local) wins at 20 team KOs --------------------------
 		main = await _start_mp_scene("park", "tdm")
 		if main == null or main.name != "Main":
@@ -2611,10 +3337,8 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.get("my_team")), GameModes.TEAM_RED, "first peer is on the Red team in TDM")
 		check_eq((hud.get("_wave_label") as Label).text, "TDM", "HUD round label shows TDM")
 		check((hud.get("_ko_label") as Label).text.contains("RED") and (hud.get("_ko_label") as Label).text.contains("BLUE"), "TDM HUD shows both team KO counts")
-		var body := player.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
-		var team_mat: StandardMaterial3D = null
-		if body != null:
-			team_mat = body.material_override as StandardMaterial3D
+		var tdm_pawn := player.get_node_or_null("Pawn") as PlayerPawn
+		var team_mat: StandardMaterial3D = tdm_pawn.model.surface_material("KidCoat") if tdm_pawn != null and tdm_pawn.model != null else null
 		check(team_mat != null and team_mat.albedo_color.is_equal_approx(GameModes.team_color(GameModes.TEAM_RED)), "TDM repaints the kid coat in the Red team color")
 		var red_spawns: Array = (main.get("_team_spawns") as Dictionary).get(0, []) as Array
 		var near_red := false
@@ -2645,11 +3369,18 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.call("_team_of", 3)), GameModes.TEAM_RED, "peer 3 stays on Red after peer 2 leaves")
 		var spawn_after_leave := main.call("_spawn_for_peer", 3) as Vector3
 		check(spawn_after_leave.x < -10.0, "peer 3 still spawns at a Red team spawn after peer 2 leaves (x=%.1f)" % spawn_after_leave.x)
-		(main.get("mp_players") as Dictionary)[1]["kos"] = 20
+		(main.get("mp_players") as Dictionary)[1]["kos"] = 8
+		main.set("_mp_sync_enabled", true)
+		main.call("_evaluate_match_end")
+		await frames(3)
+		check(not bool(main.get("match_over")) and int((main.get("_team_round_wins") as Dictionary).get(GameModes.TEAM_RED, 0)) == 1, "reaching 8 team KOs wins TDM round 1 for Red")
+		var tdm_round2 := await wait_until(func() -> bool: return int(main.get("_round_number")) == 2 and bool(main.get("_round_active")), 1.0)
+		check(tdm_round2, "TDM round 2 starts after Red wins round 1")
+		(main.get("mp_players") as Dictionary)[1]["kos"] = 8
 		main.call("_evaluate_match_end")
 		await frames(2)
-		check(bool(main.get("match_over")) and (hud.get("_gameover_title") as Label).text == "RED TEAM WINS!", "reaching 20 team KOs wins TDM for Red")
-		check((hud.get("_final_details") as Label).text.contains("VICTORY"), "TDM Red win is a VICTORY for the local red kid (%s)" % (hud.get("_final_details") as Label).text)
+		check(bool(main.get("match_over")) and (hud.get("_gameover_title") as Label).text == "RED TEAM WINS!", "reaching 8 team KOs twice wins TDM for Red")
+		check((hud.get("_final_details") as Label).text.contains("VICTORY") and (hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0"), "TDM Red win is a VICTORY with the series score (%s)" % (hud.get("_final_details") as Label).text)
 		# ---- TDM: blue team win = DEFEAT for the local red kid ------------------
 		main = await _start_mp_scene("park", "tdm")
 		if main == null or main.name != "Main":
@@ -2663,7 +3394,7 @@ class AcceptanceDriver extends Node:
 		main.call("_on_mp_event", 2, "match_over", GameModes.TEAM_BLUE, -1)
 		await frames(2)
 		check((hud.get("_gameover_title") as Label).text == "BLUE TEAM WINS!" and (hud.get("_final_details") as Label).text.contains("DEFEAT"), "a Blue team match_over event ends the match as DEFEAT for the red kid")
-		check((hud.get("_final_details") as Label).text.contains("0 — 20 knockouts"), "TDM defeat detail shows the knockout score (%s)" % (hud.get("_final_details") as Label).text)
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 0 — 2"), "TDM defeat detail shows the series score (%s)" % (hud.get("_final_details") as Label).text)
 		check((hud.get("_gameover_title") as Label).get_theme_color("font_color") == Color("ff8fa3"), "a team defeat title uses the red result colour")
 		var rows: Array = main.call("_build_scoreboard_rows")
 		check_eq(rows.size(), 2, "TDM scoreboard has both players")
@@ -2686,7 +3417,7 @@ class AcceptanceDriver extends Node:
 		var hill_label := hill.get_node_or_null("Label") as Node3D
 		check(hill_ring != null and hill_rim != null and hill_label != null and not hill_ring.visible and not hill_rim.visible and not hill_label.visible, "hill debug shapes are hidden in the game")
 		check_eq((hud.get("_wave_label") as Label).text, "KOTH", "HUD round label shows KOTH")
-		check((hud.get("_ko_label") as Label).text.begins_with("HILL 0.0 s / 20 s"), "KOTH HUD shows the hill timer (%s)" % (hud.get("_ko_label") as Label).text)
+		check((hud.get("_ko_label") as Label).text.contains("HILL 0.0 s / 10 s") and (hud.get("_ko_label") as Label).text.contains("ROUND 1"), "KOTH HUD shows the round hill timer (%s)" % (hud.get("_ko_label") as Label).text)
 		check(not hill.contains_point(player.global_position), "kid starts outside the hill")
 		await wait(0.35)
 		check_near(float(main.get("hill_points")), 0.0, 0.001, "standing outside the hill scores nothing")
@@ -2713,11 +3444,17 @@ class AcceptanceDriver extends Node:
 		(main.get("mp_players") as Dictionary).erase(2)
 		await wait(0.3)
 		check(float(main.get("hill_points")) > pts_before + 0.15, "scoring resumes when the rival leaves the hill")
-		main.set("hill_points", 19.9)
+		main.set("_mp_sync_enabled", true)
+		main.set("hill_points", 9.9)
+		var koth_round1 := await wait_until(func() -> bool: return int((main.get("_round_wins") as Dictionary).get(1, 0)) == 1, 1.2)
+		check(koth_round1 and not bool(main.get("match_over")), "holding the hill to 10 seconds wins KOTH round 1")
+		var koth_round2 := await wait_until(func() -> bool: return int(main.get("_round_number")) == 2 and bool(main.get("_round_active")), 1.0)
+		check(koth_round2, "KOTH round 2 starts after round 1 is won")
+		main.set("hill_points", 9.9)
 		var won := await wait_until(func() -> bool: return bool(main.get("match_over")), 1.2)
-		check(won, "holding the hill to 20 seconds ends the match")
+		check(won, "holding the hill to 10 seconds twice wins the KOTH match")
 		check_eq((hud.get("_gameover_title") as Label).text, "YOU WIN!", "KOTH result overlay says YOU WIN!")
-		check((hud.get("_final_details") as Label).text.contains("Held the hill for 20 s"), "KOTH win detail shows the hill time (%s)" % (hud.get("_final_details") as Label).text)
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0") and (hud.get("_final_details") as Label).text.contains("Best of 3"), "KOTH win detail shows the series score (%s)" % (hud.get("_final_details") as Label).text)
 		check(not player.active, "the kid stops when the KOTH match is over")
 		# ---- CTF: take the enemy flag, bring it home, 3 captures win ------------
 		main = await _start_mp_scene("street", "ctf")
@@ -2734,7 +3471,7 @@ class AcceptanceDriver extends Node:
 		if flag_red == null or flag_blue == null:
 			return
 		check_eq((hud.get("_wave_label") as Label).text, "CTF", "HUD round label shows CTF")
-		check((hud.get("_ko_label") as Label).text.contains("CAPTURES") and (hud.get("_ko_label") as Label).text.contains("TO 3"), "CTF HUD shows the capture score and target (%s)" % (hud.get("_ko_label") as Label).text)
+		check((hud.get("_ko_label") as Label).text.contains("CAPTURES") and (hud.get("_ko_label") as Label).text.contains("TO 1"), "CTF HUD shows the capture score and round target (%s)" % (hud.get("_ko_label") as Label).text)
 		var red_cloth := flag_red.get_node_or_null("Cloth") as MeshInstance3D
 		var blue_cloth := flag_blue.get_node_or_null("Cloth") as MeshInstance3D
 		check(red_cloth != null and blue_cloth != null and not red_cloth.visible and not blue_cloth.visible, "flag debug shapes stay hidden in the game")
@@ -2759,19 +3496,16 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.get("carrying")), 1, "the kid keeps carrying the Blue flag while the own flag is away")
 		(main.get("mp_players") as Dictionary).erase(2)
 		await frames(5)
-		check_eq(int((main.get("_team_captures") as Dictionary).get(0, 0)), 1, "capture scores once the own flag is back home")
+		check_eq(int((main.get("_team_round_wins") as Dictionary).get(GameModes.TEAM_RED, 0)), 1, "taking the flag home wins CTF round 1 for Red")
+		check(not bool(main.get("match_over")), "one CTF round win does not end the best-of-3 match")
 		check_eq(int(main.get("carrying")), -1, "the carried flag resets after the capture")
 		check(not flag_blue.carried and not blue_cloth.visible, "the Blue flag returns home and its debug cloth stays hidden")
-		check((hud.get("_ko_label") as Label).text.contains("RED 1"), "CTF HUD counts the Red capture (%s)" % (hud.get("_ko_label") as Label).text)
+		var ctf_round2 := await wait_until(func() -> bool: return int(main.get("_round_number")) == 2 and bool(main.get("_round_active")) and player.active, 1.0)
+		check(ctf_round2, "CTF round 2 starts after Red wins round 1")
+		await frames(2)
 		player.global_position = flag_blue.global_position
 		await frames(4)
-		check_eq(int(main.get("carrying")), 1, "Blue flag taken again for the second capture")
-		player.global_position = flag_red.global_position
-		await frames(4)
-		check_eq(int((main.get("_team_captures") as Dictionary).get(0, 0)), 2, "second capture counted")
-		player.global_position = flag_blue.global_position
-		await frames(4)
-		check_eq(int(main.get("carrying")), 1, "Blue flag taken for the third capture")
+		check_eq(int(main.get("carrying")), 1, "Blue flag taken again in round 2")
 		# Opening the pause menu drops the carried flag so a paused kid cannot lock it.
 		var ctf_pause := main.get("pause_menu") as PauseMenu
 		await tap_key(KEY_ENTER)
@@ -2786,8 +3520,16 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.get("carrying")), -1, "a downed flag carrier drops the flag")
 		check(not blue_cloth.visible and not flag_blue.carried, "the dropped flag is back home (debug cloth stays hidden)")
 		check(bool(main.get("downed")) and not player.active, "the downed kid waits for respawn")
-		var respawned := await wait_until(func() -> bool: return not bool(main.get("downed")) and player.active, 4.0)
-		check(respawned, "the downed CTF kid respawns")
+		check(float(main.get("_respawn_timer")) > 9.0 and float(main.get("_respawn_timer")) <= 10.0, "the multiplayer respawn timer is about 10 seconds (%s)" % str(main.get("_respawn_timer")))
+		var death_overlay := main.get("_death_overlay") as DeathReplayOverlay
+		check(death_overlay != null and death_overlay.title_text() == "HOW YOU DIED", "going down opens the HOW YOU DIED death replay")
+		check(death_overlay != null and UiModal.any(), "the death replay is modal")
+		check(death_overlay != null and death_overlay.respawn_skippable(), "the respawn timer is skippable in a 1v1 / two-player match")
+		if death_overlay != null:
+			death_overlay.skip_now(true)
+		await frames(2)
+		var respawned := not bool(main.get("downed")) and player.active
+		check(respawned, "skipping the death replay in 1v1 respawns the kid at once")
 		if respawned:
 			var near_red_spawn := false
 			for pt_variant: Variant in (main.get("_team_spawns") as Dictionary).get(0, []) as Array:
@@ -2799,10 +3541,10 @@ class AcceptanceDriver extends Node:
 		check_eq(int(main.get("carrying")), 1, "Blue flag taken for the winning capture")
 		player.global_position = flag_red.global_position
 		await frames(5)
-		check_eq(int((main.get("_team_captures") as Dictionary).get(0, 0)), 3, "third capture counted")
-		check(bool(main.get("match_over")), "third capture ends the CTF match")
+		check_eq(int((main.get("_team_round_wins") as Dictionary).get(GameModes.TEAM_RED, 0)), 2, "second CTF capture wins round 2 and the match")
+		check(bool(main.get("match_over")), "two CTF round wins end the best-of-3 match")
 		check_eq((hud.get("_gameover_title") as Label).text, "RED TEAM WINS!", "CTF result overlay names the Red team")
-		check((hud.get("_final_details") as Label).text.contains("3 — 0 captures") and (hud.get("_final_details") as Label).text.contains("VICTORY"), "CTF result shows 3 — 0 captures and VICTORY (%s)" % (hud.get("_final_details") as Label).text)
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 0") and (hud.get("_final_details") as Label).text.contains("VICTORY"), "CTF result shows the series score and VICTORY (%s)" % (hud.get("_final_details") as Label).text)
 
 
 	# ============================================================================
@@ -2829,6 +3571,15 @@ class AcceptanceDriver extends Node:
 		InputMap.action_erase_events(action)
 		for ev: Variant in saved:
 			InputMap.action_add_event(action, ev as InputEvent)
+
+
+	## The Options input tab re-applies the player's saved bindings whenever it
+	## opens (AppSettings.set_from_config()). Tests run on the project defaults,
+	## so reset the in-memory map again after an Options window was used. This
+	## never writes player_config.cfg.
+	func _reset_test_inputs() -> void:
+		InputMap.load_from_project_settings()
+		ControllerLayout.apply()
 
 
 	func _bytes_index_ascii(bytes: PackedByteArray, needle: String) -> int:
@@ -2901,9 +3652,8 @@ class AcceptanceDriver extends Node:
 		await frames(3)
 		var next_mode := picker.find_child("NextModeButton", true, false) as Button
 		var mode_label := picker.find_child("ModeLabel", true, false) as Label
-		var card_tutorial := picker.find_child("Card_tutorial", true, false) as Button
-		check(next_mode != null and mode_label != null and card_tutorial != null, "picker has the mode buttons and the Training Yard card")
-		if next_mode == null or mode_label == null or card_tutorial == null:
+		check(next_mode != null and mode_label != null, "picker has the mode buttons")
+		if next_mode == null or mode_label == null:
 			window.size = old_window_size
 			return
 		next_mode.pressed.emit()
@@ -2911,7 +3661,11 @@ class AcceptanceDriver extends Node:
 		next_mode.pressed.emit()
 		await frames(4)
 		check(mode_label.text.contains("TUTORIAL"), "picker mode row reaches Tutorial")
-		check(not card_tutorial.disabled, "Tutorial mode enables the Training Yard card")
+		var card_tutorial := picker.find_child("Card_tutorial", true, false) as Button
+		check(card_tutorial != null and not card_tutorial.disabled, "Tutorial mode shows the enabled Training Yard card")
+		if card_tutorial == null:
+			window.size = old_window_size
+			return
 		var scroll := picker.get("_card_scroll") as ScrollContainer
 		var strip := scroll.get_global_rect()
 		var card_rect := card_tutorial.get_global_rect()
@@ -2941,6 +3695,10 @@ class AcceptanceDriver extends Node:
 		check_eq((hud.get("_tutorial_title_label") as Label).text, "MOVE", "tutorial panel title shows MOVE")
 		check((hud.get("_tutorial_step_label") as Label).text.contains("STEP 1 / %d" % director.step_count()), "tutorial panel shows step 1 of %d" % director.step_count())
 		check_eq(director.step_count(), 7, "tutorial has seven steps")
+		var coach := director.coach()
+		check(is_instance_valid(coach) and coach.npc_name == "Coach Frost", "tutorial spawns Coach Frost beside the kid")
+		var coach_teaches := await wait_until(func() -> bool: return is_instance_valid(coach) and coach.speech_visible() and coach.speech_text().contains("Walk with") and coach.speech_text().contains("[img"), 2.0)
+		check(coach_teaches, "Coach Frost teaches the MOVE step in a speech bubble with a D-pad icon (%s)" % (coach.speech_text() if is_instance_valid(coach) else "none"))
 
 		# Step 1 MOVE: walk forward with real d-pad input.
 		Input.action_press("dpad_up")
@@ -3042,6 +3800,7 @@ class AcceptanceDriver extends Node:
 		check((hud.get("_gameover_overlay") as Control).visible and (hud.get("_gameover_title") as Label).text == "TUTORIAL COMPLETE!", "result overlay says TUTORIAL COMPLETE!")
 		check(not (hud.get("_final_score_caption") as Label).visible and not (hud.get("_final_score") as Label).visible, "tutorial result hides the FINAL SCORE row")
 		check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "tutorial result asks for Start to play again")
+		check((hud.get("_play_again_button") as Button) != null and (hud.get("_play_again_button") as Button).visible and (hud.get("_play_again_button") as Button).has_focus() and (hud.get("_menu_button") as Button) != null and (hud.get("_menu_button") as Button).visible, "tutorial result offers PLAY AGAIN and MAIN MENU buttons")
 		check(not panel.visible, "tutorial step prompt hides on the result screen")
 		check(main.get("_replay_data") == null and not bool(main.get("_replay_saved")), "tutorial complete records no replay")
 		check(main.get("_potg_overlay") == null and not bool(main.get("_potg_flow_active")), "tutorial complete has no Play of the Game recap")
@@ -3104,6 +3863,9 @@ class AcceptanceDriver extends Node:
 		var old_window_size := window.size
 		window.size = Vector2i(1280, 720)
 		await frames(3)
+		# Earlier Options screens re-applied the player's saved input bindings;
+		# run this round on the project defaults.
+		_reset_test_inputs()
 		var now := int(Time.get_unix_time_from_system())
 		var temp_replays := ReplayStore.replays_dir()
 		var temp_root := temp_replays.get_base_dir()
@@ -3398,27 +4160,20 @@ class AcceptanceDriver extends Node:
 				var rm_hint := rm.find_child("HintLabel", true, false) as Label
 				check(rm_hint != null and rm_hint.get_global_rect().end.y <= 720.0, "Replays menu hint stays inside 720 px")
 				rm.save_copy_to(copy_target)
-				check(FileAccess.file_exists(copy_target), "Save Replay from the menu copies the replay file to a chosen path")
-				# The Save Replay Copy dialog closes with pad B / Esc and keeps the menu open.
+				check(FileAccess.file_exists(copy_target), "Save Replay with an explicit path copies the replay file")
+				# Saves need no file dialog (D-pad + A/B + Start/Select only): the
+				# copy goes straight into the fixed exports folder.
+				var rm_nav := rm.get("_nav") as MenuInput
 				rm.call("_on_save_copy_pressed")
 				await frames(4)
-				var rm_dialog := rm.find_child("SaveReplayCopyDialog", true, false) as FileDialog
-				check(rm_dialog != null and rm_dialog.visible, "Save Replay Copy opens the file dialog on desktop")
-				if rm_dialog != null and rm_dialog.visible:
-					await tap_pad(JOY_BUTTON_B)
-					await frames(4)
-					var rm_nav := rm.get("_nav") as MenuInput
-					check(not rm_dialog.visible, "pad B closes the Replays menu Save Copy dialog")
-					check(rm.is_visible_in_tree() and get_tree().current_scene == menu, "pad B with the Save Copy dialog open keeps the Replays menu open")
-					check(rm_nav != null and rm_nav.enabled, "Replays menu navigation resumes after closing the Save Copy dialog")
-					check(get_viewport().gui_get_focus_owner() == rm.get("_save_button"), "focus returns to the Save Replay Copy button after the dialog closes")
-					rm.call("_on_save_copy_pressed")
-					await frames(4)
-					if rm_dialog.visible:
-						await tap_key(KEY_ESCAPE)
-						await frames(4)
-						check(not rm_dialog.visible, "Esc closes the Replays menu Save Copy dialog")
-						check(rm.is_visible_in_tree() and rm_nav != null and rm_nav.enabled, "Esc with the Save Copy dialog open keeps the Replays menu open and usable")
+				check(rm.is_visible_in_tree() and get_tree().current_scene == menu, "Save Replay Copy keeps the Replays menu open")
+				check(rm.find_child("SaveReplayCopyDialog", true, false) == null, "Save Replay Copy needs no file dialog")
+				var rm_status := rm.get("_status_label") as Label
+				var rm_export_path := ReplayStore.exports_dir().path_join(ReplayStore.default_export_name(data, sample_path))
+				check(FileAccess.file_exists(rm_export_path), "Save Replay Copy writes a copy straight into the exports folder (%s)" % rm_export_path)
+				check(rm_status != null and rm_status.text.contains(rm_export_path), "Replays status shows the saved copy path (%s)" % (rm_status.text if rm_status != null else ""))
+				check(rm_nav != null and rm_nav.enabled, "Replays menu navigation stays enabled after saving a copy")
+				check(get_viewport().gui_get_focus_owner() == rm.get("_save_button"), "focus stays on the Save Replay Copy button after saving")
 				var extra_save := ReplayStore.save_replay(data, temp_replays.path_join("replay_extra_delete.res"))
 				rm.refresh_now()
 				await frames(4)
@@ -3562,6 +4317,9 @@ class AcceptanceDriver extends Node:
 		await frames(2)
 		if menu_nav != null:
 			menu_nav.set_enabled(true)
+		# The Options window opened earlier in this round re-applied the
+		# player's saved bindings; the multiplayer checks need the defaults.
+		_reset_test_inputs()
 
 		# On-screen keyboard in the multiplayer setup screen.
 		Net.leave_game()
@@ -3864,6 +4622,10 @@ class AcceptanceDriver extends Node:
 			check(not bool(main.get("_potg_flow_active")) and main.get("_potg_overlay") == null, "solo game over schedules no Play of the Game recap")
 			check((hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "solo game over prompt says PRESS START TO PLAY AGAIN")
 			check(not (hud.get("_result_note") as Label).visible and (hud.get("_result_note") as Label).text == "", "solo game over shows no replay or recap note")
+			var solo_again := hud.get("_play_again_button") as Button
+			var solo_menu := hud.get("_menu_button") as Button
+			check(solo_again != null and solo_again.visible and solo_again.text == "PLAY AGAIN" and solo_again.has_focus(), "solo game over shows a focused PLAY AGAIN button")
+			check(solo_menu != null and solo_menu.visible and solo_menu.text == "MAIN MENU", "solo game over shows a MAIN MENU button")
 			await wait(2.35)
 			check(main.get("_potg_overlay") == null, "no Play of the Game overlay opens after the solo game over")
 			check(mc != null and mc.is_active() and mc.visible and mc.is_result_mode(), "mobile controls stay on the solo result screen in START-only mode")
@@ -3885,6 +4647,23 @@ class AcceptanceDriver extends Node:
 				check(solo_player != null and solo_player.active and solo_player.hearts == Player.MAX_HEARTS, "mobile START restart refills hearts and reactivates the kid")
 				check(not (hud.get("_gameover_overlay") as Control).visible, "result overlay hides after the mobile START restart")
 				check(mc.is_active() and not mc.is_result_mode(), "mobile controls return to the normal playing layout after the restart")
+			# The PLAY AGAIN button restarts the run too.
+			main.call("_trigger_game_over")
+			await frames(3)
+			if solo_again != null:
+				solo_again.pressed.emit()
+			await wait(0.35)
+			check(int(main.get("state")) == 0 and not get_tree().paused and not (hud.get("_gameover_overlay") as Control).visible, "PLAY AGAIN button on the result screen restarts the solo run")
+			check(solo_player != null and solo_player.active and solo_player.hearts == Player.MAX_HEARTS, "PLAY AGAIN button refills hearts and reactivates the kid")
+			# The MAIN MENU button goes back to the main menu.
+			var solo_main_id := main.get_instance_id()
+			main.call("_trigger_game_over")
+			await frames(3)
+			if solo_menu != null:
+				solo_menu.pressed.emit()
+			var solo_menu_scene: Node = await _wait_new_scene(solo_main_id, "MainMenu", 6.0)
+			check(solo_menu_scene != null and solo_menu_scene.name == "MainMenu" and not get_tree().paused, "MAIN MENU button on the solo result goes to the main menu")
+			check(not Net.in_lobby and not Net.in_match, "the result MAIN MENU button leaves networking untouched in solo")
 		MobileControls.force_for_tests = prev_force
 		await frames(2)
 		get_tree().paused = false
@@ -3952,18 +4731,52 @@ class AcceptanceDriver extends Node:
 			await wait(1.15)
 			check(not pb.playing, "Play Highlight stops when the clip ends")
 			check(absf(pb.time - 0.8) <= 0.06, "clip playback ends at the clip out point (t=%.2f)" % pb.time)
-			# B with the Save Replay file dialog open closes the dialog, not the viewer.
+			# Save Replay writes straight into the exports folder (no file dialog).
 			viewer.call("_on_save_pressed")
 			await frames(4)
-			var save_dialog := viewer.find_child("SaveReplayDialog", true, false) as FileDialog
-			check(save_dialog != null and save_dialog.visible, "Save Replay opens the file dialog on desktop")
-			if save_dialog != null and save_dialog.visible:
-				await tap_pad(JOY_BUTTON_B)
-				await frames(4)
-				check(not save_dialog.visible, "pad B closes the Save Replay dialog")
-				check(viewer.is_inside_tree() and get_tree().current_scene == viewer, "pad B with the file dialog open keeps the replay viewer open")
-				var viewer_nav := viewer.get("_nav") as MenuInput
-				check(viewer_nav != null and viewer_nav.enabled, "viewer navigation resumes after closing the file dialog")
+			check(viewer.is_inside_tree() and get_tree().current_scene == viewer, "Save Replay keeps the replay viewer open")
+			check(viewer.find_child("SaveReplayDialog", true, false) == null, "Save Replay needs no file dialog")
+			var viewer_copy := viewer.last_copy_path()
+			check(viewer_copy != "" and viewer_copy.begins_with(ReplayStore.exports_dir()) and FileAccess.file_exists(viewer_copy), "Save Replay writes a copy into the exports folder (%s)" % viewer_copy)
+			var viewer_nav := viewer.get("_nav") as MenuInput
+			check(viewer_nav != null and viewer_nav.enabled, "viewer navigation stays enabled after Save Replay")
+			# Fly camera: Select rises, A falls, and Select cycles players outside fly.
+			viewer.call("_set_cam_mode", 2, true)
+			await frames(1)
+			check(viewer_nav != null and not viewer_nav.enabled, "fly camera turns menu navigation off so A can move the camera")
+			var fly_start := pb.fly_pos
+			Input.action_press("select")
+			viewer.call("_update_fly", 0.3)
+			Input.action_release("select")
+			await frames(1)
+			check(pb.fly_pos.y > fly_start.y + 0.05, "Select rises in the fly camera (%.2f -> %.2f)" % [fly_start.y, pb.fly_pos.y])
+			var fly_mid := pb.fly_pos
+			Input.action_press("button_a")
+			viewer.call("_update_fly", 0.3)
+			Input.action_release("button_a")
+			await frames(1)
+			check(pb.fly_pos.y < fly_mid.y - 0.05, "A falls in the fly camera (%.2f -> %.2f)" % [fly_mid.y, pb.fly_pos.y])
+			# Hold B + D-pad looks around; Start cycles the fly speed.
+			var yaw_before := pb.fly_yaw
+			Input.action_press("button_b")
+			Input.action_press("dpad_right")
+			viewer.call("_update_fly", 0.3)
+			Input.action_release("dpad_right")
+			Input.action_release("button_b")
+			await frames(1)
+			check(absf(pb.fly_yaw - yaw_before) > 0.05, "hold B + D-pad looks around in the fly camera (%.2f -> %.2f)" % [yaw_before, pb.fly_yaw])
+			var fly_speed_before := pb.fly_speed
+			await tap_key(KEY_ENTER)
+			await frames(2)
+			check(pb.fly_speed != fly_speed_before, "Start cycles the fly camera speed (%.0f -> %.0f)" % [fly_speed_before, pb.fly_speed])
+			viewer.call("_set_cam_mode", 0, true)
+			await frames(2)
+			pb.set_focus_peer(1, true)
+			await frames(1)
+			var focus_before := pb.focus_peer
+			await tap_pad(4)  # pad Select / Back button
+			await frames(3)
+			check(pb.focus_peer != focus_before, "Select switches the focused player in the viewer (%d -> %d)" % [focus_before, pb.focus_peer])
 		Game.replay_path = ""
 
 		# ---- 6. Controller layout restore -----------------------------------------
@@ -3975,3 +4788,1745 @@ class AcceptanceDriver extends Node:
 		window.size = old_window_size
 		await frames(2)
 
+	# ============================================================================
+	# Round 7 tests: roguelike upgrades, co-op Santa Hunt, versus modifier cards,
+	# victory cinematic + Play of the Game order, death replay, modal UI blocking,
+	# Santa model / victory animations / neighborhood.
+	# ============================================================================
+
+	func _test_round7() -> void:
+		print("== round 7: roguelike upgrades, co-op, versus cards, victory, death replay, modals ==")
+		UiModal.reset()
+		# ---- Upgrades: pure stat computation -----------------------------------
+		check(Upgrades.has_card("big_homing") and Upgrades.has_card("long_homing") and Upgrades.has_card("all_homing") and Upgrades.has_card("heart") and Upgrades.has_card("damage") and Upgrades.has_card("resistance") and Upgrades.has_card("dash"), "upgrade cards include the roguelike picks")
+		var st := Upgrades.compute(["big_homing", "long_homing", "all_homing", "heart", "damage", "damage", "resistance", "dash"])
+		check(bool(st["homing_big"]), "big_homing marks the big homing snowball")
+		check_near(float(st["homing_life_bonus"]), 2.0, 0.001, "long_homing adds 2 s of homing life")
+		check(bool(st["all_homing"]), "all_homing marks every snowball as homing")
+		check_eq(int(st["max_hearts"]), Player.MAX_HEARTS + 1, "+1 heart raises the maximum hearts by one")
+		check_eq(int(st["snowball_damage"]), 3, "two +1 damage cards raise snowball damage by two")
+		check_eq(int(st["hit_resistance"]), 1, "+1 resistance reduces incoming hit damage by one")
+		check(bool(st["dash_enabled"]), "dash swaps the jump for a dash")
+		var mods := Upgrades.snowball_mods(["big_homing", "damage"])
+		check(int(mods.get("damage", 0)) == 2 and bool(mods.get("homing_big", false)), "snowball_mods carries damage and the big homing flag")
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 12345
+		var wave_offers := Upgrades.roll_wave_upgrades(rng, ["dash", "all_homing"], 3)
+		check_eq(wave_offers.size(), 3, "wave upgrade roll returns 3 different cards")
+		check(not wave_offers.has("dash") and not wave_offers.has("all_homing") and wave_offers[0] != wave_offers[1] and wave_offers[1] != wave_offers[2], "wave upgrades exclude owned dash / all-homing and do not repeat")
+		check(Upgrades.has_card("second_wind") and Upgrades.has_card("quick_dash") and Upgrades.UPGRADE_IDS.has("second_wind") and Upgrades.UPGRADE_IDS.has("quick_dash") and not Upgrades.VS_CARD_IDS.has("second_wind") and not Upgrades.VS_CARD_IDS.has("quick_dash"), "second_wind and quick_dash are solo/co-op upgrade cards only")
+		var dash_stats := Upgrades.compute(["dash", "quick_dash"])
+		check(float(dash_stats["dash_cooldown_scale"]) < 1.0 and float(dash_stats["dash_duration_scale"]) > 1.0, "quick_dash shortens dash cooldown and lengthens the dash")
+		var nodash_stats := Upgrades.compute(["quick_dash"])
+		check(is_equal_approx(float(nodash_stats["dash_cooldown_scale"]), 1.0) and is_equal_approx(float(nodash_stats["dash_duration_scale"]), 1.0), "quick_dash does nothing without dash")
+		var rng_pool := RandomNumberGenerator.new()
+		rng_pool.seed = 99
+		var no_quick := true
+		for pool_i in 30:
+			if Upgrades.roll_wave_upgrades(rng_pool, [], 3).has("quick_dash"):
+				no_quick = false
+		check(no_quick, "quick_dash is never offered before dash is owned")
+		var pool_after := Upgrades.roll_wave_upgrades(rng_pool, ["dash", "second_wind"], 25)
+		check(pool_after.has("quick_dash") and not pool_after.has("second_wind") and not pool_after.has("dash"), "owned second_wind leaves the pool while quick_dash enters it once dash is owned")
+		var vs_cards := Upgrades.roll_vs_cards(rng, 3)
+		check(vs_cards.size() == 3 and not vs_cards.has("dash") and not vs_cards.has("all_homing"), "versus card roll returns 3 modifier cards without dash / all-homing")
+
+		# ---- Player upgrade application + dash / resistance --------------------
+		var main := await _start_solo_scene("street", "infinite")
+		check(main != null and main.name == "Main", "solo scene loads for the upgrade checks")
+		if main == null or main.name != "Main":
+			return
+		await wait(0.35)
+		var player := main.get("player") as Player
+		var hud := main.get("hud") as GameHUD
+		if player == null or hud == null:
+			check(false, "upgrade check player and HUD exist")
+			return
+		player.invuln_time = 60.0
+		player.apply_upgrade("heart")
+		check_eq(player.max_hearts, Player.MAX_HEARTS + 1, "applying +1 heart raises max hearts")
+		check_eq(player.hearts, Player.MAX_HEARTS + 1, "applying +1 heart heals one heart (full)")
+		player.apply_upgrade("damage")
+		check_eq(player.snowball_damage, 2, "applying +1 damage raises snowball damage")
+		player.apply_upgrade("resistance")
+		player.hearts = player.max_hearts
+		player.invuln_time = 0.0
+		check(player.take_hit(2), "a stronger hit lands on the upgraded kid")
+		check_eq(player.hearts, player.max_hearts - 1, "1 resistance turns a 2-damage hit into 1 heart")
+		player.invuln_time = 0.0
+		player.hearts = player.max_hearts
+		player.apply_upgrade("dash")
+		check(player.dash_enabled, "applying dash enables the dash")
+		player.invuln_time = 60.0
+		player._on_a_double_tapped()
+		check(player.is_dashing() and not player.is_airborne(), "double-tap A starts a dash instead of a jump once dash is owned")
+		player.apply_upgrade("quick_dash")
+		check(player.dash_cooldown_scale < 1.0 and player.dash_duration_scale > 1.0, "applying quick_dash speeds up and lengthens the player dash")
+		player.hearts = player.max_hearts - 2
+		player.apply_upgrade("second_wind")
+		main.call("_apply_wave_clear_heal")
+		check_eq(player.hearts, player.max_hearts - 1, "second_wind heals one heart when a wave picker opens")
+		player.hearts = player.max_hearts
+		main.call("_apply_wave_clear_heal")
+		check_eq(player.hearts, player.max_hearts, "second_wind never heals above the maximum hearts")
+		player.apply_upgrade("big_homing")
+		player.apply_upgrade("long_homing")
+		player.apply_upgrade("all_homing")
+		var smods := player.snowball_mods()
+		check(bool(smods.get("all_homing", false)) and bool(smods.get("homing_big", false)) and float(smods.get("homing_life_bonus", 0.0)) >= 2.0, "player snowball_mods reflects the homing upgrades")
+		hud.set_hearts(player.hearts, player.max_hearts)
+		var hb := hud.get("_heart_bar") as HeartBar
+		check(hb != null and hb.max_hearts == player.max_hearts and hb.hearts == player.hearts, "HUD heart bar follows the upgraded maximum hearts")
+
+		# ---- Real pause menu / options modal stack -----------------------------
+		var pause := main.get("pause_menu") as PauseMenu
+		pause.open(false)
+		await frames(1)
+		check(pause.is_open() and UiModal.top() == pause.get("_root"), "the pause menu pushes its root as a modal")
+		pause.call("_open_options")
+		await frames(2)
+		check(not UiModal.is_top(pause.get("_root") as Control), "the pause options window becomes the focused modal")
+		check(UiModal.blocks(pause.get("_root") as Node), "the pause menu behind its options window is blocked")
+		pause.call("_close_options_window")
+		await frames(2)
+		check(UiModal.top() == pause.get("_root"), "closing the options window returns focus to the pause menu modal")
+		pause.close()
+		await frames(1)
+		check(not UiModal.any(), "closing the pause menu pops its modal")
+
+		# ---- GameModes / GameMaps co-op registration ---------------------------
+		check(GameModes.is_versus_mode("ffa") and GameModes.is_versus_mode("tdm") and GameModes.is_versus_mode("koth") and GameModes.is_versus_mode("ctf") and not GameModes.is_versus_mode("coop"), "versus modes are versus; co-op is not")
+		check_eq(GameModes.normalize("coop", true), "coop", "coop is a known multiplayer game mode")
+		check_eq(GameModes.normalize("coop", false), "coop", "Santa Hunt is offered as a solo mode too")
+		check(GameModes.is_multiplayer_mode("coop") and GameModes.display_name("coop").to_lower().contains("santa"), "coop is a multiplayer mode with a Santa Hunt title (%s)" % GameModes.display_name("coop"))
+		check_eq(GameModes.normalize("story", false), "coop", "legacy story mode normalizes to the merged Santa Hunt")
+		check_eq(GameModes.normalize("story", true), "ffa", "story is never a multiplayer mode")
+		check_eq(GameModes.display_name("story"), "Santa Hunt", "legacy story id shares the Santa Hunt name")
+		check(GameModes.description("coop").to_lower().contains("charity") and GameModes.description("coop").to_lower().contains("witnesses"), "Santa Hunt description carries the story elements (%s)" % GameModes.description("coop"))
+		check(GameMaps.modes_for_map("street").has("coop") and not GameMaps.modes_for_map("street").has("story") and GameMaps.supports_mode("street", "coop"), "every installed map supports Santa Hunt (the merged story mode)")
+
+		# ---- Santa model (Blender) + kid victory clips -------------------------
+		check(FileAccess.file_exists("res://models/santa.glb"), "Santa GLB is in the models folder")
+		for tex_name: String in ["santa_diffuse.png", "santa_normal.png", "santa_roughness.png"]:
+			check(FileAccess.file_exists("res://models/santa_textures/" + tex_name), "baked Santa map %s exists" % tex_name)
+		var santa := SantaModel.new()
+		santa.name = "SantaTest"
+		main.add_child(santa)
+		santa.apply_colors(Color("c1121f"), Color("a4161a"), Color("b91c1c"), Color("f6c8a8"), Color("fff7ed"))
+		check(santa.mesh != null and santa.meshes.size() >= 2, "SantaModel builds a body and head mesh from santa.glb (%d meshes)" % santa.meshes.size())
+		var santa_mat := santa.surface_material("KidCoat")
+		check(santa_mat != null and santa_mat.albedo_texture != null and santa_mat.normal_texture != null and santa_mat.roughness_texture != null, "Santa coat material is bound to the baked textures")
+		var santa_anim := santa.anim_player
+		var santa_clips := santa_anim != null and santa_anim.has_animation("Victory_Wave") and santa_anim.has_animation("Victory_Jump") and santa_anim.has_animation("Victory_Spin") and santa_anim.has_animation("Victory_Dance") and santa_anim.has_animation("Victory_Flex")
+		check(santa_clips, "santa.glb carries the 5 victory animations")
+		check(santa.play_victory_anim("Victory_Spin"), "SantaModel can play a victory clip")
+		santa.stop_victory_anim()
+		santa.reset_anim()
+		santa.queue_free()
+		var kid_ps := load("res://models/kid.glb") as PackedScene
+		var kid_scene: Node = kid_ps.instantiate() if kid_ps != null else null
+		var kid_ap := kid_scene.find_child("AnimationPlayer", true, false) as AnimationPlayer if kid_scene != null else null
+		var kid_clips := kid_ap != null and kid_ap.has_animation("Victory_Wave") and kid_ap.has_animation("Victory_Jump") and kid_ap.has_animation("Victory_Spin") and kid_ap.has_animation("Victory_Dance") and kid_ap.has_animation("Victory_Flex")
+		check(kid_clips, "kid.glb carries the 5 victory animations made in Blender")
+		if kid_scene != null:
+			kid_scene.free()
+
+		# ---- Random open neighborhood (seed based) -----------------------------
+		var nb := Neighborhood.new()
+		nb.name = "NeighborhoodTest"
+		main.add_child(nb)
+		nb.build(424242)
+		check_eq(nb.wave_count(), 6, "neighborhood has 6 hunt districts before the mall")
+		check(nb.district_ids().size() == 7 and nb.has_district("mall") and nb.has_district("a0") and nb.has_district("a5"), "neighborhood has 6 hunt districts plus Snowball Mall (%s)" % str(nb.district_ids()))
+		check(nb.wave_slots("a0").size() >= 3 and nb.wave_slots("a5").size() >= 3, "each district generates rival spawn slots (%d / %d)" % [nb.wave_slots("a0").size(), nb.wave_slots("a5").size()])
+		check_eq(nb.player_spawn_points(4).size(), 4, "neighborhood gives one entrance spawn per player")
+		check(nb.hideout_district() == Neighborhood.pick_hideout_for_seed(424242) and nb.santa_spot().distance_to(nb.hideout_center()) < 0.01, "Santa's hideout is picked for the seed (%s)" % nb.hideout_district())
+		nb.set_hideout("mall")
+		var mall_boss_spot := nb.hideout_center()
+		check(nb.santa_spot().distance_to(mall_boss_spot) < 0.01 and nb.mall_complex() != null and mall_boss_spot.distance_to(nb.mall_complex().boss_center()) < 0.01 and mall_boss_spot.y > 10.0, "mall hideout puts Santa in the new floor-3 mall boss room (%s)" % str(mall_boss_spot))
+		check(nb.is_inside(Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)) and not nb.is_inside(Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z + 10.0)), "neighborhood bounds cover the street and block outside")
+		var nb_covers := nb.find_children("*", "Cover", true, false).size()
+		check(nb_covers >= 12, "neighborhood places cover nodes (%d)" % nb_covers)
+		check(nb.gates().size() >= 8, "neighborhood gates separate the districts (%d gates)" % nb.gates().size())
+		check(nb.gate_between("a0", "a1") != null and nb.gate_between("a0", "a2") != null and nb.gate_between("a0", "a3") != null, "South Gate branches to three Maple Row districts")
+		check(nb.gates_connecting("a5").size() >= 4 and nb.gate_between("a2", "a5") != null and nb.gate_between("a3", "a5") != null and nb.gate_between("a4", "a5") != null and nb.gate_between("a5", "mall") != null, "Station Square connects to a2, a3, Cedar Lane and the mall")
+		check(nb.save_house_count() == Neighborhood.SAVE_HOUSE_COUNT and nb.save_house_count() == 2 and nb.save_house_count() < 6, "save houses are rare checkpoints (%d of 6 districts)" % nb.save_house_count())
+		var save_locate_ok := nb.save_houses().size() == nb.save_house_count()
+		for house_d: Dictionary in nb.save_houses():
+			if nb.nearest_save_house(house_d["pos"] as Vector3, 5.0) < 0:
+				save_locate_ok = false
+		check(save_locate_ok, "save houses can be located in their districts (%d)" % nb.save_houses().size())
+		check(nb.mall_doors_node() != null and nb.mall_doors_node().model() != null, "mall sliding doors sit at the mall entrance")
+		nb.set_night(true)
+		var lit_count := 0
+		for light: OmniLight3D in nb.street_lights():
+			if light.visible and light.light_energy > 0.0:
+				lit_count += 1
+		check(nb.night_lights_on() and lit_count >= 4 and lit_count == nb.street_lights().size(), "street lights turn on at night (%d lights)" % lit_count)
+		nb.set_night(false)
+		var day_lit := 0
+		for light2: OmniLight3D in nb.street_lights():
+			if light2.visible:
+				day_lit += 1
+		check(not nb.night_lights_on() and day_lit == 0, "street lights turn off in the day")
+		var warm_ok := nb.warm_lights().size() >= nb.save_house_count()
+		for warm: OmniLight3D in nb.warm_lights():
+			if warm.light_color.r < 0.8 or warm.light_color.g < 0.5 or not warm.visible:
+				warm_ok = false
+		check(warm_ok, "save houses glow with warm yellow lights (%d lights)" % nb.warm_lights().size())
+		var save_smoke_ok := true
+		var save_door_ok := true
+		for house_d: Dictionary in nb.save_houses():
+			var smoke := house_d.get("smoke", null) as Node
+			if smoke == null or not is_instance_valid(smoke) or not (smoke is CPUParticles3D):
+				save_smoke_ok = false
+			if house_d.get("door_light", null) == null or house_d.get("bed", null) == null:
+				save_door_ok = false
+		check(save_smoke_ok, "every save house has chimney smoke (CPUParticles3D)")
+		check(save_door_ok, "every save house has a warm door light and a bed")
+		var nb2 := Neighborhood.new()
+		main.add_child(nb2)
+		nb2.build(424242)
+		check(nb2.santa_spot() == nb.santa_spot() and nb2.wave_slots("a2") == nb.wave_slots("a2") and nb2.hideout_district() == nb.hideout_district(), "neighborhood layout is deterministic for the same seed")
+		nb2.queue_free()
+		nb.queue_free()
+		var hideout_counts: Dictionary = {}
+		for sample_i in 2000:
+			var hv := Neighborhood.pick_hideout_for_seed(sample_i * 7919 + 13)
+			hideout_counts[hv] = int(hideout_counts.get(hv, 0)) + 1
+		var mall_count := int(hideout_counts.get("mall", 0))
+		check(mall_count > 900 and mall_count < 1300, "Santa hides in Snowball Mall about 55%% of runs (%d / 2000)" % mall_count)
+		var all_hideouts_seen := true
+		for hid_i: String in Neighborhood.HUNT_DISTRICTS:
+			if int(hideout_counts.get(hid_i, 0)) < 80:
+				all_hideouts_seen = false
+		check(all_hideouts_seen, "every hunt district can be Santa's hideout (%s)" % str(hideout_counts))
+		check(Neighborhood.hideout_weight("mall") > Neighborhood.hideout_weight("a0") and Neighborhood.hideout_weight("mall") > 0.5, "the mall has the highest hideout weight")
+		# Multi-wave plots, plot twists and the district look / culling polish.
+		check_eq(Neighborhood.plot_wave_count_for("a0"), 2, "South Gate plot runs 2 rival waves")
+		check_eq(Neighborhood.plot_wave_count_for("a2"), 2, "Maple Row Center plot runs 2 rival waves")
+		check_eq(Neighborhood.plot_wave_count_for("a4"), 3, "Cedar Lane plot runs 3 rival waves")
+		check_eq(Neighborhood.plot_wave_count_for("a5"), 3, "Station Square plot runs 3 rival waves")
+		var twist_a2 := Neighborhood.plot_twist_for_seed("a2", 424242)
+		check(twist_a2 == Neighborhood.plot_twist_for_seed("a2", 424242) and twist_a2 == nb.plot_twist("a2") and (twist_a2 == "" or twist_a2 == "heavy" or twist_a2 == "rapid"), "plot twist is deterministic for a seed (%s)" % twist_a2)
+		var twists_seen: Dictionary = {}
+		for twist_i in 60:
+			twists_seen[Neighborhood.plot_twist_for_seed("a3", twist_i * 101 + 5)] = true
+		check(twists_seen.has("") and twists_seen.has("heavy") and twists_seen.has("rapid"), "plot twists cover calm, heavy and rapid rivals")
+		check(Neighborhood.plot_twist_name("heavy").contains("HEAVY") and Neighborhood.plot_twist_name("rapid").contains("FAST") and Neighborhood.plot_twist_name("") == "", "plot twist names describe the rival change")
+		check_eq(nb.find_children("DistrictSign", "Label3D", true, false).size(), 6, "every hunt district has a floating name sign")
+		check(nb.find_children("DistrictBanner_*", "MeshInstance3D", true, false).size() == 12, "every hunt district hangs two accent banners (%d)" % nb.find_children("DistrictBanner_*", "MeshInstance3D", true, false).size())
+		var nb_ranged_ok := true
+		for save_root: Node in nb.find_children("SaveHouse_*", "Node3D", true, false):
+			for gi_node: Node in save_root.find_children("*", "GeometryInstance3D", true, false):
+				if gi_node is CPUParticles3D:
+					continue
+				if (gi_node as GeometryInstance3D).visibility_range_end <= 0.0:
+					nb_ranged_ok = false
+		check(nb_ranged_ok, "neighborhood save-house scenery gets distance culling ranges")
+		var nb_cover_nodes := nb.find_children("Cover_*", "Cover", true, false)
+		var nb_cover_ranged := 0
+		for cover_node: Node in nb_cover_nodes:
+			var cover_ok := true
+			for gi_cover: Node in cover_node.find_children("*", "GeometryInstance3D", true, false):
+				var gi_end := (gi_cover as GeometryInstance3D).visibility_range_end
+				if gi_end <= 0.0 or gi_end > 60.0:
+					cover_ok = false
+			if cover_ok:
+				nb_cover_ranged += 1
+		check(nb_cover_nodes.size() >= 12 and nb_cover_ranged == nb_cover_nodes.size(), "neighborhood covers fade out past 58 m (%d / %d)" % [nb_cover_ranged, nb_cover_nodes.size()])
+		var nb_house_occ := 0
+		var nb_house_total := 0
+		for hnode: Node in nb.find_children("House_*", "Node3D", true, false):
+			if hnode is OccluderInstance3D:
+				continue
+			nb_house_total += 1
+			if hnode.get_node_or_null("HouseOccluder") != null:
+				nb_house_occ += 1
+		check(nb_house_total > 0 and nb_house_occ == nb_house_total, "every solid neighborhood house carries an occluder (%d / %d)" % [nb_house_occ, nb_house_total])
+		var nb_fade_ok := nb.street_lights().size() > 0
+		for fade_light: OmniLight3D in nb.street_lights():
+			if not fade_light.distance_fade_enabled or fade_light.distance_fade_begin <= 0.0:
+				nb_fade_ok = false
+		check(nb_fade_ok, "street lights fade out with distance instead of lighting the whole map")
+		check(nb.find_children("DistrictMedallion_*", "MeshInstance3D", true, false).size() == 6 and nb.find_children("DistrictRing_*", "MeshInstance3D", true, false).size() == 6, "each hunt district plaza has an accent medallion and ring")
+
+		# ---- Santa boss + co-op rival view -------------------------------------
+		var boss := SantaBoss.new()
+		boss.name = "SantaBossTest"
+		main.add_child(boss)
+		check(boss.model() != null and boss.model().mesh != null, "SantaBoss builds the Blender Santa model")
+		check_eq(boss.hp, SantaBoss.MAX_HP, "Santa boss starts at full HP")
+		check(boss.take_hit(5), "Santa boss takes a snowball hit")
+		check_eq(boss.hp, SantaBoss.MAX_HP - 5, "Santa boss HP drops by the hit damage")
+		var snap := boss.snapshot()
+		check(snap.has("hp") and snap.has("pos") and snap.has("knocked"), "Santa boss snapshot carries HP, position and knocked state")
+		boss.last_attacker_peer = 7
+		check(boss.take_hit(boss.hp), "a full-damage hit lands on the Santa boss")
+		check(boss.is_knocked_out() and boss.hp == 0, "Santa boss is knocked out at 0 HP")
+		check_eq(boss.last_attacker_peer, 7, "Santa boss remembers the last attacker peer")
+		boss.queue_free()
+		var twist_enemy := Enemy.new()
+		twist_enemy.setup(1, 0, null, Vector3.ZERO, 4)
+		var twist_hp := twist_enemy.max_hp
+		twist_enemy.apply_plot_twist("heavy")
+		check_eq(twist_enemy.max_hp, twist_hp + 1, "heavy plot twist gives rivals +1 HP")
+		twist_enemy.apply_plot_twist("rapid")
+		check_eq(twist_enemy.max_hp, twist_hp, "rapid plot twist gives rivals -1 HP (never below 1)")
+		twist_enemy.setup(1, 0, null, Vector3.ZERO, 4)
+		twist_enemy.apply_plot_twist("rapid")
+		check(twist_enemy.max_hp >= 1 and twist_enemy.hp == twist_enemy.max_hp, "rapid plot twist keeps at least 1 HP and fills it")
+		twist_enemy.free()
+		var cv := CoopEnemyView.new()
+		cv.setup(7, 2, "Rival")
+		cv.target_pos = Vector3(2.0, 0.0, -4.0)
+		main.add_child(cv)
+		await frames(2)
+		check(cv.is_in_group("coop_enemy_views"), "co-op rival view joins the homing target group")
+		cv.apply_snapshot({"id": 7, "pos": Vector3(5.0, 0.0, -8.0), "yaw": 0.4, "hp": 3, "down": false})
+		check(cv.target_pos.distance_to(Vector3(5.0, 0.0, -8.0)) < 0.01 and cv.hp == 3 and not cv.is_knocked_out(), "co-op rival view applies the host snapshot")
+		check(not cv.take_hit(1), "co-op rival view ignores damage (host owns HP)")
+		cv.apply_snapshot({"id": 7, "pos": Vector3(5.0, 0.0, -8.0), "down": true})
+		check(cv.is_knocked_out(), "co-op rival view knocks out with the host snapshot")
+		cv.queue_free()
+
+		# ---- UiModal stack, overlay, victory cinematic, death replay -----------
+		var layer := CanvasLayer.new()
+		main.add_child(layer)
+		var behind := Button.new()
+		behind.name = "BehindButton"
+		layer.add_child(behind)
+		var modal_root := Control.new()
+		modal_root.name = "ModalRoot"
+		modal_root.mouse_filter = Control.MOUSE_FILTER_STOP
+		layer.add_child(modal_root)
+		var behind_nav := MenuInput.new()
+		modal_root.add_child(behind_nav)
+		UiModal.push(modal_root)
+		check(UiModal.any() and UiModal.top() == modal_root, "UiModal tracks the focused modal on top")
+		check(UiModal.blocks(behind), "UiModal blocks a control behind the focused modal")
+		check(not UiModal.blocks(modal_root), "UiModal does not block the modal itself")
+		var blocker := layer.get_node_or_null("ModalBlocker") as Control
+		check(blocker != null and blocker.mouse_filter == Control.MOUSE_FILTER_STOP, "a full-screen mouse blocker sits behind the focused modal")
+		if blocker != null:
+			check(blocker.get_index() < modal_root.get_index() and blocker.get_global_rect().size.x >= 1280.0, "the mouse blocker is under the modal and full screen")
+		UiModal.pop(modal_root)
+		check(not UiModal.any() and not UiModal.blocks(behind), "popping the modal removes the blocker and unblocks the screen behind")
+		layer.queue_free()
+
+		var overlay := main.get("upgrade_overlay") as UpgradeOverlay
+		var test_offers: Array[String] = ["damage", "heart", "speed"]
+		overlay.start_pick("TEST", "sub", test_offers)
+		check(overlay.is_picking() and overlay.offers().size() == 3 and overlay.visible, "UpgradeOverlay shows 3 picked cards")
+		check(UiModal.top() == overlay.get("_root"), "UpgradeOverlay pushes its root as a modal")
+		var chosen: Array = []
+		var cb := func(id: String) -> void: chosen.append(id)
+		overlay.card_chosen.connect(cb)
+		check(overlay.choose_index(1), "UpgradeOverlay chooses a card by index")
+		check(chosen == ["heart"] and not overlay.is_open() and not UiModal.any(), "UpgradeOverlay emits card_chosen and pops its modal")
+		overlay.card_chosen.disconnect(cb)
+		overlay.start_waiting("WON", "wait")
+		check(overlay.is_open() and not overlay.is_picking() and overlay.offers().is_empty(), "UpgradeOverlay waiting panel shows without cards")
+		overlay.close()
+		check(not overlay.is_open(), "UpgradeOverlay waiting panel closes")
+
+		var vc := VictoryCinematic.new()
+		main.add_child(vc)
+		vc.start({"name": "Tester", "color_index": 1, "title": "VICTORY", "subtitle": "TEST WINNER", "clip": "Victory_Spin"})
+		await frames(2)
+		check(vc.winner_name() == "Tester" and vc.title_text() == "VICTORY", "victory cinematic shows the winner name and VICTORY title")
+		check(vc.clip_name().begins_with("Victory_"), "victory cinematic plays a victory animation clip (%s)" % vc.clip_name())
+		check(vc.model() != null and vc.model().mesh != null, "victory cinematic builds the winner's kid model")
+		check(vc.is_inside_tree() and not vc.is_done(), "victory cinematic stays up for its animation")
+		check(UiModal.any(), "victory cinematic is a modal")
+		var vc_done := [false]
+		vc.finished.connect(func(_skipped: bool) -> void: vc_done[0] = true)
+		await wait(0.3)
+		vc.skip_now()
+		await frames(2)
+		check(vc_done[0], "victory cinematic emits finished when skipped")
+		check(not UiModal.any(), "victory cinematic pops its modal when it finishes")
+
+		var dr := DeathReplayOverlay.new()
+		main.add_child(dr)
+		var dr_args := [[], []]
+		dr.finished.connect(func(skipped: bool, respawn_now: bool) -> void:
+			dr_args[0].append(skipped)
+			dr_args[1].append(respawn_now)
+		)
+		dr.start(null, {"peer": 1, "respawn_skippable": false, "respawn_left": 10.0})
+		check(dr.title_text() == "HOW YOU DIED" and UiModal.any(), "death replay shows HOW YOU DIED as a modal")
+		check(not dr.respawn_skippable(), "death replay is unskippable-respawn with more than two players")
+		dr.skip_now(true)
+		await frames(1)
+		check(dr_args[0] == [true] and dr_args[1] == [false], "skipping an unskippable death replay does not skip the respawn timer")
+		var dr2 := DeathReplayOverlay.new()
+		main.add_child(dr2)
+		var dr2_args := [[], []]
+		dr2.finished.connect(func(skipped: bool, respawn_now: bool) -> void:
+			dr2_args[0].append(skipped)
+			dr2_args[1].append(respawn_now)
+		)
+		dr2.start(null, {"peer": 1, "respawn_skippable": true, "respawn_left": 10.0})
+		check(dr2.respawn_skippable(), "death replay is skippable in a 1v1 / two-player match")
+		dr2.skip_now(true)
+		await frames(1)
+		check(dr2_args[0] == [true] and dr2_args[1] == [true], "skipping a 1v1 death replay skips the respawn timer")
+
+		# ---- Death clip window --------------------------------------------------
+		var rr := ReplayRecorder.new()
+		rr.begin({"created_unix": 1000, "replay_id": "test-clip", "players": [{"peer": 1, "name": "Tester", "color": 0, "team": -1, "is_local": true}]})
+		var pstate := [{"pos": Vector3(0.0, 0.0, 0.0), "yaw": 0.0, "jump_t": 0.0, "input": 0, "hearts": 3, "flags": 0, "score": 100}]
+		for i in 160:
+			rr.tick(0.05, pstate, [])
+		var clip := rr.build_clip(4.5, {"map_id": "coop", "map_name": "Snowball Street", "game_mode": "coop", "result_title": "HOW YOU DIED"})
+		check(clip != null and clip.duration > 0.1 and clip.duration <= 4.6, "death replay clip holds the last 4.5 seconds (%s)" % (str(clip.duration) if clip != null else "null"))
+		check(clip != null and clip.result_title == "HOW YOU DIED" and clip.is_multiplayer, "death replay clip keeps its result title and multiplayer flag")
+
+		# ---- Co-op Santa Hunt host run (gated districts, keys, mall cops) -----
+		var coop := await _start_mp_scene("street", "coop")
+		check(coop != null and coop.name == "Main", "co-op scene loads")
+		if coop != null and coop.name == "Main":
+			await wait(0.35)
+			var cplayer := coop.get("player") as Player
+			var chud := coop.get("hud") as GameHUD
+			var c_nb := coop.get("neighborhood") as Neighborhood
+			check(c_nb != null and bool(coop.get("is_coop")), "co-op builds the random open neighborhood")
+			check_eq(str(coop.get("game_mode")), "coop", "Main runs the co-op mode")
+			# Keep the hideout at the mall so the host run is deterministic.
+			c_nb.set_hideout("mall")
+			coop.set("_hideout_id", "mall")
+			check(str(coop.get("_active_district")) == "a0" and int(coop.get("wave")) == 1 and int(coop.get("_coop_district_wave")) == 1 and int(coop.get("_coop_district_wave_total")) == 2 and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a0")), "co-op run starts at South Gate plot wave 1 of 2 with its rival kids (%d)" % (coop.get("enemies") as Array).size())
+			await frames(2)
+			check((chud.get("_ko_label") as Label).text.contains("SOUTH GATE") and (chud.get("_ko_label") as Label).text.contains("KEYS 0") and (chud.get("_ko_label") as Label).text.contains("WAVE 1/2"), "co-op HUD shows the district, key progress and plot wave (%s)" % (chud.get("_ko_label") as Label).text)
+			if cplayer != null:
+				cplayer.invuln_time = 120.0
+			# Wave 1 of the South Gate plot: picker opens, then wave 2 starts in the same plot.
+			_despawn_enemies(coop)
+			await frames(3)
+			var c_ov := coop.get("upgrade_overlay") as UpgradeOverlay
+			check(c_ov != null and c_ov.is_picking(), "clearing the first plot wave opens the upgrade picker")
+			check_eq(c_ov.offers().size() if c_ov != null else 0, 3, "the plot wave offers 3 upgrades")
+			var c_card := c_ov.offers()[0] if c_ov != null and c_ov.offers().size() > 0 else ""
+			check(c_ov != null and c_ov.choose_index(0), "a co-op player picks an upgrade card")
+			await frames(5)
+			check(cplayer != null and cplayer.cards.has(c_card), "the co-op upgrade is applied to the kid (%s)" % c_card)
+			check(str(coop.get("_coop_phase")) == "wave" and str(coop.get("_active_district")) == "a0" and int(coop.get("_coop_district_wave")) == 2 and (coop.get("_key_pickups") as Array).is_empty() and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size_for", "a0", 2)), "the second wave starts in the same plot before any key drops (%d rivals)" % (coop.get("enemies") as Array).size())
+			check(cplayer != null and cplayer.active and not get_tree().paused, "the kid is active again for the next plot wave")
+			_despawn_enemies(coop)
+			await frames(3)
+			var c_ov1 := coop.get("upgrade_overlay") as UpgradeOverlay
+			if c_ov1 != null and c_ov1.is_picking():
+				c_ov1.choose_index(0)
+			await frames(5)
+			check(str(coop.get("_coop_phase")) == "explore" and str((coop.get("_district_state") as Dictionary).get("a0", "")) == "cleared" and cplayer != null and cplayer.active, "clearing the last plot wave enters exploration")
+			var key_pickups := coop.get("_key_pickups") as Array
+			var key_labels: Array[String] = []
+			for kp_v: Variant in key_pickups:
+				var kp := kp_v as KeyPickup
+				if kp != null and is_instance_valid(kp) and kp._label != null:
+					key_labels.append(kp._label.text)
+			check(key_pickups.size() == 2 and key_labels.has("GIANT KEY 1/2") and key_labels.has("GIANT KEY 2/2"), "the two-wave plot drops two giant keys labelled 1/2 and 2/2 (%s)" % str(key_labels))
+			var a0_collected := await _collect_keys(coop, cplayer)
+			check(a0_collected == 2 and int(coop.get("_keys")) == 2 and (coop.get("_key_pickups") as Array).is_empty(), "walking over both giant keys collects 2 keys (keys %d)" % int(coop.get("_keys")))
+			var gate_a0_a1 := c_nb.gate_between("a0", "a1")
+			check(gate_a0_a1 != null and not gate_a0_a1.is_open, "the South Gate to Maple Row West starts closed")
+			if gate_a0_a1 != null and cplayer != null:
+				cplayer.global_position = gate_a0_a1.position + Vector3(0.0, 0.0, 1.4)
+				await frames(2)
+				check(gate_a0_a1.prompt_shown() and gate_a0_a1.prompt_text().contains("OPEN GATE"), "standing at the closed gate shows the open prompt (%s)" % gate_a0_a1.prompt_text())
+				var opened_ok := bool(coop.call("_host_try_interact_local"))
+				await frames(3)
+				check(opened_ok and gate_a0_a1.is_open and gate_a0_a1.collider_disabled(), "using A at the gate spends one key and opens it")
+				check(int(coop.get("_keys")) == 1 and str(coop.get("_active_district")) == "a1" and int(coop.get("_coop_district_wave")) == 1 and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a1")), "opening the gate keeps the spare key and starts Maple Row West's first wave (%d rivals, keys %d)" % [(coop.get("enemies") as Array).size(), int(coop.get("_keys"))])
+			var a1_waves := await _clear_plot(coop, cplayer)
+			check(a1_waves == 2 and int(coop.get("_coop_district_wave_total")) == 2 and str(coop.get("_coop_phase")) == "explore", "clearing both Maple Row West waves enters exploration (%d waves)" % a1_waves)
+			check((coop.get("_key_pickups") as Array).size() == 2, "the two Maple Row West waves drop two more giant keys (%d)" % (coop.get("_key_pickups") as Array).size())
+			var a1_collected := await _collect_keys(coop, cplayer)
+			check(a1_collected == 2 and int(coop.get("_keys")) == 3, "collected keys accumulate across plots (keys %d)" % int(coop.get("_keys")))
+			var c_doors := c_nb.mall_doors_node()
+			check(c_doors != null and not c_doors.is_open, "the mall doors start closed")
+			if c_doors != null and cplayer != null:
+				cplayer.global_position = c_doors.global_position + Vector3(0.0, 0.0, 2.2)
+				await frames(2)
+				var opened_mall := bool(coop.call("_host_try_interact_local"))
+				await frames(3)
+				check(opened_mall and c_doors.is_open and c_doors.collider_disabled(), "the giant key slides the mall doors open")
+			var c_mall := c_nb.mall_complex()
+			check(str(coop.get("_coop_phase")) == "wave" and str(coop.get("_active_district")) == "mall" and c_mall != null and int(coop.get("_coop_district_wave_total")) == MallComplex.COMBAT_CELL_COUNT, "opening the mall doors with the hideout there starts the first mall shop wave (phase %s, waves %d)" % [str(coop.get("_coop_phase")), int(coop.get("_coop_district_wave_total"))])
+			check(c_mall != null and c_mall.cell_door(0).is_unlocked() and not c_mall.cell_door(1).is_unlocked() and not c_mall.shop_door().is_unlocked() and not c_mall.boss_door().is_unlocked(), "only the first mall shop door starts unlocked")
+			var c_mall_waves := await _clear_plot(coop, cplayer)
+			check(c_mall_waves == MallComplex.COMBAT_CELL_COUNT and c_mall != null and c_mall.all_cells_cleared(), "clearing all four mall shop waves clears the mall complex (%d waves)" % c_mall_waves)
+			if c_mall != null:
+				check(c_mall.cell_door(1).is_unlocked() and c_mall.shop_door().is_unlocked() and c_mall.boss_door().is_unlocked(), "the next shop, upgrade shop and boss room sliding doors unlock as waves clear")
+			var c_boss := coop.get("santa") as SantaBoss
+			var c_cops := coop.get("_cops") as Array
+			check(str(coop.get("_coop_phase")) == "boss" and c_boss != null, "clearing the final mall shop starts the Santa boss")
+			check(c_cops.size() == 3 and c_cops[0] is MallCop, "three Mall Cops protect Santa (%d)" % c_cops.size())
+			check(c_boss != null and c_boss.model() != null and c_boss.model().mesh != null, "the mall Santa boss is built from the Blender Santa model")
+			var cop0 := c_cops[0] as MallCop if c_cops.size() > 0 else null
+			check(cop0 != null and cop0.model() is MallCopModel and cop0.is_in_group("enemies") and cop0.is_in_group("mall_cops"), "the Mall Cop is rigged from the Blender mall cop model")
+			check(c_boss != null and c_boss.is_guarded() and int(coop.call("_cops_alive_count")) == 3, "Santa is guarded while the Mall Cops stand")
+			if c_boss != null:
+				var hp_before := c_boss.hp
+				check(c_boss.take_hit(4) and c_boss.hp == hp_before - 2, "guarded Santa takes half damage (%d -> %d)" % [hp_before, c_boss.hp])
+			await frames(2)
+			check((chud.get("_ko_label") as Label).text.contains("MALL SANTA") and (chud.get("_ko_label") as Label).text.contains("COPS 3 GUARDING"), "the co-op HUD shows Santa HP and his guarding cops (%s)" % (chud.get("_ko_label") as Label).text)
+			for cop_v: Variant in c_cops:
+				var cop := cop_v as MallCop
+				if cop != null and is_instance_valid(cop):
+					check(cop.take_hit(cop.hp, Vector3.ZERO), "a Mall Cop goes down to a snowball hit")
+			await frames(2)
+			check(int(coop.call("_cops_alive_count")) == 0 and c_boss != null and not c_boss.is_guarded(), "knocking out every Mall Cop removes Santa's guard")
+			if c_boss != null:
+				var hp_full := c_boss.hp
+				check(c_boss.take_hit(2) and c_boss.hp == hp_full - 2, "unguarded Santa takes full damage")
+				c_boss.last_attacker_peer = 1
+				check(c_boss.take_hit(c_boss.hp), "a snowball hit lands on the mall Santa")
+				check(c_boss.is_knocked_out(), "the mall Santa is knocked out at 0 HP")
+			var c_won := await wait_until(func() -> bool: return bool(coop.get("match_over")), 6.0)
+			check(c_won, "defeating the mall Santa wins the co-op run")
+			if c_won:
+				check_eq((chud.get("_gameover_title") as Label).text, "SANTA DEFEATED!", "the co-op win title says SANTA DEFEATED!")
+				var c_detail := (chud.get("_final_details") as Label).text
+				check(c_detail.contains("YOUR SCORE") and c_detail.contains("TEAM SCORE") and c_detail.contains("MVP"), "the co-op result shows the end score and MVP (%s)" % c_detail)
+				var c_vc := coop.get("_victory_cinematic") as VictoryCinematic
+				check(c_vc != null and c_vc.title_text() == "VICTORY" and c_vc.winner_name() != "" and c_vc.clip_name().begins_with("Victory_"), "the co-op MVP gets the victory cinematic before the Play of the Game (%s / %s)" % [c_vc.winner_name() if c_vc != null else "?", c_vc.clip_name() if c_vc != null else "?"])
+				check(not bool(coop.get("_potg_flow_active")), "Play of the Game waits until the victory cinematic is finished")
+				if c_vc != null:
+					c_vc.skip_now()
+				await frames(2)
+				check(bool(coop.get("_potg_flow_active")), "Play of the Game starts after the victory cinematic finishes")
+
+	# ============================================================================
+	# Round 8 tests: input icon system, Dialogue Manager story mode, tutorial
+	# coach with speech bubbles, options tabs with Select, solo Santa Hunt run.
+	# ============================================================================
+
+	func _test_round8() -> void:
+		print("== round 8: input icons, dialogue story, tutorial coach, solo Santa Hunt ==")
+		UiModal.reset()
+		get_tree().paused = false
+		var window := get_window()
+		var old_window_size := window.size
+		window.size = Vector2i(1280, 720)
+		await frames(3)
+
+		# ---- 1. Input icon system (Gameboy/NES prompts) ------------------------
+		var icons := get_node_or_null("/root/InputIcons")
+		check(icons != null, "InputIcons autoload exists")
+		if icons != null:
+			var prev_pad: bool = icons.using_pad()
+			icons.set_pad_for_tests(true)
+			for token: String in ["dpad_up", "dpad_down", "dpad_left", "dpad_right", "dpad", "move", "button_a", "a", "confirm", "button_b", "b", "throw", "start", "pause", "select", "help"]:
+				var pad_path: String = icons.icon_path(token)
+				check(pad_path != "" and pad_path.contains("Xbox Series") and ResourceLoader.exists(pad_path), "pad icon exists for input token: %s (%s)" % [token, pad_path])
+			check(icons.icon_path("dpad").contains("xbox_dpad_all") and icons.icon_path("a").contains("xbox_button_a") and icons.icon_path("b").contains("xbox_button_b"), "dpad / A / B tokens pick the D-pad and A/B buttons")
+			check(icons.icon_path("start").contains("xbox_button_menu") and icons.icon_path("select").contains("xbox_button_view"), "Start and Select tokens pick the menu / view buttons")
+			check_eq(icons.icon_path("not_a_button"), "", "unknown input token has no icon")
+			icons.set_pad_for_tests(false)
+			for token: String in ["dpad_up", "dpad_down", "dpad_left", "dpad_right", "dpad", "button_a", "button_b", "start", "select"]:
+				var key_path: String = icons.icon_path(token)
+				check(key_path != "" and key_path.contains("Keyboard") and ResourceLoader.exists(key_path), "keyboard icon exists for input token: %s (%s)" % [token, key_path])
+			check(icons.icon_path("a").contains("keyboard_x") and icons.icon_path("b").contains("keyboard_z"), "keyboard A is X and B is Z")
+			check(icons.icon_path("start").contains("keyboard_enter") and icons.icon_path("select").contains("keyboard_shift") and icons.icon_path("dpad").contains("keyboard_arrows"), "keyboard Start is Enter, Select is Shift and the D-pad is the arrow keys")
+			icons.set_pad_for_tests(prev_pad)
+		check(InputIconText.process("Press [input_button_a] now").contains("[img width=24 height=24]"), "InputIconText turns [input_button_a] into an inline icon")
+		check(InputIconText.process("[input_dpad]", 32).contains("width=32 height=32"), "InputIconText uses the requested icon size")
+		check(not InputIconText.process("[input_not_a_button]").contains("[img"), "unknown input tokens stay plain text")
+		check_eq(InputIconText.process("No tokens here"), "No tokens here", "plain text passes through InputIconText")
+		var icon_rtl := RichTextLabel.new()
+		icon_rtl.bbcode_enabled = true
+		add_child(icon_rtl)
+		icon_rtl.text = InputIconText.process("Press [input_button_a] to jump")
+		await frames(1)
+		check(icon_rtl.get_total_character_count() >= 10, "RichTextLabel parses the icon bbcode (chars=%d)" % icon_rtl.get_total_character_count())
+		icon_rtl.queue_free()
+
+		# ---- 2. Dialogue files ------------------------------------------------
+		var tut_res := load("res://dialogues/tutorial.dialogue") as DialogueResource
+		check(tut_res != null, "tutorial.dialogue imports as a DialogueResource")
+		if tut_res != null:
+			for cue: String in ["move", "jump", "cover", "throw", "aim", "homing", "lob"]:
+				check(cue in tut_res.cues, "tutorial dialogue has cue: %s" % cue)
+			var move_line: DialogueLine = await tut_res.get_next_dialogue_line("move", [])
+			check(move_line != null and move_line.character == "Coach" and move_line.text.contains("[input_dpad]"), "tutorial MOVE line is spoken by Coach with a D-pad input token")
+		var story_res := load("res://dialogues/story.dialogue") as DialogueResource
+		check(story_res != null, "story.dialogue imports as a DialogueResource")
+		if story_res != null:
+			for cue: String in ["intro", "npc_kid", "npc_shop", "npc_skater", "clues_done", "santa_confront", "santa_defeat"]:
+				check(cue in story_res.cues, "story dialogue has cue: %s" % cue)
+			var intro_line: DialogueLine = await story_res.get_next_dialogue_line("intro", [])
+			check(intro_line != null and intro_line.text.to_lower().contains("charity"), "story intro sets up the stolen charity fund")
+
+		# ---- 3. Dialogue balloon: modal, A advances, B skips typing, Start skip -
+		var balloon_packed := load("res://scenes/dialogue_balloon.tscn") as PackedScene
+		check(balloon_packed != null, "dialogue balloon scene loads")
+		if balloon_packed != null and story_res != null:
+			var balloon := balloon_packed.instantiate() as SnowballDialogueBalloon
+			check(balloon != null, "dialogue balloon scene uses SnowballDialogueBalloon")
+			if balloon != null:
+				add_child(balloon)
+				var b_events: Array = []
+				balloon.finished.connect(func(skipped: bool) -> void: b_events.append(skipped))
+				balloon.start(story_res, "santa_confront", [])
+				await frames(4)
+				check(balloon.is_open() and UiModal.top() == balloon.get("_root") and get_tree().paused, "dialogue balloon opens as a modal and pauses the game")
+				var dlg_label := balloon.find_child("DialogueLabel", true, false) as DialogueIconLabel
+				var char_label := balloon.find_child("CharacterLabel", true, false) as RichTextLabel
+				var hint_label := balloon.find_child("HintLabel", true, false) as RichTextLabel
+				check(dlg_label != null, "balloon dialogue text is a DialogueIconLabel")
+				check(char_label != null and char_label.text == "Mall Santa", "balloon shows the speaker name (%s)" % (char_label.text if char_label != null else "none"))
+				check(dlg_label != null and dlg_label.text.contains("[img"), "balloon dialogue text replaces input tokens with icons")
+				check(hint_label != null and hint_label.text.contains("[img") and hint_label.text.contains("Next"), "balloon hint row shows A / B button icons")
+				var first_line := balloon.current_line()
+				check(first_line != null and first_line.text.begins_with("Ho ho ho"), "balloon starts on the first line of the cue")
+				# Pad A: first skips the typewriter, second moves to the next line.
+				balloon.allow_skip = true
+				await tap_pad(JOY_BUTTON_A)
+				await frames(2)
+				await tap_pad(JOY_BUTTON_A)
+				await frames(4)
+				var second_line := balloon.current_line()
+				check(second_line != null and second_line != first_line and second_line.text.contains("charity"), "pad A advances the balloon to the next dialogue line")
+				check(hint_label != null and hint_label.text.contains("Skip cinematic"), "cinematic balloons show the Start skip hint")
+				await tap_pad(JOY_BUTTON_START)
+				await frames(3)
+				check(b_events == [true], "Start skips the whole cinematic balloon as skipped")
+				check(not get_tree().paused and not UiModal.any(), "closing the balloon restores pause and pops its modal")
+
+		# ---- 4. Options tabs cycle with Select (D-pad + A/B + Start/Select) ----
+		Game.map_id = "street"
+		Game.game_mode = "infinite"
+		var opt_menu := await _set_scene(MENU_SCENE) as Node
+		check(opt_menu != null and opt_menu.name == "MainMenu", "main menu loads for the Select tab check")
+		if opt_menu != null:
+			await wait(0.35)
+			opt_menu.call("_on_options_button_pressed")
+			await wait(0.5)
+			var opt_win := opt_menu.find_child("MainMenuOptionsWindow", true, false)
+			var opt_tabs := opt_win.find_child("MasterOptionsMenu", true, false) as TabContainer if opt_win != null else null
+			check(opt_tabs != null, "options window has its tab container")
+			if opt_tabs != null:
+				var start_tab := opt_tabs.current_tab
+				var controls_tab := opt_tabs.get_tab_control(0)
+				var first_button: Button = null
+				if controls_tab != null:
+					var tab_buttons := controls_tab.find_children("*", "Button", true, false)
+					if not tab_buttons.is_empty():
+						first_button = tab_buttons[0] as Button
+				if first_button != null:
+					first_button.grab_focus()
+				await frames(2)
+				var visited: Array[int] = [opt_tabs.current_tab]
+				for i in 4:
+					await tap_key(KEY_TAB)
+					await frames(2)
+					visited.append(opt_tabs.current_tab)
+				check(opt_tabs.current_tab == start_tab, "Select cycles through every options tab and returns to the first (%s)" % str(visited))
+				check(not visited.has(1) and visited.has(2) and visited.has(3) and visited.has(4), "Select skips the hidden tab and visits Controller, Audio and Video (%s)" % str(visited))
+				var controller_tab := opt_tabs.get_tab_control(2)
+				var ctrl_hint_ok := false
+				for lbl: Node in control_tab_labels(controller_tab):
+					if (lbl as Label).text.contains("Select: change tab"):
+						ctrl_hint_ok = true
+				check(ctrl_hint_ok, "controller options hint tells the player to use Select for tabs")
+				var ctrl_col_ok := false
+				for cv: Node in controller_tab.find_children("*", "VBoxContainer", true, false):
+					var cc := cv as Control
+					if cc != null and cc.custom_minimum_size.x >= 700.0 and cc.get_combined_minimum_size().y < 900.0:
+						ctrl_col_ok = true
+				check(ctrl_col_ok, "controller options tab reports a sane minimum height (no wrapped-label blowout)")
+				var opt_ctrl := opt_win as Control
+				var opt_in_bounds := false
+				var opt_centered := false
+				if opt_ctrl != null:
+					var opt_rect := opt_ctrl.get_global_rect()
+					var vp_rect := get_viewport().get_visible_rect()
+					opt_in_bounds = opt_ctrl.size.x <= 1200.0 and opt_ctrl.size.y <= 720.0 and opt_ctrl.size.x >= 600.0 and vp_rect.encloses(opt_rect)
+					opt_centered = opt_rect.get_center().distance_to(vp_rect.position + vp_rect.size * 0.5) <= 6.0
+				check(opt_in_bounds and opt_centered, "options window is centered inside the viewport, not stretched edge-to-edge (%s)" % str(opt_ctrl.get_global_rect() if opt_ctrl != null else Rect2()))
+			opt_win.call("close")
+			await wait(0.45)
+			# Opening Options re-applied the player's saved bindings; go back to
+			# the project defaults for the rest of the round.
+			_reset_test_inputs()
+
+		# ---- 5. Solo Santa Hunt (merged with the full Story Mode) --------------
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "coop"
+		var coop_main := await _set_scene("res://main.tscn") as Node
+		check(coop_main != null and coop_main.name == "Main", "solo Santa Hunt scene loads")
+		if coop_main != null and coop_main.name == "Main":
+			await wait(0.4)
+			var cs_player := coop_main.get("player") as Player
+			var cs_hud := coop_main.get("hud") as GameHUD
+			var cs_nb := coop_main.get("neighborhood") as Neighborhood
+			var cs_story := coop_main.get("_story") as StoryDirector
+			check(bool(coop_main.get("is_coop")) and bool(coop_main.get("is_story")) and not bool(coop_main.get("is_multiplayer")), "solo Santa Hunt runs the merged story mode outside multiplayer")
+			check_eq(str(coop_main.get("game_mode")), "coop", "solo run uses the merged Santa Hunt mode")
+			var cs_seed := int(coop_main.get("_coop_seed"))
+			check(cs_seed > 0 and cs_nb != null and bool(coop_main.get("_coop_seed_ready")), "solo Santa Hunt rolls a local neighborhood seed (%d)" % cs_seed)
+			check((coop_main.get("mp_players") as Dictionary).size() == 1 and (coop_main.get("mp_players") as Dictionary).has(1), "solo Santa Hunt keeps one local player record")
+			check(cs_player != null and cs_nb != null and cs_nb.is_inside(cs_player.global_position), "solo kid spawns inside the generated neighborhood")
+			check(cs_player != null and not cs_player.lane_bounds, "solo Santa Hunt kid moves freely across the open neighborhood")
+			check((cs_hud.get("_map_label") as Label).text.contains("SNOWBALL STREET") and (cs_hud.get("_map_label") as Label).text.contains("SANTA HUNT"), "solo Santa Hunt HUD shows Snowball Street and Santa Hunt (%s)" % (cs_hud.get("_map_label") as Label).text)
+			check(coop_main.get_node_or_null("HuntDirector") == null, "solo Santa Hunt no longer uses the old HuntDirector cutscene layer")
+			# The merged solo mode opens with the StoryDirector intro cinematic.
+			check(cs_story != null and str(cs_story.stage) == "intro", "solo Santa Hunt starts the full story director")
+			var cs_intro_open := await wait_until(func() -> bool: return cs_story != null and cs_story.get("_active_balloon") != null, 4.0)
+			check(cs_intro_open, "the merged solo Santa Hunt opens a Dialogue Manager intro balloon")
+			check(cs_story != null and cs_story.cinematic_showing() and not cs_hud.visible and UiModal.any() and get_tree().paused, "the story intro is a letterboxed cinematic modal with the HUD hidden")
+			check(cs_player != null and not cs_player.active, "the kid is frozen during the story intro")
+			await tap_pad(JOY_BUTTON_START)
+			var cs_ready := await wait_until(func() -> bool: return not get_tree().paused and not UiModal.any() and cs_hud.visible and cs_player != null and cs_player.active and cs_story != null and str(cs_story.stage) == "explore", 4.0)
+			check(cs_ready and cs_story != null and not cs_story.cinematic_showing(), "Start skips the intro and returns to exploration with the HUD")
+			# Keep the hideout at the mall so the solo run below is deterministic.
+			cs_nb.set_hideout("mall")
+			coop_main.set("_hideout_id", "mall")
+			check(str(coop_main.get("_active_district")) == "a0" and int(coop_main.get("wave")) == 1 and str(coop_main.get("_coop_phase")) == "wave" and (coop_main.get("enemies") as Array).size() == int(coop_main.call("_coop_wave_size", "a0")), "solo Santa Hunt starts at South Gate wave 1 with every rival kid")
+			if cs_player != null:
+				cs_player.invuln_time = 120.0
+			# Solo knockouts keep the respawn timer (now skippable) and show no replay.
+			coop_main.call("_on_local_down")
+			await frames(2)
+			var cs_down_label := cs_hud.get("_down_label") as Label
+			check(bool(coop_main.get("downed")) and coop_main.get("_death_overlay") == null and cs_player != null and not cs_player.active, "a solo Santa Hunt knockout shows no death replay overlay")
+			check(cs_down_label != null and cs_down_label.visible and cs_down_label.text.contains("SKIP"), "the solo respawn countdown shows the A / ENTER skip hint (%s)" % (cs_down_label.text if cs_down_label != null else ""))
+			var cs_timer_before := float(coop_main.get("_respawn_timer"))
+			coop_main.call("skip_solo_respawn")
+			await frames(2)
+			check(cs_timer_before > 0.0 and not bool(coop_main.get("downed")) and cs_player != null and cs_player.active and cs_down_label != null and not cs_down_label.visible, "skip_solo_respawn ends the solo countdown and respawns the kid right away")
+			# Put a witness at the respawn spot so the held A press would start a
+			# talk if it leaked past the skip.
+			if cs_story != null and cs_player != null and cs_story.npcs().size() > 0:
+				var near_npc := cs_story.npcs()[0] as StoryNpc
+				if near_npc != null:
+					near_npc.global_position = cs_player.global_position + Vector3(0.0, 0.0, 1.0)
+			coop_main.call("_on_local_down")
+			await frames(2)
+			await tap_pad(JOY_BUTTON_A)
+			await frames(4)
+			check(not bool(coop_main.get("downed")) and cs_player != null and cs_player.active and not cs_player.crouched and cs_story != null and not cs_story.is_busy() and cs_story.get("_active_balloon") == null and not get_tree().paused, "pressing A skips the solo respawn timer next to a witness without crouching, talking or opening a modal")
+			# Put the witness back away from the respawn spot, then test Enter.
+			if cs_story != null and cs_story.npcs().size() > 0:
+				var reset_npc := cs_story.npcs()[0] as StoryNpc
+				if reset_npc != null:
+					reset_npc.global_position += Vector3(0.0, 0.0, 40.0)
+			coop_main.call("_on_local_down")
+			await frames(2)
+			await tap_key(KEY_ENTER)
+			await frames(4)
+			var cs_pause := coop_main.get("pause_menu") as PauseMenu
+			check(not bool(coop_main.get("downed")) and cs_player != null and cs_player.active and cs_pause != null and not cs_pause.is_open() and not get_tree().paused, "pressing Enter on the solo respawn countdown skips the timer and does not open the pause menu")
+			# Save house: walking inside marks the bed as checkpoint and hides the roof.
+			var cs_houses := cs_nb.save_houses()
+			if cs_houses.size() > 0 and cs_player != null:
+				var cs_house: Dictionary = cs_houses[0]
+				var cs_idx := int(cs_house["index"])
+				var cs_roofs := cs_nb.save_house_roof_nodes(cs_idx)
+				var cs_roof_out := cs_roofs.size() == 3
+				for r_v: Variant in cs_roofs:
+					if not (r_v as Node3D).visible:
+						cs_roof_out = false
+				cs_player.global_position = cs_house["pos"] as Vector3
+				await frames(3)
+				var cs_roof_in := true
+				for r_v2: Variant in cs_roofs:
+					if (r_v2 as Node3D).visible:
+						cs_roof_in = false
+				check(int(coop_main.get("_checkpoint_house")) == cs_idx, "walking into a save house sets it as the respawn checkpoint (%d)" % int(coop_main.get("_checkpoint_house")))
+				check(cs_roof_out and cs_roof_in, "walking into a save house hides its roof, snow cap and chimney")
+				coop_main.call("_on_local_down")
+				await frames(1)
+				coop_main.call("_respawn_local_player")
+				await frames(2)
+				var bed_pos := cs_nb.bed_spot(cs_idx)
+				check(cs_player.global_position.distance_to(bed_pos) < 1.2 and cs_player.active, "dying in the run respawns the kid at the last save house bed")
+				var cs_door_dir := ((cs_house["door"] as Vector3) - (cs_house["pos"] as Vector3)).normalized()
+				cs_player.global_position = (cs_house["door"] as Vector3) + cs_door_dir * 7.0
+				await frames(3)
+				var cs_roof_back := true
+				for r_v3: Variant in cs_roofs:
+					if not (r_v3 as Node3D).visible:
+						cs_roof_back = false
+				check(cs_roof_back, "leaving the save house shows its roof again")
+			# Mall roof band hides while the kid is inside the mall.
+			var cs_mall_roof := cs_nb.mall_roof_node()
+			check(cs_mall_roof != null and cs_mall_roof.name == "MallRoofBand" and cs_mall_roof.visible, "the mall roof band is visible from outside")
+			if cs_player != null and cs_mall_roof != null:
+				cs_player.global_position = Vector3(0.0, 0.0, -54.0)
+				await frames(3)
+				var cs_mall_hidden := not cs_mall_roof.visible
+				cs_player.global_position = Vector3(0.0, 0.0, Neighborhood.MALL_FRONT_Z + 6.0)
+				await frames(3)
+				check(cs_mall_hidden and cs_mall_roof.visible, "walking into the mall hides its roof band and walking out shows it again")
+			# StoryNpc speech bubbles return after the character leaves the view.
+			if cs_player != null:
+				coop_main.get("camera").call("snap_to", cs_player.global_position)
+				var probe_npc := StoryNpc.new()
+				probe_npc.setup("Probe", 2, "", "", coop_main.get("camera"))
+				coop_main.get("_actors_root").add_child(probe_npc)
+				probe_npc.global_position = cs_player.global_position + Vector3(0.0, 0.0, -2.0)
+				probe_npc.set_speech("Clue [input_button_a]", 0.0)
+				await frames(2)
+				var near_shown := probe_npc.speech_visible()
+				probe_npc.global_position = cs_player.global_position + Vector3(0.0, 0.0, -90.0)
+				await frames(2)
+				var far_shown := probe_npc.speech_visible()
+				probe_npc.global_position = cs_player.global_position + Vector3(0.0, 0.0, -2.0)
+				await frames(2)
+				check(near_shown and not far_shown and probe_npc.speech_visible(), "StoryNpc speech bubbles come back after leaving and re-entering view")
+				probe_npc.queue_free()
+
+		# ---- 6. Solo Santa Hunt story: intro, clues, Santa, ending, restart -----
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "coop"
+		var story_main := await _set_scene("res://main.tscn") as Node
+		check(story_main != null and story_main.name == "Main", "merged solo Santa Hunt story scene loads")
+		if story_main != null and story_main.name == "Main":
+			await wait(0.4)
+			var st_player := story_main.get("player") as Player
+			var st_hud := story_main.get("hud") as GameHUD
+			var st_nb := story_main.get("neighborhood") as Neighborhood
+			var story := story_main.get("_story") as StoryDirector
+			check(bool(story_main.get("is_story")) and bool(story_main.get("is_coop")) and str(story_main.get("game_mode")) == "coop", "solo Santa Hunt runs the full story on the neighborhood builder")
+			check(st_nb != null and int(story_main.get("_coop_seed")) > 0 and st_player != null and st_nb.is_inside(st_player.global_position), "solo Santa Hunt rolls a neighborhood seed and spawns the kid inside it")
+			check((st_hud.get("_map_label") as Label).text.contains("SANTA HUNT") and (st_hud.get("_map_label") as Label).text.contains("SNOWBALL STREET"), "solo Santa Hunt HUD chip names Santa Hunt and Snowball Street (%s)" % (st_hud.get("_map_label") as Label).text)
+			check(story != null and str(story.stage) == "intro", "story starts with the intro cinematic")
+			check(story_main.get("_replay_recorder") == null, "story mode records no replay")
+			var intro_open := await wait_until(func() -> bool: return story != null and story.get("_active_balloon") != null, 4.0)
+			check(intro_open, "the intro cinematic opens a Dialogue Manager balloon")
+			var intro_balloon := story.get("_active_balloon") as Node if story != null else null
+			check(intro_balloon is SnowballDialogueBalloon and bool(intro_balloon.get("allow_skip")) and UiModal.any() and get_tree().paused, "the intro balloon is the game's cinematic balloon with Start skip, paused as a modal")
+			check(story != null and story.cinematic_showing() and not st_hud.visible, "the intro cinematic shows letterbox bars and hides the HUD")
+			await tap_pad(JOY_BUTTON_START)
+			var story_explore := await wait_until(func() -> bool: return story != null and str(story.stage) == "explore" and st_player != null and st_player.active, 4.0)
+			check(story_explore, "Start skips the intro cinematic and starts exploration")
+			check(not get_tree().paused and not UiModal.any() and st_hud.visible and story != null and not story.cinematic_showing(), "skipping the intro closes the balloon, restores the HUD and the letterbox")
+			await frames(3)
+			check((st_hud.get("_ko_label") as Label).text.contains("CLUES  0 / 3") and (st_hud.get("_ko_label") as Label).text.contains("FIND THE WITNESSES IN THE DISTRICTS"), "the story objective asks to find the witnesses in the districts (%s)" % (st_hud.get("_ko_label") as Label).text)
+			check(st_nb != null and st_nb.hideout_district() == "mall" and str(story_main.get("_hideout_id")) == "mall" and str(story_main.get("_active_district")) == "a0", "Story Mode locks Santa's hideout to Snowball Mall and starts in South Gate")
+			if st_player != null:
+				st_player.invuln_time = 600.0
+			var story_npcs: Array[StoryNpc] = story.npcs() if story != null else ([] as Array[StoryNpc])
+			check(story_npcs.size() == 3, "story spawns the 3 neighbor kids")
+			for i in story_npcs.size():
+				var npc: StoryNpc = story_npcs[i]
+				if npc == null or not is_instance_valid(npc) or st_player == null or story == null:
+					continue
+				check(npc.npc_name != "" and npc.get_node_or_null("Pawn") != null and npc.get_node_or_null("NameLabel") != null, "neighbor %d is built from the kid pawn with a name label (%s)" % [i, npc.npc_name])
+				st_player.global_position = npc.global_position + Vector3(0.0, 0.0, 1.6)
+				var prompt_on := await wait_until(func() -> bool: return is_instance_valid(npc) and npc.prompt_shown(), 1.5)
+				check(prompt_on and npc.prompt_text().contains("[img") and npc.prompt_text().contains("Talk"), "walking up to %s shows the Talk prompt with an A icon (%s)" % [npc.npc_name, npc.prompt_text()])
+				story.call("_talk_to", npc)
+				var npc_balloon := await wait_until(func() -> bool: return story.get("_active_balloon") != null, 2.5)
+				check(npc_balloon, "talking to %s opens their Dialogue Manager balloon" % npc.npc_name)
+				var talk_balloon := story.get("_active_balloon") as Node
+				if talk_balloon != null:
+					talk_balloon.call("skip_to_end")
+				var clue_ok := await wait_until(func() -> bool: return is_instance_valid(npc) and npc.talked and npc.speech_visible() and int(story.clues) == i + 1, 2.5)
+				check(clue_ok, "%s leaves their clue in a speech bubble (clues %d / 3)" % [npc.npc_name, i + 1])
+				check(is_instance_valid(npc) and npc.speech_text() != "" and npc.get_node_or_null("BubbleLayer") != null, "%s keeps a visible speech bubble above the street" % npc.npc_name)
+				if i == story_npcs.size() - 1:
+					var done_open := await wait_until(func() -> bool: return story.get("_active_balloon") != null, 2.5)
+					check(done_open, "finding all clues opens the clues_done story balloon")
+					var done_balloon := story.get("_active_balloon") as Node
+					if done_balloon != null:
+						done_balloon.call("skip_to_end")
+					var story_search := await wait_until(func() -> bool: return str(story.stage) == "search" and st_player.active, 3.0)
+					check(story_search, "all three clues move the story into the search stage")
+					await frames(3)
+					var search_text := (st_hud.get("_ko_label") as Label).text
+					check(search_text.contains("FIND SANTA'S HIDEOUT") and search_text.contains("KEYS 0") and not get_tree().paused, "the story objective asks to find Santa's hideout with the keys (%s)" % search_text)
+					check(st_nb != null and st_nb.hideout_district() == "mall" and str(story_main.get("_hideout_id")) == "mall" and not bool(story_main.call("hunt_hideout_ready")), "Story Mode locks Santa's hideout to Snowball Mall")
+			# Santa is a hidden felon: walking to the mall before it is unlocked
+			# must NOT make him come out.
+			st_player.global_position = st_nb.hideout_center() if st_nb != null else Vector3(0.0, 0.0, -41.5)
+			await wait(0.4)
+			check(str(story.stage) == "search" and story_main.get("santa") == null and not bool(story_main.call("hunt_hideout_ready")), "Santa stays hidden until his hideout district is cleared and the mall doors open")
+			# Gated run in Story Mode: clear a0, a2 and a5 to pick up keys and
+			# open the gates toward the mall.
+			check(str(story_main.get("_active_district")) == "a0" and int(story_main.get("_coop_district_wave_total")) == 2 and (story_main.get("enemies") as Array).size() == int(story_main.call("_coop_wave_size", "a0")), "the story starts with the South Gate two-wave plot")
+			var st_ov := story_main.get("upgrade_overlay") as UpgradeOverlay
+			var st_gates_ok := true
+			var story_path: Array[String] = ["a2", "a5"]
+			_despawn_enemies(story_main)
+			await frames(3)
+			check(st_ov != null and st_ov.is_picking(), "clearing the first story plot wave opens the upgrade picker")
+			if st_ov != null and st_ov.is_picking():
+				st_ov.choose_index(0)
+			await frames(5)
+			check(str(story_main.get("_coop_phase")) == "wave" and int(story_main.get("_coop_district_wave")) == 2 and int(story_main.get("_keys")) == 0 and (story_main.get("_key_pickups") as Array).is_empty(), "the next story wave starts in the same plot before any key drops")
+			_despawn_enemies(story_main)
+			await frames(3)
+			if st_ov != null and st_ov.is_picking():
+				st_ov.choose_index(0)
+			await frames(5)
+			check(str(story_main.get("_coop_phase")) == "explore" and (story_main.get("_key_pickups") as Array).size() == 2, "clearing the South Gate plot drops one giant key per wave (%d)" % (story_main.get("_key_pickups") as Array).size())
+			var st_a0_keys := await _collect_keys(story_main, st_player)
+			check(st_a0_keys == 2 and int(story_main.get("_keys")) == 2, "the story's two South Gate keys are collected (keys %d)" % int(story_main.get("_keys")))
+			for next_id: String in story_path:
+				var from_id := str(story_main.get("_active_district"))
+				var st_gate := st_nb.gate_between(from_id, next_id)
+				if st_gate == null:
+					st_gates_ok = false
+					continue
+				st_player.global_position = st_gate.position + Vector3(0.0, 0.0, 1.4)
+				await frames(2)
+				if not bool(story_main.call("_host_try_interact_local")):
+					st_gates_ok = false
+				await frames(3)
+				if not st_gate.is_open or str(story_main.get("_active_district")) != next_id:
+					st_gates_ok = false
+					continue
+				var st_keys_after_gate := int(story_main.get("_keys"))
+				var st_waves_cleared := await _clear_plot(story_main, st_player)
+				if st_waves_cleared != int(story_main.get("_coop_district_wave_total")) or str(story_main.get("_coop_phase")) != "explore":
+					st_gates_ok = false
+					continue
+				var st_plot_keys := await _collect_keys(story_main, st_player)
+				if st_plot_keys != st_waves_cleared or int(story_main.get("_keys")) != st_keys_after_gate + st_waves_cleared:
+					st_gates_ok = false
+			check(st_gates_ok and str(story_main.get("_active_district")) == "a5" and int(story_main.get("_keys")) == 5, "clearing the a0, a2 and a5 plots and opening their gates leaves 5 keys for the mall (district %s, keys %d)" % [str(story_main.get("_active_district")), int(story_main.get("_keys"))])
+			var st_mall_gate := st_nb.gate_between("a5", "mall")
+			if st_mall_gate != null:
+				st_player.global_position = st_mall_gate.position + Vector3(0.0, 0.0, 1.4)
+				await frames(2)
+				var mall_gate_ok := bool(story_main.call("_host_try_interact_local"))
+				await frames(2)
+				check(mall_gate_ok and st_mall_gate.is_open and int(story_main.get("_keys")) == 5 and str(story_main.get("_coop_phase")) == "explore", "the mall front gate opens without spending any key (keys %d)" % int(story_main.get("_keys")))
+			var st_doors := st_nb.mall_doors_node()
+			check(st_doors != null and not st_doors.is_open, "the story mall doors stay shut until a giant key is used")
+			if st_doors != null:
+				st_player.global_position = st_doors.global_position + Vector3(0.0, 0.0, 2.2)
+				await frames(2)
+				var st_doors_ok := bool(story_main.call("_host_try_interact_local"))
+				await frames(2)
+				check(st_doors_ok and st_doors.is_open and int(story_main.get("_keys")) == 4 and str(story_main.get("_coop_phase")) == "wave" and str(story_main.get("_active_district")) == "mall", "one giant key opens the story mall doors and starts the mall shop waves (keys %d)" % int(story_main.get("_keys")))
+			# Still outside on the plaza: Santa waits inside the mall.
+			st_player.global_position = Vector3(0.0, 0.0, Neighborhood.MALL_FRONT_Z + 3.0)
+			await wait(0.35)
+			check(str(story.stage) == "search" and story_main.get("santa") == null, "Santa waits inside the mall until the kid walks through the doors")
+			check(not bool(story_main.call("hunt_hideout_ready")), "Santa's floor-3 grotto stays locked until the mall shops are cleared")
+			var st_mall := st_nb.mall_complex()
+			check(st_mall != null and st_mall.cell_door(0).is_unlocked() and not st_mall.shop_door().is_unlocked() and not st_mall.boss_door().is_unlocked(), "the story mall starts with only its first shop door unlocked")
+			var st_mall_waves := await _clear_plot(story_main, st_player)
+			check(st_mall_waves == MallComplex.COMBAT_CELL_COUNT and str(story_main.get("_coop_phase")) == "explore" and bool(story_main.call("hunt_hideout_ready")), "clearing the four story mall shops unlocks Santa's floor-3 grotto (%d waves)" % st_mall_waves)
+			if st_mall != null:
+				check(st_mall.shop_door().is_unlocked() and st_mall.boss_door().is_unlocked(), "the story upgrade shop and boss room doors unlock")
+			# Walk into the hideout: now the cornered Santa confrontation starts.
+			st_player.global_position = st_nb.hideout_center()
+			var confront := await wait_until(func() -> bool: return story != null and str(story.stage) == "confront" and story.get("_active_balloon") != null, 4.0)
+			check(confront, "reaching the unlocked hideout starts the Mall Santa confrontation")
+			var st_santa := story.santa() if story != null else null
+			check(st_santa != null and is_instance_valid(st_santa) and not st_santa.active and not st_player.active, "the Mall Santa appears at his grotto and waits during the confrontation")
+			check(story != null and story.cinematic_showing() and not st_hud.visible, "the confrontation plays as a letterboxed cinematic")
+			await tap_pad(JOY_BUTTON_START)
+			var boss_ready := await wait_until(func() -> bool: return story != null and str(story.stage) == "boss" and st_player.active and st_santa != null and is_instance_valid(st_santa) and st_santa.active, 4.0)
+			check(boss_ready, "skipping the confrontation starts the Mall Santa boss fight")
+			check(not get_tree().paused and not UiModal.any() and st_hud.visible and story != null and not story.cinematic_showing(), "the boss fight returns to normal play with the HUD")
+			check(st_santa != null and st_santa.hp == StoryDirector.SANTA_HP and st_santa.max_hp == StoryDirector.SANTA_HP, "story Santa has the story boss HP (%d)" % (st_santa.hp if st_santa != null else -1))
+			await frames(3)
+			check((st_hud.get("_ko_label") as Label).text.contains("DEFEAT THE MALL SANTA") and (st_hud.get("_ko_label") as Label).text.contains("44 / 44") and (st_hud.get("_ko_label") as Label).text.contains("COPS 3 GUARDING"), "the story boss objective shows Santa's HP and his guarding cops (%s)" % (st_hud.get("_ko_label") as Label).text)
+			var st_cops := story_main.get("_cops") as Array
+			check(st_cops.size() == 3 and st_cops[0] is MallCop and st_santa != null and st_santa.is_guarded(), "3 Mall Cops guard the story Mall Santa")
+			if st_santa != null and is_instance_valid(st_santa):
+				story.call("_on_santa_throw", st_santa.hand_position(), st_player.global_position + Vector3(0.0, 1.0, 0.0), 9.5)
+				await frames(2)
+				var boss_ball := _newest_ball(story_main)
+				check(boss_ball != null and boss_ball.team == "enemy" and boss_ball.damage == 2 and boss_ball.radius > 0.2, "the Mall Santa lobs a heavy 2-damage snowball at the kid")
+				var story_hp_before := st_santa.hp
+				check(st_santa.take_hit(4) and st_santa.hp == story_hp_before - 2, "guarded story Santa takes half damage (%d -> %d)" % [story_hp_before, st_santa.hp])
+				for st_cop_v: Variant in st_cops:
+					var st_cop := st_cop_v as MallCop
+					if st_cop != null and is_instance_valid(st_cop):
+						st_cop.take_hit(st_cop.hp, Vector3.ZERO)
+				await frames(2)
+				check(not st_santa.is_guarded() and int(story_main.call("_cops_alive_count")) == 0, "knocking out the Mall Cops removes the story Santa's guard")
+				st_santa.last_attacker_peer = 1
+				check(st_santa.take_hit(st_santa.hp), "a snowball hit knocks out the story Mall Santa")
+				check(st_santa.is_knocked_out(), "the story Santa boss is knocked out at 0 HP")
+			var ending_open := await wait_until(func() -> bool: return story != null and str(story.stage) == "ending" and story.get("_active_balloon") != null, 5.0)
+			check(ending_open, "defeating Santa opens the ending cinematic balloon")
+			var ending_balloon := story.get("_active_balloon") as Node if story != null else null
+			check(ending_balloon is SnowballDialogueBalloon and bool(ending_balloon.get("allow_skip")) and story != null and story.cinematic_showing() and not st_hud.visible, "the ending plays as a letterboxed cinematic with Start skip")
+			await tap_pad(JOY_BUTTON_START)
+			var story_end := await wait_until(func() -> bool: return int(story_main.get("state")) == 1 and (st_hud.get("_gameover_overlay") as Control).visible, 4.0)
+			check(story_end, "the story ending opens the result screen")
+			if story_end:
+				check_eq((st_hud.get("_gameover_title") as Label).text, "CHARITY FUND RECOVERED!", "story result title says CHARITY FUND RECOVERED!")
+				var st_detail := (st_hud.get("_final_details") as Label).text
+				check(st_detail.contains("MALL SANTA DEFEATED") and st_detail.contains("CHARITY FUND"), "story result tells how the fund came back (%s)" % st_detail)
+				check((st_hud.get("_gameover_prompt") as Label).text == "PRESS START TO PLAY AGAIN", "story result asks for Start to play again")
+				check((st_hud.get("_play_again_button") as Button) != null and (st_hud.get("_play_again_button") as Button).visible and (st_hud.get("_menu_button") as Button) != null and (st_hud.get("_menu_button") as Button).visible, "story result offers PLAY AGAIN and MAIN MENU buttons")
+				check(get_tree().paused and st_hud.visible and not (story != null and story.cinematic_showing()), "the story result freezes the run with the HUD visible")
+				check(story_main.get("_victory_cinematic") == null and story_main.get("_potg_overlay") == null and story_main.get("_replay_data") == null and not bool(story_main.get("_potg_flow_active")), "story ending has no replay, victory cinematic or Play of the Game")
+			# Start restarts the story with a new seed and fresh actors.
+			var old_story_id := story.get_instance_id() if story != null else 0
+			var st_old_seed := int(story_main.get("_coop_seed"))
+			await tap_key(KEY_ENTER)
+			await wait(0.45)
+			var story2 := story_main.get("_story") as StoryDirector
+			# The restarted intro balloon pauses the tree again as a modal, so
+			# check the new run, not the pause state, right after Start.
+			check(int(story_main.get("state")) == 0 and story2 != null and story2.get_instance_id() != old_story_id and str(story2.stage) == "intro", "Start on the story result restarts the story")
+			check(story2 != null and story2.get_instance_id() != old_story_id and str(story2.stage) == "intro", "the restarted story starts again from the intro cinematic")
+			check(story2 != null and story2.npcs().size() == 3 and story2.clues == 0, "the restarted story spawns fresh neighbors and clears the clues")
+			check(int(story_main.get("_coop_seed")) != st_old_seed and story_main.get("neighborhood") != st_nb, "the restarted story rolls a new neighborhood seed (%d -> %d)" % [st_old_seed, int(story_main.get("_coop_seed"))])
+			var intro2 := await wait_until(func() -> bool: return story2 != null and story2.get("_active_balloon") != null, 4.0)
+			if intro2:
+				var b2 := story2.get("_active_balloon") as Node
+				if b2 != null:
+					b2.call("skip_to_end")
+			var explore2 := await wait_until(func() -> bool: return story2 != null and str(story2.stage) == "explore" and st_player != null and st_player.active, 4.0)
+			check(explore2 and not get_tree().paused and not UiModal.any(), "the restarted story reaches exploration cleanly")
+			check(int(story_main.get("_keys")) == 0 and str(story_main.get("_active_district")) == "a0" and str(story_main.get("_coop_phase")) == "wave" and (story_main.get("enemies") as Array).size() == int(story_main.call("_coop_wave_size", "a0")), "the restarted story resets the keys, gates and South Gate wave")
+			check(story2 != null and story2.npcs().size() == 3 and str(story2.stage) == "explore" and (story_main.get("neighborhood") as Neighborhood).hideout_district() == "mall", "the restarted story keeps the mall hideout and fresh witnesses")
+
+		# ---- Cleanup ----------------------------------------------------------
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "infinite"
+		get_tree().paused = false
+		window.size = old_window_size
+		await frames(2)
+
+
+	# ============================================================================
+	# Round 9 tests: gated roguelike Santa Hunt (districts, keys, gates, mall
+	# doors, Mall Cops), save houses, day/night sky + lights, cutscenes, Blender
+	# props and the clamped, horizontally scrolling level picker.
+	# ============================================================================
+
+	func _test_round9() -> void:
+		print("== round 9: gated Santa Hunt, mall cops, save houses, sky/lights, picker clamp ==")
+		UiModal.reset()
+		get_tree().paused = false
+		var window := get_window()
+		var old_window_size := window.size
+		window.size = Vector2i(1280, 720)
+		var main := Node3D.new()
+		main.name = "Round9Host"
+		add_child(main)
+		await frames(3)
+
+		# ---- 1. Blender props: Mall Cop, giant key, gate, mall doors ----------
+		var prop_specs := [
+			{"path": "res://models/mall_cop.glb", "dir": "res://models/mall_cop_textures", "clips": ["Idle_loop", "Run_loop", "Throw", "Knockout", "Victory_Wave", "Victory_Spin", "Victory_Dance", "Victory_Flex"], "name": "mall cop"},
+			{"path": "res://models/key.glb", "dir": "res://models/key_textures", "clips": ["Spin_loop"], "name": "giant key"},
+			{"path": "res://models/gate.glb", "dir": "res://models/gate_textures", "clips": ["Open", "Close"], "name": "gate"},
+			{"path": "res://models/mall_doors.glb", "dir": "res://models/mall_doors_textures", "clips": ["Open", "Close"], "name": "mall sliding doors"},
+		]
+		for spec_v: Variant in prop_specs:
+			var spec: Dictionary = spec_v
+			var glb_path := str(spec["path"])
+			var scene_name := str(spec["name"])
+			check(FileAccess.file_exists(glb_path), "Blender %s GLB exists" % scene_name)
+			var packed := load(glb_path) as PackedScene
+			var inst: Node = packed.instantiate() if packed != null else null
+			var ap := inst.find_child("AnimationPlayer", true, false) as AnimationPlayer if inst != null else null
+			var clip_ok := ap != null
+			var missing_clips: Array[String] = []
+			if ap != null:
+				for want: String in spec["clips"] as Array:
+					# Godot imports looping clips without the Blender "_loop" suffix.
+					if not ap.has_animation(want) and not ap.has_animation(want.trim_suffix("_loop")):
+						clip_ok = false
+						missing_clips.append(want)
+			check(inst != null and inst.find_children("*", "MeshInstance3D", true, false).size() >= 1, "Blender %s scene has meshes" % scene_name)
+			check(clip_ok, "Blender %s carries its rig clips (%s)" % [scene_name, str(missing_clips) if not missing_clips.is_empty() else "all present"])
+			var tex_dir := str(spec["dir"])
+			var tex_ok := true
+			var da := DirAccess.open(tex_dir)
+			if da == null:
+				tex_ok = false
+			else:
+				var files := da.get_files()
+				for suffix: String in ["diffuse.png", "normal.png", "roughness.png"]:
+					var found_tex := false
+					for fn: String in files:
+						if fn.ends_with(suffix) and not fn.ends_with(".import"):
+							found_tex = true
+					if not found_tex:
+						tex_ok = false
+			check(tex_ok, "Blender %s baked textures exist (diffuse, normal, roughness)" % scene_name)
+			if inst != null:
+				inst.free()
+		for prop_def: Array in [["res://models/key.glb", "Spin_loop", "Spinning_loop"], ["res://models/gate.glb", "Open", "gate"], ["res://models/mall_doors.glb", "Open", "mall sliding doors"]]:
+			var prop := BakedPropModel.new()
+			main.add_child(prop)
+			prop.setup(str(prop_def[0]))
+			check(prop.loaded and prop.has_clip(str(prop_def[1])) and prop.meshes.size() >= 1 and prop.clip_length(str(prop_def[1])) > 0.05, "BakedPropModel loads %s with its %s clip (%d meshes)" % [str(prop_def[2]), str(prop_def[1]), prop.meshes.size()])
+			if str(prop_def[0]).ends_with("gate.glb") or str(prop_def[0]).ends_with("mall_doors.glb"):
+				check(prop.has_clip("Close"), "%s also has the Close clip" % str(prop_def[2]))
+			prop.queue_free()
+		var cop_model := MallCopModel.new()
+		main.add_child(cop_model)
+		cop_model.apply_cop_colors()
+		check(cop_model.mesh != null and cop_model.meshes.size() >= 2, "MallCopModel builds the cop from mall_cop.glb (%d meshes)" % cop_model.meshes.size())
+		var cop_anim := cop_model.anim_player
+		var has_cop_clip := func(n: String) -> bool:
+			return cop_anim != null and (cop_anim.has_animation(n) or cop_anim.has_animation(n + "_loop"))
+		check(bool(has_cop_clip.call("Idle")) and bool(has_cop_clip.call("Throw")) and bool(has_cop_clip.call("Knockout")) and cop_anim.has_animation("Victory_Wave"), "MallCopModel has the rigged idle, throw, knockout and victory clips")
+		check(cop_model.play_victory_anim("Victory_Spin"), "MallCopModel can play a victory clip")
+		cop_model.stop_victory_anim()
+		cop_model.queue_free()
+		var key_pickup := KeyPickup.new()
+		key_pickup.setup("a0", Vector3.ZERO)
+		main.add_child(key_pickup)
+		await frames(2)
+		check(key_pickup.model() != null and key_pickup.model().has_clip("Spin_loop") and key_pickup.is_in_group("key_pickups"), "KeyPickup shows the spinning Blender giant key")
+		key_pickup.queue_free()
+		var cop_target := Node3D.new()
+		main.add_child(cop_target)
+		var cop_test := MallCop.new()
+		cop_test.setup(1, 0, cop_target, Vector3.ZERO, 11)
+		main.add_child(cop_test)
+		await frames(2)
+		check(cop_test.is_in_group("mall_cops") and cop_test.signal_light() != null and cop_test.signal_light().light_color == Enemy.SIGNAL_LIGHT_COLOR, "MallCop joins the enemies, emits the rival red light and has its own group")
+		cop_test.queue_free()
+		cop_target.queue_free()
+
+		# ---- 2. Day/night sky shader and light colours ------------------------
+		check(FileAccess.file_exists("res://shaders/dynamic_pixel_sky.gdshader"), "GunSword day/night sky shader is copied into the project")
+		var sky := DayNightSky.new()
+		main.add_child(sky)
+		var sky_events: Array[bool] = []
+		sky.night_changed.connect(func(is_n: bool) -> void: sky_events.append(is_n))
+		await frames(2)
+		check(sky.environment != null and sky.environment.sky != null and sky.sky_material != null and sky.sky_material.shader != null and sky.sky_material.shader.resource_path.ends_with("dynamic_pixel_sky.gdshader"), "DayNightSky builds the shader sky environment")
+		check(sky.sun != null and sky.moon != null, "DayNightSky builds the sun and moon lights")
+		check(sky.sun.name == "Sun" and sky.moon.name == "Moon" and sky.sun.get_index() < sky.moon.get_index(), "the sun and moon are named lights with Sun first (shader LIGHT0 / LIGHT1)")
+		sky.set_phase(DayNightSky.DAY_PHASE, true)
+		sky.set_lunar_phase(0.5, true)
+		check(sky.sun.basis.z.y > 0.0 and sky.sun_direction().y > 0.0, "at noon the sun light direction points up (shader LIGHT0_DIRECTION)")
+		check(sky.moon.basis.z.y < 0.0 and sky.eclipse_strength() < 0.1, "at noon with a full moon the moon is below the horizon and no eclipse is drawn")
+		sky.set_phase(DayNightSky.NIGHT_PHASE, true)
+		check(sky.sun.basis.z.y < 0.0 and sky.sun.light_energy <= 0.001 and sky.sun.sky_mode == DirectionalLight3D.SKY_MODE_SKY_ONLY, "at midnight the sun points down and does not light the ground")
+		check(sky.moon.basis.z.y > 0.0 and sky.moon.light_energy > 0.05 and sky.moon.sky_mode == DirectionalLight3D.SKY_MODE_LIGHT_AND_SKY, "at midnight the full moon is up and lights the night")
+		sky.set_phase(DayNightSky.DAY_PHASE, true)
+		sky.set_lunar_phase(0.0, true)
+		check(sky.is_eclipse() and sky.eclipse_strength() > 0.9 and sky.sun_direction().distance_to(sky.moon_direction()) < 0.01, "a new moon at noon lines the moon up with the sun for a solar eclipse (alignment %.2f)" % sky.eclipse_strength())
+		check(sky.moon.light_energy <= 0.001 and sky.sun.light_energy > 0.05, "during an eclipse the moon draws no light and the sun keeps lighting the day")
+		check(Neighborhood.SANTA_SPOT.z < Neighborhood.MALL_FRONT_Z - 2.0 and Neighborhood.SANTA_SPOT.z > -61.0, "the mall Santa hideout waits inside Snowball Mall (%s)" % str(Neighborhood.SANTA_SPOT))
+		check(Gate.COLLIDER_SIZE.x >= Neighborhood.GATE_HALF_GAP * 2.0 + 0.5, "a closed gate blocker spans the whole opening (%.1f m)" % Gate.COLLIDER_SIZE.x)
+		var sky_started_night := sky.is_night()
+		sky.force_night(true)
+		await frames(2)
+		check(sky.is_night() and sky.night_factor() > 0.5, "the sky reaches night with night_factor above 0.5 (%.2f)" % sky.night_factor())
+		sky.force_night(false)
+		await frames(2)
+		check(not sky.is_night() and sky_events.has(true) and sky_events.has(false), "the sky crosses between night and day and emits night_changed (%s)" % str(sky_events))
+		if sky_started_night:
+			sky.force_night(true)
+		var test_nb := Neighborhood.new()
+		main.add_child(test_nb)
+		test_nb.build(5150)
+		sky.night_changed.connect(func(is_n: bool) -> void: test_nb.set_night(is_n))
+		sky.force_night(true)
+		var night_lit := 0
+		for sl: OmniLight3D in test_nb.street_lights():
+			if sl.visible:
+				night_lit += 1
+		sky.force_night(false)
+		var day_lit := 0
+		for sl2: OmniLight3D in test_nb.street_lights():
+			if sl2.visible:
+				day_lit += 1
+		check(night_lit == test_nb.street_lights().size() and night_lit > 0 and day_lit == 0, "the neighborhood street lights follow the sky (night %d, day %d)" % [night_lit, day_lit])
+		sky.queue_free()
+		check(Enemy.SIGNAL_LIGHT_COLOR.r > 0.8 and Enemy.SIGNAL_LIGHT_COLOR.g < 0.35 and Enemy.SIGNAL_LIGHT_COLOR.b < 0.35, "rivals emit red light")
+		check(StoryNpc.ALLY_LIGHT_COLOR.g > 0.8 and StoryNpc.ALLY_LIGHT_COLOR.r < 0.45 and StoryNpc.ALLY_LIGHT_COLOR.b < 0.55, "allies emit green light")
+		check(SantaBoss.SIGNAL_LIGHT_COLOR.r > 0.8 and SantaBoss.SIGNAL_LIGHT_COLOR.g < 0.35, "the Mall Santa emits red light")
+		check(Neighborhood.WARM_LIGHT_COLOR.r > 0.85 and Neighborhood.WARM_LIGHT_COLOR.g > 0.55 and Neighborhood.WARM_LIGHT_COLOR.b < 0.45, "save houses glow warm yellow")
+		var ally_npc := StoryNpc.new()
+		ally_npc.setup("Helper", 2, "", "", null)
+		main.add_child(ally_npc)
+		await frames(2)
+		check(ally_npc.ally_light() != null and ally_npc.ally_light().light_color == StoryNpc.ALLY_LIGHT_COLOR and ally_npc.ally_light().light_color.g > ally_npc.ally_light().light_color.r, "story allies carry a green AllyLight")
+		ally_npc.queue_free()
+
+		# ---- 3. Save houses vs plain houses -----------------------------------
+		var save_count := test_nb.find_children("SaveHouse_*", "Node3D", true, false).size()
+		var plain_houses := test_nb.find_children("House_*", "Node3D", true, false)
+		check(save_count == Neighborhood.SAVE_HOUSE_COUNT and plain_houses.size() >= 1, "save houses are a visible, rare subset of the neighborhood houses (%d save houses, %d plain houses)" % [save_count, plain_houses.size()])
+		var plain_has_marker := false
+		for hn: Node in plain_houses:
+			if hn.find_child("ChimneySmoke", true, false) != null or hn.find_child("WarmDoorLight", true, false) != null:
+				plain_has_marker = true
+		check(not plain_has_marker, "plain houses have no chimney smoke or warm door light")
+		var save_houses_marked := 0
+		for hd: Dictionary in test_nb.save_houses():
+			var hroot := hd.get("root", null) as Node
+			if hroot != null and hroot.find_child("ChimneySmoke", true, false) is CPUParticles3D and hroot.find_child("WarmDoorLight", true, false) is OmniLight3D:
+				save_houses_marked += 1
+		check(save_houses_marked == save_count, "every save house has chimney smoke and a warm door light (%d / %d)" % [save_houses_marked, save_count])
+		# Roof reveal: save house roof hides while a viewer is inside; mall roof band too.
+		var nb_house: Dictionary = test_nb.save_houses()[0]
+		var nb_roofs := test_nb.save_house_roof_nodes(int(nb_house["index"]))
+		var nb_out: Array[Vector3] = [Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)]
+		var nb_in: Array[Vector3] = [nb_house["pos"] as Vector3]
+		test_nb.update_roofs(nb_out)
+		var nb_roof_out := nb_roofs.size() == 3
+		for r_v: Variant in nb_roofs:
+			if not (r_v as Node3D).visible:
+				nb_roof_out = false
+		test_nb.update_roofs(nb_in)
+		var nb_roof_in := true
+		for r_v2: Variant in nb_roofs:
+			if (r_v2 as Node3D).visible:
+				nb_roof_in = false
+		check(nb_roof_out and nb_roof_in, "a save house hides its roof, snow cap and chimney while a viewer is inside")
+		var nb_mall_roof := test_nb.mall_roof_node()
+		check(nb_mall_roof != null and nb_mall_roof.name == "MallRoofBand" and nb_mall_roof.visible, "the mall roof band exists and starts visible")
+		var nb_mall_in: Array[Vector3] = [Vector3(0.0, 0.0, -54.0)]
+		test_nb.update_roofs(nb_mall_in)
+		var nb_mall_hidden := nb_mall_roof != null and not nb_mall_roof.visible
+		test_nb.update_roofs(nb_out)
+		check(nb_mall_hidden and nb_mall_roof != null and nb_mall_roof.visible, "the mall roof band hides while a viewer is inside the mall and returns outside")
+		test_nb.queue_free()
+
+		# ---- 4. Cutscene dialogue cues ----------------------------------------
+		var hunt_res := load("res://dialogues/hunt.dialogue") as DialogueResource
+		check(hunt_res != null, "hunt.dialogue imports as a DialogueResource")
+		if hunt_res != null:
+			for cue: String in ["hunt_intro", "hunt_gate", "hunt_trail", "hunt_boss", "hunt_ending"]:
+				check(cue in hunt_res.cues, "Santa Hunt cutscene dialogue has cue: %s" % cue)
+			var hunt_line: DialogueLine = await hunt_res.get_next_dialogue_line("hunt_intro", [])
+			check(hunt_line != null and hunt_line.text.to_lower().contains("felon"), "the hunt intro explains that the felon Santa is hiding")
+		var story_res := load("res://dialogues/story.dialogue") as DialogueResource
+		if story_res != null:
+			check("cops_intro" in story_res.cues, "story dialogue has the Mall Cops confrontation cue")
+			var story_intro_line: DialogueLine = await story_res.get_next_dialogue_line("intro", [])
+			var intro_felon := false
+			var intro_guard := 0
+			while story_intro_line != null and intro_guard < 12:
+				if story_intro_line.text.to_lower().contains("felon") and story_intro_line.text.to_lower().contains("hid"):
+					intro_felon = true
+					break
+				story_intro_line = await story_res.get_next_dialogue_line(story_intro_line.next_id, [])
+				intro_guard += 1
+			check(intro_felon, "the story intro calls Santa a felon who hides")
+
+		# ---- 5. Level picker: clamped panel + horizontal scroll ---------------
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "infinite"
+		var menu := await _set_scene("res://scenes/menus/main_menu.tscn") as Node
+		check(menu != null and menu.name == "MainMenu", "main menu loads for the picker clamp test")
+		if menu != null and menu.name == "MainMenu":
+			await wait(0.3)
+			menu.call("new_game")
+			await wait(0.35)
+			var picker := menu.get_node_or_null("MapPicker") as Control
+			check(picker != null, "map picker opens on the 800 px viewport")
+			if picker != null:
+				await frames(4)
+				# Test the clamp on an 800 px wide picker. The window stretches to
+				# the 1280 px logical canvas, so resize the control itself.
+				picker.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+				picker.position = Vector2.ZERO
+				picker.size = Vector2(800, 600)
+				picker.call("_clamp_panel_width")
+				await frames(3)
+				var panel_rect: Rect2 = picker.call("panel_rect")
+				var rel_rect := Rect2(panel_rect.position - picker.global_position, panel_rect.size)
+				check(rel_rect.position.x >= -1.0 and rel_rect.end.x <= 801.0 and rel_rect.size.x <= 753.0, "the picker panel is clamped to the 800 px width (%.0f..%.0f, width %.0f)" % [rel_rect.position.x, rel_rect.end.x, rel_rect.size.x])
+				var scroll := picker.call("card_scroll_node") as ScrollContainer
+				check(scroll != null and scroll.clip_contents and scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO and scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED, "the card strip clips and scrolls horizontally")
+				var cards := scroll.find_child("Cards", true, false) as HBoxContainer if scroll != null else null
+				check(cards != null, "the picker card strip has its HBox")
+				if cards != null and scroll != null:
+					# Simulate a mode with many maps: extra cards must not widen the
+					# panel off screen; the strip scrolls instead.
+					for extra_i in 8:
+						var fake := Button.new()
+						fake.name = "FakeCard_%d" % extra_i
+						fake.custom_minimum_size = Vector2(288.0, 300.0)
+						fake.text = "EXTRA MAP %d" % extra_i
+						cards.add_child(fake)
+					await frames(3)
+					picker.call("_clamp_panel_width")
+					await frames(2)
+					var panel_after: Rect2 = picker.call("panel_rect")
+					var rel_after := Rect2(panel_after.position - picker.global_position, panel_after.size)
+					check(rel_after.position.x >= -1.0 and rel_after.end.x <= 801.0, "extra map cards do not push the panel off screen (%.0f..%.0f)" % [rel_after.position.x, rel_after.end.x])
+					var bar := scroll.get_h_scroll_bar()
+					await frames(2)
+					check(bar.max_value > bar.page + 1.0, "the overflowing card strip becomes horizontally scrollable (max %.0f > page %.0f)" % [bar.max_value, bar.page])
+					var next_mode := picker.find_child("NextModeButton", true, false) as Button
+					var mode_label := picker.find_child("ModeLabel", true, false) as Label
+					if next_mode != null:
+						# Two presses go from Infinite Run -> Arena -> Tutorial.
+						next_mode.pressed.emit()
+						await frames(3)
+						var panel_mode: Rect2 = picker.call("panel_rect")
+						var rel_mode := Rect2(panel_mode.position - picker.global_position, panel_mode.size)
+						check(rel_mode.position.x >= -1.0 and rel_mode.end.x <= 801.0, "switching modes keeps the picker panel clamped to the viewport (%.0f..%.0f)" % [rel_mode.position.x, rel_mode.end.x])
+						next_mode.pressed.emit()
+						await frames(4)
+						check(mode_label != null and mode_label.text.contains("TUTORIAL"), "picker mode row reaches Tutorial while the panel stays clamped")
+						var tut := picker.find_child("Card_tutorial", true, false) as Button
+						if tut != null:
+							var strip_r := scroll.get_global_rect()
+							var card_r := tut.get_global_rect()
+							check(card_r.position.x >= strip_r.position.x - 1.0 and card_r.end.x <= strip_r.end.x + 1.0, "switching modes scrolls the enabled card into the clamped strip (card %.0f-%.0f, strip %.0f-%.0f)" % [card_r.position.x, card_r.end.x, strip_r.position.x, strip_r.end.x])
+						next_mode.pressed.emit()
+						await frames(4)
+						check(mode_label != null and mode_label.text.contains("SANTA HUNT"), "picker mode row reaches Santa Hunt while the panel stays clamped")
+						check_eq(picker.find_children("Card_*", "Button", true, false).size(), GameMaps.ids().size(), "Santa Hunt shows every installed map")
+					picker.size = Vector2(1600, 900)
+					await frames(2)
+					picker.call("_clamp_panel_width")
+					await frames(4)
+					var panel_wide: Rect2 = picker.call("panel_rect")
+					var scaled_cap := UiScale.FACTOR
+					check(panel_wide.size.x <= 1181.0 * scaled_cap + 2.0 and panel_wide.size.x >= 1100.0 * scaled_cap - 2.0, "the picker panel caps its width on wide screens (%0.f, compact-scaled)" % panel_wide.size.x)
+			if picker != null and picker.has_method("_cancel"):
+				picker.call("_cancel")
+				await wait(0.2)
+
+		# ---- Cleanup ----------------------------------------------------------
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "infinite"
+		get_tree().paused = false
+		window.size = old_window_size
+		if is_instance_valid(main):
+			main.queue_free()
+		await frames(2)
+
+
+	
+	# ============================================================================
+	# Round 24 tests: compact UI scale everywhere, huge seeded multi-floor mall,
+	# upgrade shop + rival money, rare save houses, >5 heart healing, jumping on
+	# cover, knock-over physics props and the Do U Lift shield upgrade.
+
+	func _test_round24() -> void:
+		print("== round 24: compact UI scale, mall complex, money/shop, props, Do U Lift ==")
+		# ---- 1. Compact UI scaling on every menu, overlay and modal -----------
+		check_near(UiScale.FACTOR, 0.84, 0.0001, "compact UI scale factor is 0.84")
+		var ui_scripts: Array[String] = [
+			"pause_menu.gd", "upgrade_overlay.gd", "shop_overlay.gd",
+			"dialogue/dialogue_balloon.gd", "cinematic_overlay.gd", "loading_screen.gd",
+			"replay/replay_viewer.gd", "replay/potg_overlay.gd",
+			"replay/death_replay_overlay.gd", "replay/victory_cinematic.gd",
+			"menus/snowball_main_menu.gd", "menus/multiplayer_menu.gd",
+			"menus/map_picker.gd", "menus/mods_menu.gd", "menus/replays_menu.gd",
+			"menus/onscreen_keyboard.gd",
+		]
+		var ui_wired: Array[String] = []
+		for script_name: String in ui_scripts:
+			var path := "res://scripts/" + script_name
+			var src := FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else ""
+			if not src.contains("UiScale."):
+				ui_wired.append(script_name)
+		check(ui_wired.is_empty(), "every menu, overlay, dialogue, loading and replay UI applies UiScale (%s)" % str(ui_wired))
+		var scale_layer := CanvasLayer.new()
+		add_child(scale_layer)
+		var probe := Control.new()
+		probe.name = "ScaleProbe"
+		scale_layer.add_child(probe)
+		probe.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		await frames(2)
+		UiScale.scale_screen_root(probe)
+		await frames(2)
+		var vp_size := get_viewport().get_visible_rect().size
+		check(probe.scale.is_equal_approx(Vector2(UiScale.FACTOR, UiScale.FACTOR)) and probe.position.is_equal_approx(Vector2.ZERO) and absf(probe.size.x - vp_size.x / UiScale.FACTOR) <= 2.5 and absf(probe.size.y - vp_size.y / UiScale.FACTOR) <= 2.5, "scaled UI fills the screen from the top-left with a larger logical canvas (%.0f x %.0f)" % [probe.size.x, probe.size.y])
+		scale_layer.queue_free()
+		await frames(2)
+		var pause_probe := PauseMenu.new()
+		pause_probe.name = "Round24Pause"
+		add_child(pause_probe)
+		await frames(2)
+		var pause_root := pause_probe.get("_root") as Control
+		check(pause_root != null and pause_root.scale.is_equal_approx(Vector2(UiScale.FACTOR, UiScale.FACTOR)) and pause_root.position.is_equal_approx(Vector2.ZERO) and UiScale.is_scaled(pause_root), "pause menu uses the compact UI scale")
+		pause_probe.queue_free()
+		var up_probe := UpgradeOverlay.new()
+		up_probe.name = "Round24Upgrade"
+		add_child(up_probe)
+		await frames(2)
+		var up_root := up_probe.get("_root") as Control
+		check(up_root != null and up_root.scale.is_equal_approx(Vector2(UiScale.FACTOR, UiScale.FACTOR)) and up_root.position.is_equal_approx(Vector2.ZERO), "upgrade picker uses the compact UI scale")
+		up_probe.queue_free()
+		await frames(1)
+		var shop_probe := ShopOverlay.new()
+		shop_probe.name = "Round24ShopProbe"
+		add_child(shop_probe)
+		await frames(2)
+		var shop_root := shop_probe.get("_root") as Control
+		check(shop_root != null and shop_root.scale.is_equal_approx(Vector2(UiScale.FACTOR, UiScale.FACTOR)) and shop_root.position.is_equal_approx(Vector2.ZERO), "mall shop overlay uses the compact UI scale")
+		var bought_idx: Array[int] = [-1]
+		var closed_count: Array[int] = [0]
+		shop_probe.buy_requested.connect(func(idx: int) -> void: bought_idx[0] = idx)
+		shop_probe.closed.connect(func() -> void: closed_count[0] += 1)
+		var probe_offers: Array[String] = ["do_u_lift", "dash", "heart"]
+		var probe_prices: Array[int] = [18, 27, 36]
+		shop_probe.open_shop(probe_offers, probe_prices, 40)
+		await frames(2)
+		check(shop_probe.is_open() and shop_probe.offers().size() == 3 and shop_probe.prices().size() == 3 and shop_probe.prices()[0] == 18 and shop_probe.prices()[1] == 27 and shop_probe.prices()[2] == 36 and shop_probe.money() == 40, "shop overlay shows three upgrade cards with 18/27/36 prices and the player's money")
+		var buy_btn := shop_probe.buy_button(0)
+		check(buy_btn != null and not buy_btn.disabled and buy_btn.text.contains("18"), "shop Buy button is enabled when the player can afford it (%s)" % (buy_btn.text if buy_btn != null else "missing"))
+		if buy_btn != null:
+			buy_btn.pressed.emit()
+		check(bought_idx[0] == 0, "pressing a shop Buy button requests that card index")
+		shop_probe.close()
+		check(closed_count[0] == 1 and not shop_probe.is_open(), "closing the shop emits closed and hides the overlay")
+		shop_probe.queue_free()
+		await frames(1)
+		var hud_probe := GameHUD.new()
+		hud_probe.name = "Round24HudProbe"
+		add_child(hud_probe)
+		await frames(2)
+		hud_probe.set_money(37)
+		check((hud_probe.get("_money_label") as Label).text == "$37", "HUD shows collected money (%s)" % (hud_probe.get("_money_label") as Label).text)
+		hud_probe.set_shield("box", 3, 4, 0.55)
+		var shield_label := hud_probe.get("_shield_label") as Label
+		var shield_norm := " ".join(shield_label.text.split(" ", false)) if shield_label != null else ""
+		check(shield_label != null and shield_label.visible and shield_norm.contains("BOX SHIELD 3/4") and shield_norm.contains("WET 55%"), "HUD shows shield durability and box wetness (%s)" % (shield_label.text if shield_label != null else "missing"))
+		hud_probe.set_shield("", 0, 0, 0.0)
+		check(shield_label != null and not shield_label.visible, "HUD hides the shield label when the shield breaks")
+		hud_probe.queue_free()
+		await frames(1)
+
+		# ---- 2. Huge seeded multi-floor mall complex --------------------------
+		var mw := Node3D.new()
+		mw.name = "Round24MallWorld"
+		add_child(mw)
+		var mall := MallComplex.new()
+		mall.name = "Round24Mall"
+		mw.add_child(mall)
+		mall.build(9001)
+		await frames(2)
+		check(mall.floor_count() == 3 and mall.combat_cell_count() == 4 and mall.cells().size() == 4, "mall has 3 floors and 4 combat shop cells")
+		check_near(mall.floor_y(0), 0.0, 0.01, "mall floor 0 is at ground level")
+		check_near(mall.floor_y(1), 6.0, 0.01, "mall floor 1 is 6 m up")
+		check_near(mall.floor_y(2), 12.0, 0.01, "mall floor 2 is 12 m up")
+		var cell_floors := {}
+		for c: Dictionary in mall.cells():
+			cell_floors[int(c["floor"])] = true
+			check(mall.cell_center(int(c["index"])).distance_to(c["center"] as Vector3) < 0.01 and mall.cell_wave_slots(int(c["index"])).size() >= 6 and not mall.cell_name(int(c["index"])).is_empty(), "mall shop cell %d has a center, rivals slots and a shop name" % int(c["index"]))
+		check(cell_floors.has(0) and cell_floors.has(1) and cell_floors.has(2), "mall combat cells sit on all three floors (%s)" % str(cell_floors.keys()))
+		check(MallComplex.HALF_W >= 30.0 and absf(MallComplex.FRONT_Z - MallComplex.BACK_Z) >= 100.0, "mall footprint is huge (%.0f x %.0f m)" % [MallComplex.HALF_W * 2.0, absf(MallComplex.FRONT_Z - MallComplex.BACK_Z)])
+		check(mall.has_vertical_connection("stair") and mall.has_vertical_connection("escalator") and mall.has_vertical_connection("elevator") and mall.connectors().size() >= 3, "mall has stairs, an escalator and an elevator connecting its floors")
+		var inside_view: Array[Vector3] = [mall.entry_pos()]
+		mall.update_view(inside_view)
+		var mall_roof := mall.roof_node()
+		check(mall.is_inside_mall(mall.entry_pos()) and mall_roof != null and not mall_roof.visible, "mall roof hides while the viewer is inside")
+		var outside_view: Array[Vector3] = [Vector3(0.0, 0.0, Neighborhood.MALL_FRONT_Z + 6.0)]
+		mall.update_view(outside_view)
+		check(mall_roof != null and mall_roof.visible, "mall roof returns outside")
+		check_near(mall.surface_height_at(Vector3(0.0, 0.0, -52.0), 0.0), 0.0, 0.01, "mall floor 0 surface is walkable")
+		check_near(mall.surface_height_at(Vector3(0.0, 6.0, -60.0), 6.0), 6.0, 0.01, "mall floor 1 surface is walkable")
+		check_near(mall.surface_height_at(Vector3(0.0, 12.0, -60.0), 12.0), 12.0, 0.01, "mall floor 2 surface is walkable")
+		var stair_h: float = mall.surface_height_at(Vector3(-3.1, 3.0, -63.0), 3.0)
+		var esc_h: float = mall.surface_height_at(Vector3(3.1, 9.0, -99.0), 9.0)
+		check_near(stair_h, 3.0, 0.2, "staircase ramp raises the kid between floor 0 and floor 1")
+		check_near(esc_h, 9.0, 0.2, "escalator ramp raises the kid between floor 1 and floor 2")
+		var elec_start: Vector3 = mall.elevator_position()
+		mall.call("_elevator_start_next")
+		check(bool(mall.get("_elevator_moving")) and float(mall.get("_elevator_target")) > elec_start.y, "elevator heads up to the next floor")
+		check(mall.is_inside_mall(mall.boss_center()) and mall.boss_center().y >= 11.9, "mall boss room sits on floor 2")
+		check(mall.shop_floor() == 1 and absf(mall.shop_position().y - 6.0) < 0.01 and mall.is_inside_mall(mall.shop_position()), "upgrade shop cell sits on floor 1")
+		check(not mall.shop_available() and not mall.is_near_shop(mall.shop_position()), "upgrade shop starts locked until the first mall shop is cleared")
+		check(mall.cell_door(0).is_unlocked() and mall.cell_door(0).collider_disabled(), "first mall sliding door starts open")
+		var locked_start := true
+		for di in range(1, MallComplex.COMBAT_CELL_COUNT):
+			if mall.cell_door(di).is_unlocked() or mall.cell_door(di).collider_disabled():
+				locked_start = false
+		check(locked_start and not mall.shop_door().is_unlocked() and not mall.boss_door().is_unlocked(), "later shop, upgrade shop and boss room sliding doors start locked")
+		mall.on_cell_cleared(0)
+		check(mall.cell_door(1).is_unlocked() and mall.cell_door(1).collider_disabled() and mall.shop_door().is_unlocked() and mall.shop_door().collider_disabled() and mall.shop_available() and mall.is_near_shop(mall.shop_position()), "clearing shop 1 unlocks the next sliding door and the upgrade shop cell")
+		check(not mall.cell_door(2).is_unlocked() and not mall.boss_door().is_unlocked(), "other doors stay locked after the first shop")
+		mall.on_cell_cleared(1)
+		check(mall.cell_door(2).is_unlocked() and not mall.cell_door(3).is_unlocked(), "clearing shop 2 unlocks shop 3's sliding door")
+		mall.on_cell_cleared(2)
+		check(mall.cell_door(3).is_unlocked() and not mall.boss_door().is_unlocked(), "clearing shop 3 unlocks shop 4's sliding door")
+		mall.on_cell_cleared(3)
+		check(mall.all_cells_cleared() and mall.boss_door().is_unlocked() and mall.boss_door().collider_disabled(), "clearing the final shop unlocks the boss room sliding door")
+		check(mall.find_children("*", "MallCellDoor", true, false).size() == 6, "mall builds four shop doors, the upgrade shop door and the boss room door")
+		check(mall.find_children("MallCover_*", "Cover", true, false).size() >= 12 and mall.find_children("MallProp_*", "PhysicsProp", true, false).size() >= 8, "mall rooms carry cover and knock-over physics props")
+		var sig_9001 := mall.layout_signature()
+		var mall_alt := MallComplex.new()
+		mall_alt.name = "Round24MallAlt"
+		mw.add_child(mall_alt)
+		mall_alt.build(9002)
+		var sig_9002 := mall_alt.layout_signature()
+		var mall_dup := MallComplex.new()
+		mall_dup.name = "Round24MallDup"
+		mw.add_child(mall_dup)
+		mall_dup.build(9001)
+		var sig_dup := mall_dup.layout_signature()
+		check(not sig_9001.is_empty() and sig_9001 != sig_9002 and sig_9001 == sig_dup, "mall layout changes with the run seed and repeats for the same seed")
+		mall_alt.queue_free()
+		mall_dup.queue_free()
+		# Rare, seeded save houses.
+		check(Neighborhood.SAVE_HOUSE_COUNT == 2, "neighborhood allows only two save houses per run")
+		var save_sets: Array[String] = []
+		var save_counts_ok := true
+		for si in 40:
+			var picked := Neighborhood.select_save_districts(7000 + si)
+			if picked.size() != 2 or picked[0] == picked[1]:
+				save_counts_ok = false
+			var sorted_pick := picked.duplicate()
+			sorted_pick.sort()
+			var key := str(sorted_pick)
+			if not save_sets.has(key):
+				save_sets.append(key)
+		check(save_counts_ok, "every seed picks two different hunt districts for save houses")
+		check(save_sets.size() >= 6, "save house districts vary across seeds (%d sets in 40 seeds)" % save_sets.size())
+		check(str(Neighborhood.select_save_districts(424242)) == str(Neighborhood.select_save_districts(424242)), "save house selection is deterministic for a seed")
+		mw.queue_free()
+		await frames(2)
+
+		# ---- 3. Hearts above 5, Do U Lift, jumping on cover, props ------------
+		var pw := Node3D.new()
+		pw.name = "Round24PropWorld"
+		add_child(pw)
+		var floor_body := StaticBody3D.new()
+		floor_body.name = "TestFloor"
+		floor_body.collision_layer = 1
+		floor_body.collision_mask = 0
+		floor_body.position = Vector3(0.0, -0.5, 0.0)
+		var floor_shape := CollisionShape3D.new()
+		var floor_box := BoxShape3D.new()
+		floor_box.size = Vector3(80.0, 1.0, 80.0)
+		floor_shape.shape = floor_box
+		floor_body.add_child(floor_shape)
+		pw.add_child(floor_body)
+		var p := Player.new()
+		p.name = "Round24Kid"
+		p.lane_bounds = false
+		pw.add_child(p)
+		await frames(2)
+		p.set_spawn(Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.0, -1.0))
+		p.set_active(true)
+		p.invuln_time = 0.0
+		await frames(2)
+		# Heart fix: upgrades past 5 max hearts must heal all the way up.
+		p.apply_upgrade("heart")
+		p.apply_upgrade("heart")
+		check(p.max_hearts == 7 and p.hearts == 7, "two Heart upgrades raise max hearts to 7 (%d/%d)" % [p.hearts, p.max_hearts])
+		p.hearts = 2
+		check(p.heal(1) == 1 and p.hearts == 3, "heal works below the old 5-heart cap")
+		p.hearts = 2
+		check(p.heal(20) == 5 and p.hearts == 7, "heal caps at the upgraded max of 7, not at 5")
+		p.hearts = 5
+		p.set_spawn(Vector3(4.0, 0.0, 4.0), Vector3(0.0, 0.0, -1.0))
+		var heart_pickup := HeartPickup.new()
+		heart_pickup.position = Vector3(4.0, 0.0, 4.0)
+		pw.add_child(heart_pickup)
+		heart_pickup.collected.connect(func(amount: int) -> void: p.heal(amount))
+		await physics_frames(4)
+		check(p.hearts == 6, "a heart pickup heals a kid who has 5 of 7 hearts (%d)" % p.hearts)
+		p.hearts = 7
+		# Jumping onto cars / cover.
+		var car := Cover.new()
+		car.name = "Round24Car"
+		car.kind = Cover.Kind.CAR
+		car.position = Vector3(-6.0, 0.0, 0.0)
+		pw.add_child(car)
+		await physics_frames(2)
+		var car_top := car.collider_top()
+		p.set_spawn(Vector3(-3.4, 0.0, 0.0), Vector3(0.0, 0.0, -1.0))
+		await frames(2)
+		p.call("_start_jump")
+		await frames(4)
+		p.global_position = Vector3(-6.0, 0.0, 0.0)
+		await physics_frames(55)
+		check(not p.jumping and p.standing_cover == car and absf(p.global_position.y - car_top) <= 0.14 and p.global_position.y > 0.3, "the kid jumps on top of a car and stands on it (y %.2f, car top %.2f)" % [p.global_position.y, car_top])
+		p.global_position = Vector3(-2.5, p.global_position.y, 0.0)
+		await frames(4)
+		check(p.standing_cover == null and absf(p.global_position.y) < 0.12, "stepping off the car drops the kid back to the floor")
+		# Do U Lift card + trashcan shield durability.
+		check(Upgrades.UPGRADE_IDS.has("do_u_lift") and Upgrades.card_name("do_u_lift") == "DO U LIFT", "Do U Lift is a registered upgrade card")
+		check(Upgrades.card_desc("do_u_lift").to_lower().contains("trash can") and Upgrades.card_desc("do_u_lift").to_lower().contains("box") and Upgrades.card_desc("do_u_lift").to_lower().contains("wet"), "Do U Lift card explains trash cans, boxes and wetness")
+		check(bool(Upgrades.compute(["do_u_lift"]).get("lift_enabled", false)), "Do U Lift enables the lift shield stat")
+		var roll_rng := RandomNumberGenerator.new()
+		roll_rng.seed = 424242
+		var lift_rerolled := false
+		for rr in 10:
+			var rolled_cards := Upgrades.roll(roll_rng, 3, Upgrades.UPGRADE_IDS, ["do_u_lift"])
+			if rolled_cards.has("do_u_lift"):
+				lift_rerolled = true
+		check(not lift_rerolled, "Do U Lift is a one-time card and is not rolled again")
+		check(Player.SHIELD_BOX_HP < Player.SHIELD_TRASHCAN_HP and PhysicsProp.BOX_HP < PhysicsProp.TRASHCAN_HP, "boxes are weaker than trash cans for shields and for snowball hits")
+		check(Player.SHIELD_BOX_WET_RATE > 0.0 and Player.SHIELD_BOX_HIT_WETNESS > 0.0, "boxes soak up snow over time and with every hit")
+		p.set_spawn(Vector3(10.0, 0.0, 0.0), Vector3(0.0, 0.0, -1.0))
+		p.invuln_time = 0.0
+		p.apply_upgrade("do_u_lift")
+		check(p.lift_enabled and not p.has_shield(), "picking Do U Lift enables lifting and starts with no shield")
+		await frames(3)
+		var can := PhysicsProp.new()
+		can.setup(PhysicsProp.Kind.TRASHCAN)
+		can.name = "Round24Can"
+		pw.add_child(can)
+		can.global_position = Vector3(11.0, 0.05, 0.0)
+		await physics_frames(14)
+		await physics_frames(3)
+		check(p.get("_near_lift_prop") == can and p._lift_label != null and p._lift_label.visible and p._lift_label.text == "A: LIFT TRASHCAN", "standing near a trash can shows the A: LIFT TRASHCAN prompt")
+		var broken_kinds: Array[String] = []
+		p.shield_broken.connect(func(kind: String) -> void: broken_kinds.append(kind))
+		p.call("_on_a_tapped")
+		check(p.has_shield() and p.shield_kind == "trashcan" and p.shield_hp == Player.SHIELD_TRASHCAN_HP and p.shield_max_hp == 6, "tapping A near a trash can wears it as a 6 HP shield")
+		check(p.get("_shield_visual") != null and (p.get("_shield_visual") as Node3D).visible, "the worn trash can shield is visible on the kid")
+		var hearts_before := p.hearts
+		var blocked1 := p.take_hit(2, Vector3(1.0, 0.0, 0.0))
+		check(not blocked1 and p.hearts == hearts_before and p.shield_hp == 4, "a trash can shield blocks a 2-damage hit without hurting the kid (%d HP left)" % p.shield_hp)
+		var blocked2 := p.take_hit(4, Vector3(1.0, 0.0, 0.0))
+		check(not blocked2 and p.hearts == hearts_before and not p.has_shield() and broken_kinds.has("trashcan"), "the trash can shield breaks after taking its full 6 damage and falls off")
+		check(p.get("_near_lift_prop") == null, "the broken trash can is consumed so the kid must find another prop")
+		p.invuln_time = 0.0
+		var hit_after := p.take_hit(1, Vector3(1.0, 0.0, 0.0))
+		check(hit_after and p.hearts == hearts_before - 1, "once the shield is gone hits damage the kid again")
+		p.hearts = p.max_hearts
+		# Box shield: weaker and gets wet from snow.
+		var box := PhysicsProp.new()
+		box.setup(PhysicsProp.Kind.BOX)
+		box.name = "Round24Box"
+		pw.add_child(box)
+		box.global_position = Vector3(11.0, 0.05, 0.0)
+		await physics_frames(14)
+		await physics_frames(3)
+		check(p.get("_near_lift_prop") == box and p._lift_label != null and p._lift_label.visible and p._lift_label.text == "A: LIFT BOX", "a box shows the A: LIFT BOX prompt")
+		p.call("_on_a_tapped")
+		check(p.has_shield() and p.shield_kind == "box" and p.shield_hp == 4 and p.shield_max_hp == Player.SHIELD_BOX_HP, "a box is worn as a weaker 4 HP shield than the 6 HP trash can")
+		p.call("_update_shield", 2.0)
+		var wet_ambient := p.shield_wetness
+		check(wet_ambient > 0.04 and wet_ambient < 0.25, "a box shield soaks up ambient snow over time (wetness %.2f)" % wet_ambient)
+		var box_hearts := p.hearts
+		var box_block := p.take_hit(2, Vector3(1.0, 0.0, 0.0))
+		check(not box_block and p.hearts == box_hearts and p.shield_hp == 2 and p.shield_wetness >= wet_ambient + Player.SHIELD_BOX_HIT_WETNESS - 0.02, "a box shield blocks a hit, loses 2 HP and gets wetter (hp %d, wetness %.2f)" % [p.shield_hp, p.shield_wetness])
+		var box_hit2 := p.take_hit(2, Vector3(1.0, 0.0, 0.0))
+		check(not box_hit2 and p.hearts == box_hearts and not p.has_shield() and broken_kinds.has("box"), "the 4 HP box shield breaks apart faster than a trash can")
+		p.invuln_time = 0.0
+		p.set_spawn(Vector3(10.0, 0.0, -4.0), Vector3(0.0, 0.0, -1.0))
+		await frames(2)
+		var wet_box := PhysicsProp.new()
+		wet_box.setup(PhysicsProp.Kind.BOX)
+		wet_box.name = "Round24WetBox"
+		pw.add_child(wet_box)
+		wet_box.global_position = Vector3(11.0, 0.05, -4.0)
+		await physics_frames(14)
+		await physics_frames(3)
+		p.call("_on_a_tapped")
+		check(p.shield_kind == "box", "the kid can lift a fresh box after the last one broke")
+		p.shield_wetness = 0.99
+		p.call("_update_shield", 1.0)
+		check(not p.has_shield() and broken_kinds.size() >= 2, "a box shield that gets soaked through from the snow breaks on its own")
+		# Knocking over physics props with a snowball, then breaking one.
+		var prop := PhysicsProp.new()
+		prop.setup(PhysicsProp.Kind.TRASHCAN)
+		prop.name = "Round24KnockProp"
+		pw.add_child(prop)
+		prop.global_position = Vector3(18.0, 0.05, 0.0)
+		await physics_frames(14)
+		var prop_x0 := prop.global_position.x
+		var prop_hp0 := prop.hp
+		var ball := Snowball.new()
+		ball.team = "player"
+		ball.mode = Snowball.Mode.NORMAL
+		ball.direction = Vector3(-1.0, 0.0, 0.0)
+		ball.speed = 18.0
+		ball.arc_gravity = 0.0
+		pw.add_child(ball)
+		ball.global_position = prop.global_position + Vector3(2.4, 0.45, 0.0)
+		await physics_frames(14)
+		check(prop.hp == prop_hp0 - 1 and absf(prop.global_position.x - prop_x0) > 0.04, "a thrown snowball knocks a physics prop over and wears it down (moved %.2f m, hp %d -> %d)" % [absf(prop.global_position.x - prop_x0), prop_hp0, prop.hp])
+		prop.take_snowball_hit(Vector3(1.0, 0.0, 0.0), 10)
+		check(not prop.is_alive() and not prop.is_in_group("cover"), "a physics prop breaks apart after enough snowball damage and stops giving cover")
+		await frames(2)
+		pw.queue_free()
+		await frames(2)
+
+		# ---- 4. Rival money drop and the mall upgrade shop in Main ------------
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "coop"
+		var shop_main := await _set_scene("res://main.tscn") as Node
+		check(shop_main != null and shop_main.name == "Main", "solo Santa Hunt loads for the money and shop test")
+		if shop_main != null and shop_main.name == "Main":
+			await wait(0.45)
+			var splayer := shop_main.get("player") as Player
+			var shud := shop_main.get("hud") as GameHUD
+			var s_ov := shop_main.get("shop_overlay") as ShopOverlay
+			var s_nb := shop_main.get("neighborhood") as Neighborhood
+			var intro_hit := await wait_until(func() -> bool: return shop_main.get("_story") != null and (shop_main.get("_story") as Node).get("_active_balloon") != null, 4.0)
+			if intro_hit:
+				await tap_pad(JOY_BUTTON_START)
+			var explore_ok := await wait_until(func() -> bool: return not get_tree().paused and not UiModal.any() and splayer != null and splayer.active, 4.0)
+			check(explore_ok and s_ov != null and s_nb != null and shud != null, "the solo hunt reaches exploration with the shop overlay ready")
+			if explore_ok and splayer != null and s_ov != null and shud != null and s_nb != null:
+				splayer.invuln_time = 120.0
+				s_nb.set_hideout("mall")
+				shop_main.set("_hideout_id", "mall")
+				check((shop_main.get("_shop_offers") as Array).size() == 3 and (shop_main.get("_shop_prices") as Array).size() == 3, "Main rolls three upgrade cards for the mall shop on a new run")
+				var money_before := int(shop_main.get("_money"))
+				var mock_enemy := Enemy.new()
+				mock_enemy.last_attacker_peer = 1
+				shop_main.call("_on_coop_rival_defeated", mock_enemy, splayer.global_position + Vector3(8.0, 0.0, 2.0))
+				mock_enemy.free()
+				await frames(2)
+				var coin: MoneyPickup = null
+				for pv: Variant in (shop_main.get("_money_pickups") as Array):
+					var mp := pv as MoneyPickup
+					if mp != null and is_instance_valid(mp) and not mp.collected_flag:
+						coin = mp
+						break
+				check(coin != null and coin.value >= 2 and coin.value <= 5 and coin.is_in_group("money_pickups"), "knocking out a rival drops a $2-$5 money coin ($%d)" % (coin.value if coin != null else -1))
+				if coin != null:
+					var coin_val := coin.value
+					var coin_pos := coin.global_position
+					splayer.set_spawn(Vector3(coin_pos.x, coin_pos.y, coin_pos.z), Vector3(0.0, 0.0, -1.0))
+					await frames(4)
+					await wait(0.1)
+					check(int(shop_main.get("_money")) == money_before + coin_val and (shud.get("_money_label") as Label).text == "$%d" % (money_before + coin_val), "walking over the money coin adds it to the shared money and HUD ($%d)" % int(shop_main.get("_money")))
+				shop_main.set("_money", 100)
+				shud.set_money(100)
+				shop_main.call("_open_shop")
+				await frames(2)
+				check(s_ov.is_open() and get_tree().paused and not splayer.active, "opening the mall upgrade shop pauses the solo run")
+				check(s_ov.offers().size() == 3 and s_ov.offers()[0] == str((shop_main.get("_shop_offers") as Array)[0]) and s_ov.money() == 100, "the opened shop shows Main's three offers and the shared money")
+				var offer0 := str((shop_main.get("_shop_offers") as Array)[0])
+				var price0 := int((shop_main.get("_shop_prices") as Array)[0])
+				var cards_before := splayer.cards.size()
+				var hearts_before_shop := splayer.hearts
+				shop_main.call("_on_shop_buy", 0)
+				await frames(2)
+				check(splayer.cards.has(offer0) and splayer.cards.size() == cards_before + 1 and int(shop_main.get("_money")) == 100 - price0 and s_ov.is_sold(0), "buying a shop card spends rival money and applies the upgrade (%s, $%d left)" % [offer0, int(shop_main.get("_money"))])
+				check((shud.get("_money_label") as Label).text == "$%d" % (100 - price0), "the HUD money updates after a shop purchase")
+				var money_after_buy := int(shop_main.get("_money"))
+				shop_main.call("_on_shop_buy", 0)
+				check(int(shop_main.get("_money")) == money_after_buy and splayer.cards.size() == cards_before + 1, "a sold shop card cannot be bought twice")
+				var new_buy_btn := s_ov.buy_button(0)
+				check(new_buy_btn != null and new_buy_btn.disabled and new_buy_btn.text == "SOLD", "the bought shop card shows SOLD and is disabled")
+				s_ov.close()
+				await frames(2)
+				check(not s_ov.is_open() and not get_tree().paused and splayer.active, "leaving the shop resumes the solo run with the kid active")
+				var cards_after_shop := splayer.cards.size()
+				# Shopper test: money without enough cash leaves the card unsold.
+				shop_main.set("_money", 0)
+				shud.set_money(0)
+				shop_main.call("_open_shop")
+				await frames(2)
+				shop_main.call("_on_shop_buy", 1)
+				check(int(shop_main.get("_money")) == 0 and not s_ov.is_sold(1) and splayer.cards.size() == cards_after_shop, "the shop refuses a card when the player has no money")
+				s_ov.close()
+				await frames(2)
+				# Shop cell location + locked-door gating from the mall complex.
+				var s_mall := s_nb.mall_complex()
+				check(s_mall != null and s_mall.shop_floor() == 1 and s_mall.is_inside_mall(s_mall.shop_position()) and s_mall.shop_door() != null, "solo hunt builds the mall's floor-1 upgrade shop cell")
+		# Restore the session mode for the shared cleanup.
+		Game.mode = Game.Mode.SOLO
+		Game.map_id = "street"
+		Game.game_mode = "infinite"
+
+
+	func control_tab_labels(node: Node) -> Array[Node]:
+		if node == null:
+			return []
+		return node.find_children("*", "Label", true, false)

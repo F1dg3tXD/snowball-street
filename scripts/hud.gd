@@ -2,8 +2,15 @@ class_name GameHUD
 extends CanvasLayer
 ## All 2D interface: hearts / wave / score, map chip, IN COVER badge, homing
 ## shot gauge, wave banner, toasts, multiplayer scoreboard, down banner, help
-## overlay, mute indicator and the game-over screen. Built from code with
-## Labels, Panels, the custom-drawn HeartBar and HomingGauge.
+## overlay, mute indicator and the result screen with PLAY AGAIN and MAIN MENU
+## buttons. Built from code with Labels, Panels, Buttons, the custom-drawn
+## HeartBar and HomingGauge.
+
+## Result screen buttons. Main decides what each one does: solo PLAY AGAIN
+## restarts the run, multiplayer PLAY AGAIN returns to the lobby, MAIN MENU
+## leaves to the main menu.
+signal play_again_requested
+signal menu_requested
 
 const NAVY := Color("0b1730")
 const NAVY_PANEL := Color(0.06, 0.12, 0.27, 0.93)
@@ -24,6 +31,8 @@ var _heart_bar: HeartBar
 var _wave_label: Label
 var _score_label: Label
 var _ko_label: Label
+var _money_label: Label
+var _shield_label: Label
 var _sound_label: Label
 var _map_chip: PanelContainer
 var _map_label: Label
@@ -49,6 +58,9 @@ var _final_score_caption: Label
 var _final_score: Label
 var _final_details: Label
 var _gameover_prompt: Label
+var _play_again_button: Button
+var _menu_button: Button
+var _result_nav: MenuInput
 var _result_note: Label
 var _gameover_tip: Label
 var _banner_tween: Tween
@@ -83,6 +95,17 @@ func _ready() -> void:
 	_build_gameover_overlay()
 	_build_scoreboard()
 	_build_help_panel()
+	_shield_label = _label("", 12, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_root.add_child(_shield_label)
+	_shield_label.anchor_left = 0.5
+	_shield_label.anchor_right = 0.5
+	_shield_label.anchor_top = 1.0
+	_shield_label.anchor_bottom = 1.0
+	_shield_label.offset_left = -170.0
+	_shield_label.offset_right = 170.0
+	_shield_label.offset_top = -66.0
+	_shield_label.offset_bottom = -44.0
+	_shield_label.visible = false
 
 
 # -- construction helpers -----------------------------------------------------
@@ -111,6 +134,46 @@ func _panel_style(bg: Color, border: Color, border_w: int, radius: int) -> Style
 	return sb
 
 
+## Compact button for the result screen (same look as the pause menu buttons,
+## smaller so the result panel stays tidy at 1280x720).
+func _result_button(text: String, primary: bool) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(190.0, 46.0)
+	b.focus_mode = Control.FOCUS_ALL
+	b.add_theme_font_size_override("font_size", 19)
+	var base_bg := Color(0.13, 0.25, 0.48, 0.96) if primary else Color(0.10, 0.18, 0.36, 0.96)
+	var accent := SUNNY if primary else ICE_BLUE
+	for state: String in ["normal", "hover", "pressed", "focus", "disabled"]:
+		var sb := StyleBoxFlat.new()
+		sb.set_corner_radius_all(12)
+		sb.content_margin_left = 16.0
+		sb.content_margin_right = 16.0
+		sb.content_margin_top = 6.0
+		sb.content_margin_bottom = 6.0
+		sb.bg_color = base_bg
+		sb.border_color = Color(accent.r, accent.g, accent.b, 0.55)
+		sb.set_border_width_all(2)
+		if state == "hover":
+			sb.bg_color = base_bg.lightened(0.12)
+			sb.border_color = accent
+		elif state == "pressed":
+			sb.bg_color = base_bg.darkened(0.15)
+			sb.border_color = accent
+		elif state == "focus":
+			sb.bg_color = base_bg.lightened(0.16)
+			sb.border_color = SUNNY
+			sb.set_border_width_all(4)
+		elif state == "disabled":
+			sb.bg_color = Color(base_bg.r, base_bg.g, base_bg.b, 0.45)
+			sb.border_color = Color(0.6, 0.7, 0.85, 0.25)
+		b.add_theme_stylebox_override(state, sb)
+	for color_name: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(color_name, WHITE)
+	b.add_theme_color_override("font_disabled_color", Color(0.7, 0.78, 0.9, 0.5))
+	return b
+
+
 func _margin(child: Control, px: int, py: int = -1) -> MarginContainer:
 	var v := py if py >= 0 else px
 	var m := MarginContainer.new()
@@ -133,65 +196,95 @@ func _full_rect_control() -> Control:
 func _build_map_chip() -> void:
 	_map_chip = PanelContainer.new()
 	_map_chip.name = "MapChip"
-	_map_chip.add_theme_stylebox_override("panel", _panel_style(Color(0.06, 0.12, 0.27, 0.86), Color(0.65, 0.82, 1.0, 0.4), 3, 18))
+	_map_chip.add_theme_stylebox_override("panel", _panel_style(Color(0.06, 0.12, 0.27, 0.82), Color(0.65, 0.82, 1.0, 0.35), 2, 10))
 	_root.add_child(_map_chip)
 	_map_chip.anchor_left = 0.5
 	_map_chip.anchor_right = 0.5
-	_map_chip.anchor_top = 0.0
-	_map_chip.anchor_bottom = 0.0
-	_map_chip.offset_left = -290.0
-	_map_chip.offset_right = 290.0
-	_map_chip.offset_top = 18.0
-	_map_chip.offset_bottom = 62.0
-	_map_label = _label("SNOWBALL STREET  •  SOLO RUN", 22, Color("eaf4ff"), NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_map_chip.anchor_top = 1.0
+	_map_chip.anchor_bottom = 1.0
+	_map_chip.offset_left = -180.0
+	_map_chip.offset_right = 180.0
+	_map_chip.offset_top = -38.0
+	_map_chip.offset_bottom = -10.0
+	_map_chip.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_map_chip.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_map_label = _label("SNOWBALL STREET  •  SOLO RUN", 12, Color("eaf4ff"), NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	_map_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_map_chip.add_child(_map_label)
+	_map_chip.add_child(_margin(_map_label, 10, 2))
 
 
 func _build_status_panel() -> void:
 	_status_panel = PanelContainer.new()
 	_status_panel.name = "StatusPanel"
-	_status_panel.position = Vector2(24.0, 78.0)
-	_status_panel.custom_minimum_size = Vector2(348.0, 196.0)
-	_status_panel.size = Vector2(348.0, 196.0)
-	_status_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.06, 0.12, 0.27, 0.84), Color(0.65, 0.82, 1.0, 0.35), 3, 20))
+	_status_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.06, 0.12, 0.27, 0.84), Color(0.65, 0.82, 1.0, 0.35), 2, 12))
 	_root.add_child(_status_panel)
+	_status_panel.anchor_left = 0.0
+	_status_panel.anchor_right = 0.0
+	_status_panel.anchor_top = 1.0
+	_status_panel.anchor_bottom = 1.0
+	_status_panel.offset_left = 12.0
+	_status_panel.offset_right = 292.0
+	_status_panel.offset_top = -78.0
+	_status_panel.offset_bottom = -10.0
+	_status_panel.grow_horizontal = Control.GROW_DIRECTION_END
+	_status_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 2)
+	vbox.add_theme_constant_override("separation", 1)
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 8)
 	_heart_bar = HeartBar.new()
-	vbox.add_child(_heart_bar)
-	_wave_label = _label("WAVE 1", 26, SUNNY, NAVY, 5)
-	vbox.add_child(_wave_label)
-	_score_label = _label("SCORE 00000", 34, WHITE, NAVY, 6)
-	vbox.add_child(_score_label)
-	_ko_label = _label("KOs 0  •  0 m", 18, Color("cfe3ff"), NAVY, 4)
-	vbox.add_child(_ko_label)
-	_status_panel.add_child(_margin(vbox, 18, 14))
+	top_row.add_child(_heart_bar)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_row.add_child(spacer)
+	_money_label = _label("$0", 11, Color("ffd166"), NAVY, 3, HORIZONTAL_ALIGNMENT_RIGHT)
+	_money_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top_row.add_child(_money_label)
+	_wave_label = _label("WAVE 1", 11, SUNNY, NAVY, 3, HORIZONTAL_ALIGNMENT_RIGHT)
+	_wave_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top_row.add_child(_wave_label)
+	vbox.add_child(top_row)
+	var info_row := HBoxContainer.new()
+	info_row.add_theme_constant_override("separation", 8)
+	_score_label = _label("SCORE 00000", 16, WHITE, NAVY, 4)
+	info_row.add_child(_score_label)
+	# The info line wraps inside the fixed panel width, so long mode or hunt
+	# text grows upward instead of reaching across to the map chip.
+	_ko_label = _label("KOs 0  •  0 m", 10, Color("cfe3ff"), NAVY, 3, HORIZONTAL_ALIGNMENT_RIGHT)
+	_ko_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ko_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ko_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	info_row.add_child(_ko_label)
+	vbox.add_child(info_row)
+	_status_panel.add_child(_margin(vbox, 10, 5))
 
 
 func _build_sound_label() -> void:
-	_sound_label = _label("SOUND ON  •  SELECT: HELP", 19, Color("eaf4ff"), NAVY, 4, HORIZONTAL_ALIGNMENT_RIGHT)
+	_sound_label = _label("SOUND ON  •  SELECT: HELP", 11, Color("eaf4ff"), NAVY, 3, HORIZONTAL_ALIGNMENT_RIGHT)
 	_root.add_child(_sound_label)
 	_sound_label.anchor_left = 1.0
 	_sound_label.anchor_right = 1.0
-	_sound_label.anchor_top = 0.0
-	_sound_label.anchor_bottom = 0.0
-	_sound_label.offset_left = -460.0
-	_sound_label.offset_right = -20.0
-	_sound_label.offset_top = 64.0
-	_sound_label.offset_bottom = 92.0
+	_sound_label.anchor_top = 1.0
+	_sound_label.anchor_bottom = 1.0
+	_sound_label.offset_left = -312.0
+	_sound_label.offset_right = -12.0
+	_sound_label.offset_top = -92.0
+	_sound_label.offset_bottom = -70.0
 
 
 func _build_wave_banner() -> void:
-	_wave_banner = _label("WAVE 1", 78, SUNNY, NAVY, 16, HORIZONTAL_ALIGNMENT_CENTER)
+	_wave_banner = _label("WAVE 1", 42, SUNNY, NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
 	_root.add_child(_wave_banner)
-	_wave_banner.anchor_left = 0.0
-	_wave_banner.anchor_right = 1.0
-	_wave_banner.anchor_top = 0.0
-	_wave_banner.anchor_bottom = 0.0
-	_wave_banner.offset_top = 104.0
-	_wave_banner.offset_bottom = 208.0
+	_wave_banner.anchor_left = 0.5
+	_wave_banner.anchor_right = 0.5
+	_wave_banner.anchor_top = 1.0
+	_wave_banner.anchor_bottom = 1.0
+	_wave_banner.offset_left = -260.0
+	_wave_banner.offset_right = 260.0
+	_wave_banner.offset_top = -290.0
+	_wave_banner.offset_bottom = -206.0
 	_wave_banner.visible = false
 
 
@@ -199,25 +292,27 @@ func _build_tutorial_panel() -> void:
 	_tutorial_panel = PanelContainer.new()
 	_tutorial_panel.name = "TutorialPanel"
 	_tutorial_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_tutorial_panel.add_theme_stylebox_override("panel", _panel_style(NAVY_PANEL, ICE_BLUE, 2, 16))
+	_tutorial_panel.add_theme_stylebox_override("panel", _panel_style(NAVY_PANEL, ICE_BLUE, 2, 12))
 	_root.add_child(_tutorial_panel)
-	_tutorial_panel.anchor_left = 0.5
-	_tutorial_panel.anchor_right = 0.5
-	_tutorial_panel.anchor_top = 0.0
-	_tutorial_panel.anchor_bottom = 0.0
-	_tutorial_panel.offset_left = -340.0
-	_tutorial_panel.offset_right = 340.0
-	_tutorial_panel.offset_top = 16.0
-	_tutorial_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_tutorial_panel.anchor_left = 0.0
+	_tutorial_panel.anchor_right = 0.0
+	_tutorial_panel.anchor_top = 1.0
+	_tutorial_panel.anchor_bottom = 1.0
+	_tutorial_panel.offset_left = 12.0
+	_tutorial_panel.offset_right = 452.0
+	_tutorial_panel.offset_top = -96.0
+	_tutorial_panel.offset_bottom = -10.0
+	_tutorial_panel.grow_horizontal = Control.GROW_DIRECTION_END
+	_tutorial_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 2)
+	col.add_theme_constant_override("separation", 1)
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_tutorial_panel.add_child(_margin(col, 18, 10))
-	_tutorial_step_label = _label("", 16, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_tutorial_panel.add_child(_margin(col, 12, 7))
+	_tutorial_step_label = _label("", 11, ICE_BLUE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	col.add_child(_tutorial_step_label)
-	_tutorial_title_label = _label("", 28, SUNNY, NAVY, 8, HORIZONTAL_ALIGNMENT_CENTER)
+	_tutorial_title_label = _label("", 18, SUNNY, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	col.add_child(_tutorial_title_label)
-	_tutorial_text_label = _label("", 19, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_tutorial_text_label = _label("", 13, WHITE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	_tutorial_text_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	col.add_child(_tutorial_text_label)
 	_tutorial_panel.visible = false
@@ -226,73 +321,81 @@ func _build_tutorial_panel() -> void:
 func _build_homing_panel() -> void:
 	_homing_panel = PanelContainer.new()
 	_homing_panel.name = "HomingPanel"
-	_homing_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.07, 0.09, 0.24, 0.90), Color(0.62, 0.50, 1.0, 0.55), 3, 20))
+	_homing_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.07, 0.09, 0.24, 0.90), Color(0.62, 0.50, 1.0, 0.55), 2, 12))
 	_root.add_child(_homing_panel)
 	_homing_panel.anchor_left = 1.0
 	_homing_panel.anchor_right = 1.0
 	_homing_panel.anchor_top = 1.0
 	_homing_panel.anchor_bottom = 1.0
-	_homing_panel.offset_left = -376.0
-	_homing_panel.offset_right = -24.0
-	_homing_panel.offset_top = -128.0
-	_homing_panel.offset_bottom = -26.0
+	_homing_panel.offset_left = -224.0
+	_homing_panel.offset_right = -12.0
+	_homing_panel.offset_top = -64.0
+	_homing_panel.offset_bottom = -10.0
+	_homing_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_homing_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	_homing_panel.add_child(_margin(row, 14, 10))
+	row.add_theme_constant_override("separation", 6)
+	_homing_panel.add_child(_margin(row, 8, 5))
 	_homing_gauge = HomingGauge.new()
 	_homing_gauge.name = "HomingGauge"
+	_homing_gauge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_homing_gauge)
 	var texts := VBoxContainer.new()
 	texts.add_theme_constant_override("separation", 0)
 	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(texts)
-	texts.add_child(_label("HOMING SHOT", 23, VIOLET, NAVY, 6))
-	_homing_state = _label("READY — double-tap B", 17, SUNNY, NAVY, 4)
+	texts.add_child(_label("HOMING SHOT", 12, VIOLET, NAVY, 3))
+	_homing_state = _label("READY — double-tap B", 10, SUNNY, NAVY, 3)
 	texts.add_child(_homing_state)
-	texts.add_child(_label("Double-tap B", 15, Color("cfe3ff"), NAVY, 4))
 
 
 func _build_cover_badge() -> void:
 	_cover_panel = PanelContainer.new()
 	_cover_panel.name = "CoverBadge"
-	_cover_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.10, 0.56, 0.33, 0.94), Color(0.78, 1.0, 0.86, 0.9), 4, 20))
+	_cover_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.10, 0.56, 0.33, 0.94), Color(0.78, 1.0, 0.86, 0.9), 2, 12))
 	_root.add_child(_cover_panel)
 	_cover_panel.anchor_left = 0.5
 	_cover_panel.anchor_right = 0.5
 	_cover_panel.anchor_top = 1.0
 	_cover_panel.anchor_bottom = 1.0
-	_cover_panel.offset_left = -128.0
-	_cover_panel.offset_right = 128.0
-	_cover_panel.offset_top = -112.0
-	_cover_panel.offset_bottom = -48.0
-	_cover_label = _label("IN COVER", 32, WHITE, Color("0d3b24"), 6, HORIZONTAL_ALIGNMENT_CENTER)
+	_cover_panel.offset_left = -54.0
+	_cover_panel.offset_right = 54.0
+	_cover_panel.offset_top = -72.0
+	_cover_panel.offset_bottom = -44.0
+	_cover_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_cover_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_cover_label = _label("IN COVER", 14, WHITE, Color("0d3b24"), 4, HORIZONTAL_ALIGNMENT_CENTER)
 	_cover_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_cover_panel.add_child(_cover_label)
 	_cover_panel.visible = false
 
 
 func _build_toast() -> void:
-	_toast_label = _label("", 26, WHITE, NAVY, 7, HORIZONTAL_ALIGNMENT_CENTER)
+	_toast_label = _label("", 15, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	_root.add_child(_toast_label)
-	_toast_label.anchor_left = 0.0
-	_toast_label.anchor_right = 1.0
-	_toast_label.anchor_top = 0.0
-	_toast_label.anchor_bottom = 0.0
-	_toast_label.offset_top = 70.0
-	_toast_label.offset_bottom = 112.0
+	_toast_label.anchor_left = 0.5
+	_toast_label.anchor_right = 0.5
+	_toast_label.anchor_top = 1.0
+	_toast_label.anchor_bottom = 1.0
+	_toast_label.offset_left = -360.0
+	_toast_label.offset_right = 360.0
+	_toast_label.offset_top = -126.0
+	_toast_label.offset_bottom = -94.0
 	_toast_label.modulate.a = 0.0
 
 
 func _build_down_label() -> void:
-	_down_label = _label("DOWN!", 64, Color("ff8fa3"), Color("3a0d1f"), 14, HORIZONTAL_ALIGNMENT_CENTER)
+	_down_label = _label("DOWN!", 28, Color("ff8fa3"), Color("3a0d1f"), 8, HORIZONTAL_ALIGNMENT_CENTER)
 	_root.add_child(_down_label)
-	_down_label.anchor_left = 0.0
-	_down_label.anchor_right = 1.0
-	_down_label.anchor_top = 0.5
-	_down_label.anchor_bottom = 0.5
-	_down_label.offset_top = -150.0
-	_down_label.offset_bottom = -70.0
+	_down_label.anchor_left = 0.5
+	_down_label.anchor_right = 0.5
+	_down_label.anchor_top = 1.0
+	_down_label.anchor_bottom = 1.0
+	_down_label.offset_left = -380.0
+	_down_label.offset_right = 380.0
+	_down_label.offset_top = -190.0
+	_down_label.offset_bottom = -134.0
 	_down_label.visible = false
 
 
@@ -315,30 +418,52 @@ func _build_gameover_overlay() -> void:
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
-	panel.add_child(_margin(vbox, 48, 26))
-	_gameover_title = _label("GAME OVER", 64, Color("ff8fa3"), Color("3a0d1f"), 14, HORIZONTAL_ALIGNMENT_CENTER)
+	vbox.add_theme_constant_override("separation", 5)
+	panel.add_child(_margin(vbox, 30, 18))
+	_gameover_title = _label("GAME OVER", 44, Color("ff8fa3"), Color("3a0d1f"), 10, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_title)
-	_final_score_caption = _label("FINAL SCORE", 20, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_final_score_caption = _label("FINAL SCORE", 14, ICE_BLUE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_final_score_caption)
-	_final_score = _label("0", 62, SUNNY, NAVY, 10, HORIZONTAL_ALIGNMENT_CENTER)
+	_final_score = _label("0", 44, SUNNY, NAVY, 7, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_final_score)
-	_final_details = _label("DISTANCE 0 m  •  KNOCKOUTS 0", 24, WHITE, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_final_details = _label("DISTANCE 0 m  •  KNOCKOUTS 0", 17, WHITE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
 	_final_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_final_details.custom_minimum_size = Vector2(760.0, 0.0)
+	_final_details.custom_minimum_size = Vector2(560.0, 0.0)
 	vbox.add_child(_final_details)
-	_gameover_prompt = _label("PRESS START TO PLAY AGAIN", 30, SUNNY, NAVY, 7, HORIZONTAL_ALIGNMENT_CENTER)
+	_gameover_prompt = _label("PRESS START TO PLAY AGAIN", 21, SUNNY, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_prompt)
-	_result_note = _label("", 19, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	# Result buttons: shown on every end state (game over, tutorial complete,
+	# story ending, solo Santa Hunt win and the multiplayer match result).
+	var buttons := HBoxContainer.new()
+	buttons.name = "ResultButtons"
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 16)
+	_play_again_button = _result_button("PLAY AGAIN", true)
+	_play_again_button.name = "PlayAgainButton"
+	_play_again_button.pressed.connect(func() -> void: play_again_requested.emit())
+	buttons.add_child(_play_again_button)
+	_menu_button = _result_button("MAIN MENU", false)
+	_menu_button.name = "MainMenuButton"
+	_menu_button.pressed.connect(func() -> void: menu_requested.emit())
+	buttons.add_child(_menu_button)
+	vbox.add_child(buttons)
+	_result_note = _label("", 14, ICE_BLUE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	_result_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_result_note.custom_minimum_size = Vector2(760.0, 0.0)
+	_result_note.custom_minimum_size = Vector2(560.0, 0.0)
 	_result_note.visible = false
 	vbox.add_child(_result_note)
-	_gameover_tip = _label("Tip: crouch beside cover to block snowballs, and jump over the ones you see coming.", 17, Color("cfe3ff"), NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_gameover_tip = _label("Tip: crouch beside cover to block snowballs, and jump over the ones you see coming.", 12, Color("cfe3ff"), NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	_gameover_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_gameover_tip.custom_minimum_size = Vector2(760.0, 0.0)
+	_gameover_tip.custom_minimum_size = Vector2(560.0, 0.0)
 	vbox.add_child(_gameover_tip)
 	_gameover_overlay.visible = false
+	# Controller / keyboard focus ring for the two result buttons. Silent while
+	# the overlay is hidden; modal screens on top (victory ceremony, Play of
+	# the Game, pause menu) block it through UiModal.
+	_result_nav = MenuInput.new()
+	_result_nav.name = "ResultNav"
+	_gameover_overlay.add_child(_result_nav)
+	_result_nav.get_ring = Callable(self, "_result_ring")
 
 
 func _build_scoreboard() -> void:
@@ -362,67 +487,84 @@ func _build_scoreboard() -> void:
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(_margin(vbox, 40, 28))
-	vbox.add_child(_label("SCOREBOARD", 54, WHITE, Color("1d4fae"), 12, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_theme_constant_override("separation", 6)
+	panel.add_child(_margin(vbox, 26, 18))
+	vbox.add_child(_label("SCOREBOARD", 36, WHITE, Color("1d4fae"), 8, HORIZONTAL_ALIGNMENT_CENTER))
 	_scoreboard_grid = GridContainer.new()
 	_scoreboard_grid.columns = 6
-	_scoreboard_grid.add_theme_constant_override("h_separation", 34)
-	_scoreboard_grid.add_theme_constant_override("v_separation", 8)
+	_scoreboard_grid.add_theme_constant_override("h_separation", 22)
+	_scoreboard_grid.add_theme_constant_override("v_separation", 5)
 	vbox.add_child(_scoreboard_grid)
-	vbox.add_child(_label("Players are sorted by score.  SELECT: close", 18, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_child(_label("Players are sorted by score.  SELECT: close", 12, ICE_BLUE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER))
 	_scoreboard_overlay.visible = false
 
 
 func _build_help_panel() -> void:
 	_help_panel = PanelContainer.new()
 	_help_panel.name = "HelpPanel"
-	_help_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.06, 0.13, 0.28, 0.95), Color(0.62, 0.85, 1.0, 0.65), 3, 18))
+	_help_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.06, 0.13, 0.28, 0.95), Color(0.62, 0.85, 1.0, 0.65), 2, 12))
 	_root.add_child(_help_panel)
 	_help_panel.anchor_left = 1.0
 	_help_panel.anchor_right = 1.0
-	_help_panel.anchor_top = 0.0
-	_help_panel.anchor_bottom = 0.0
-	_help_panel.offset_left = -536.0
-	_help_panel.offset_right = -20.0
-	_help_panel.offset_top = 100.0
-	_help_panel.offset_bottom = 560.0
+	_help_panel.anchor_top = 1.0
+	_help_panel.anchor_bottom = 1.0
+	_help_panel.offset_left = -412.0
+	_help_panel.offset_right = -12.0
+	_help_panel.offset_top = -458.0
+	_help_panel.offset_bottom = -98.0
+	_help_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_help_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 6)
-	_help_panel.add_child(_margin(vbox, 18, 12))
-	vbox.add_child(_label("HELP", 28, SUNNY, NAVY, 6, HORIZONTAL_ALIGNMENT_CENTER))
-	_add_help_row(vbox, ICON_ARROWS, "D-pad / WASD: move in 8 directions")
-	_add_help_row(vbox, ICON_A, "A / X: tap crouch, double-tap jump, hold run")
-	_add_help_row(vbox, ICON_B, "B / Z: tap throw, double-tap homing shot, hold to aim and release to throw")
-	_add_help_row(vbox, ICON_ENTER, "Start / Enter: pause menu and resume")
-	_add_help_row(vbox, ICON_SHIFT, "Select / Shift: mute sound and toggle this help")
-	var tip := _label("Hold B to aim: D-pad left/right looks and up/down tilts the throw. Hold A too to sidestep left/right while D-pad up/down changes the arc distance of the lobbed throw (watch the aim dots). Crouch by a snowbank, car or bin for IN COVER. Jumping lets snowballs pass under you. Solo knockouts can drop health hearts.", 15, Color("cfe6ff"), NAVY, 4)
+	vbox.add_theme_constant_override("separation", 4)
+	_help_panel.add_child(_margin(vbox, 12, 8))
+	vbox.add_child(_label("HELP", 18, SUNNY, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	_add_help_row(vbox, ICON_ARROWS, "D-pad: move in 8 directions (arrows / WASD)")
+	_add_help_row(vbox, ICON_A, "A: tap crouch, double-tap jump, hold run (X / K)")
+	_add_help_row(vbox, ICON_B, "B: tap throw, double-tap homing shot, hold to aim and release to throw (Z / J)")
+	_add_help_row(vbox, ICON_ENTER, "Start: pause menu and resume (Enter)")
+	_add_help_row(vbox, ICON_SHIFT, "Select: mute sound and toggle this help (Shift)")
+	var tip := _label("Hold B to aim: D-pad left/right looks and up/down tilts the throw. Hold A too to sidestep left/right while D-pad up/down changes the arc distance of the lobbed throw (watch the aim dots). Crouch by a snowbank, car or bin for IN COVER. Jumping lets snowballs pass under you. Solo knockouts can drop health hearts.", 11, Color("cfe6ff"), NAVY, 3)
 	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	tip.custom_minimum_size = Vector2(450.0, 0.0)
+	tip.custom_minimum_size = Vector2(300.0, 0.0)
 	vbox.add_child(tip)
 	_help_panel.visible = false
 
 
 func _add_help_row(parent: VBoxContainer, icon_path: String, text: String) -> void:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
+	row.add_theme_constant_override("separation", 7)
 	parent.add_child(row)
 	var icon := TextureRect.new()
-	icon.custom_minimum_size = Vector2(34.0, 34.0)
+	icon.custom_minimum_size = Vector2(24.0, 24.0)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if ResourceLoader.exists(icon_path):
 		icon.texture = load(icon_path) as Texture2D
 	row.add_child(icon)
-	var l := _label(text, 16, WHITE, NAVY, 4)
+	var l := _label(text, 11, WHITE, NAVY, 3)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.custom_minimum_size = Vector2(410.0, 0.0)
+	l.custom_minimum_size = Vector2(290.0, 0.0)
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(l)
 
 
 # -- public API ---------------------------------------------------------------
+
+func _result_ring() -> Array:
+	return [_play_again_button, _menu_button]
+
+
+## Give keyboard / controller focus to PLAY AGAIN. Called when the result
+## screen opens and when a recap or the pause menu closes on top of it.
+func focus_result_default() -> void:
+	if _play_again_button != null and _play_again_button.is_visible_in_tree():
+		_play_again_button.grab_focus()
+
+
+func is_result_visible() -> bool:
+	return _gameover_overlay.visible
 
 ## mode_title: chip/label text such as "SOLO RUN", "ARENA SURVIVAL", "FFA",
 ## "TDM", "KOTH" or "CTF".
@@ -452,8 +594,24 @@ func _refresh_map_label() -> void:
 		_map_label.text = "%s  •  %s" % [_map_title.to_upper(), _mode_title]
 
 
-func set_hearts(value: int) -> void:
-	_heart_bar.set_hearts(value, Player.MAX_HEARTS)
+func set_hearts(value: int, maximum: int = Player.MAX_HEARTS) -> void:
+	_heart_bar.set_hearts(value, maximum)
+
+
+func set_money(value: int) -> void:
+	_money_label.text = "$%d" % maxi(0, value)
+
+
+func set_shield(kind: String, hp: int, max_hp: int, wetness: float = 0.0) -> void:
+	if kind == "" or hp <= 0:
+		_shield_label.visible = false
+		return
+	_shield_label.visible = true
+	var name_text := "TRASHCAN SHIELD" if kind == "trashcan" else "BOX SHIELD"
+	var wet_text := ""
+	if kind == "box":
+		wet_text = "  •  WET %d%%" % int(round(clampf(wetness, 0.0, 1.0) * 100.0))
+	_shield_label.text = "%s  %d/%d%s" % [name_text, hp, max_hp, wet_text]
 
 
 func set_wave(value: int) -> void:
@@ -526,10 +684,13 @@ func show_toast(text: String, duration: float = 2.2) -> void:
 	_toast_tween.tween_property(_toast_label, "modulate:a", 0.0, 0.45)
 
 
-func set_down(active: bool, seconds_left: float = 0.0) -> void:
+func set_down(active: bool, seconds_left: float = 0.0, skippable: bool = false) -> void:
 	_down_label.visible = active
 	if active:
-		_down_label.text = "DOWN!  Respawning in %.1fs" % maxf(0.0, seconds_left)
+		if skippable:
+			_down_label.text = "DOWN!  Respawning in %.1fs  •  A / ENTER: SKIP" % maxf(0.0, seconds_left)
+		else:
+			_down_label.text = "DOWN!  Respawning in %.1fs" % maxf(0.0, seconds_left)
 
 
 func set_scoreboard_visible(value: bool) -> void:
@@ -545,7 +706,7 @@ func set_scoreboard_rows(rows: Array[Dictionary]) -> void:
 		child.queue_free()
 	var headers: Array[String] = ["PLAYER", "TEAM", "KOs", "DOWNS", "HEARTS", "SCORE"]
 	for header: String in headers:
-		_scoreboard_grid.add_child(_label(header, 18, SUNNY, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+		_scoreboard_grid.add_child(_label(header, 13, SUNNY, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER))
 	for row: Dictionary in rows:
 		var is_me := bool(row.get("is_me", false))
 		var color := SUNNY if is_me else WHITE
@@ -554,21 +715,24 @@ func set_scoreboard_rows(rows: Array[Dictionary]) -> void:
 			row_name += "  (YOU)"
 		var team_id := int(row.get("team_id", -1))
 		var team_color := GameModes.team_color(team_id).lightened(0.25) if team_id >= 0 else color
-		_scoreboard_grid.add_child(_label(row_name, 24, color, NAVY, 5))
-		_scoreboard_grid.add_child(_label(str(row.get("team", "—")), 24, team_color, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER))
-		_scoreboard_grid.add_child(_label(str(int(row.get("kos", 0))), 24, color, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER))
-		_scoreboard_grid.add_child(_label(str(int(row.get("downs", 0))), 24, color, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER))
-		_scoreboard_grid.add_child(_label("%d/%d" % [int(row.get("hearts", 0)), Player.MAX_HEARTS], 24, color, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER))
-		_scoreboard_grid.add_child(_label("%05d" % int(row.get("score", 0)), 24, color, NAVY, 5, HORIZONTAL_ALIGNMENT_RIGHT))
+		_scoreboard_grid.add_child(_label(row_name, 16, color, NAVY, 4))
+		_scoreboard_grid.add_child(_label(str(row.get("team", "—")), 16, team_color, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+		_scoreboard_grid.add_child(_label(str(int(row.get("kos", 0))), 16, color, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+		_scoreboard_grid.add_child(_label(str(int(row.get("downs", 0))), 16, color, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+		_scoreboard_grid.add_child(_label("%d/%d" % [int(row.get("hearts", 0)), int(row.get("max_hearts", Player.MAX_HEARTS))], 16, color, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+		_scoreboard_grid.add_child(_label("%05d" % int(row.get("score", 0)), 16, color, NAVY, 4, HORIZONTAL_ALIGNMENT_RIGHT))
 
 
-## Tutorial mode: show the current step at the top centre of the screen.
+## Tutorial mode: show the current step at the bottom-left of the screen.
 func set_tutorial_step(step_number: int, total: int, title: String, text: String) -> void:
 	_tutorial_step_label.text = "TUTORIAL  •  STEP %d / %d" % [step_number, total]
 	_tutorial_title_label.text = title
 	_tutorial_text_label.text = text
+	# The coach character speaks the lesson in a speech bubble; the HUD text
+	# row only shows when a caller passes plain text.
+	_tutorial_text_label.visible = text != ""
 	# The tutorial has no waves or score, so the map chip and the status panel
-	# stay out of the step prompt's way at the top of the screen.
+	# hide and leave the bottom-left corner to the step prompt.
 	_map_chip.visible = false
 	_status_panel.visible = false
 	_wave_banner.visible = false
@@ -591,6 +755,7 @@ func clear_tutorial_step() -> void:
 func show_playing() -> void:
 	_gameover_overlay.visible = false
 	clear_tutorial_step()
+	_help_panel.visible = false
 	_status_panel.visible = true
 	_homing_panel.visible = true
 	_map_chip.visible = true
@@ -603,6 +768,10 @@ func show_playing() -> void:
 	_gameover_prompt.text = "PRESS START TO PLAY AGAIN"
 	_result_note.text = ""
 	_result_note.visible = false
+	if _play_again_button != null:
+		_play_again_button.release_focus()
+	if _menu_button != null:
+		_menu_button.release_focus()
 	_update_sound_label()
 
 
@@ -641,6 +810,7 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 	_final_score.visible = true
 	_final_score.text = "%05d" % score
 	_final_details.text = details_override if details_override != "" else "DISTANCE %d m  •  KNOCKOUTS %d" % [int(distance), kos]
+	focus_result_default()
 
 
 ## Multiplayer match result overlay (same panel as game over, new text).
@@ -669,6 +839,7 @@ func show_match_over(title: String, detail: String, score_value: int = -1, win: 
 	_gameover_prompt.text = "PRESS START FOR OPTIONS"
 	_result_note.text = note
 	_result_note.visible = note != ""
+	focus_result_default()
 
 
 func show_wave_banner(wave: int) -> void:

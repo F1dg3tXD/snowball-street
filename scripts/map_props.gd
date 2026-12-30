@@ -84,7 +84,23 @@ static func build_house(wall_index: int, roof_index: int) -> Node3D:
 		GameVisuals.box(house, Vector3(0.26, 0.98, 0.08), Vector3(wx - 0.74, 1.72, -2.53), roof_accent, Vector3.ZERO, "ShutterOuter")
 		GameVisuals.box(house, Vector3(0.26, 0.98, 0.08), Vector3(wx + 0.74, 1.72, -2.53), roof_accent, Vector3.ZERO, "ShutterInner")
 
+	add_house_occluder(house)
 	return house
+
+
+## Box occluder that matches the solid house block. With occlusion culling
+## enabled the house hides scenery behind it from the camera. Called by
+## build_house and by the arena loader for houses saved in map scenes.
+static func add_house_occluder(house: Node3D) -> void:
+	if house == null or house is OccluderInstance3D or house.has_node("HouseOccluder"):
+		return
+	var occ := OccluderInstance3D.new()
+	occ.name = "HouseOccluder"
+	var box := BoxOccluder3D.new()
+	box.size = Vector3(5.5, 4.7, 4.9)
+	occ.occluder = box
+	occ.position = Vector3(0.0, 2.35, 0.0)
+	house.add_child(occ)
 
 
 static func build_tree(scale_factor: float) -> Node3D:

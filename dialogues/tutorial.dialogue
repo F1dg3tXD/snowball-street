@@ -1,0 +1,28 @@
+~ move
+Coach: Walk with [input_dpad]. On a phone, drag the left side of the screen.
+=> END
+
+~ jump
+Coach: Tap [input_button_a] twice to jump! Low snowballs pass under your feet while you are in the air.
+=> END
+
+~ cover
+Coach: Run to the snowbank on the left and tap [input_button_a] to crouch. IN COVER blocks every snowball. Tap [input_button_a] again to stand.
+=> END
+
+~ throw
+Coach: Face the training dummy ahead and tap [input_button_b] to throw a snowball. The dummy never goes down, so throw as often as you like.
+=> END
+
+~ aim
+Coach: Hold [input_button_b] to aim over your shoulder. Move [input_dpad_left][input_dpad_right] to look around and [input_dpad_up][input_dpad_down] to tilt. Let go of [input_button_b] to throw.
+=> END
+
+~ homing
+Coach: Double-tap [input_button_b] for a homing shot! The snowball chases the dummy, but it needs six seconds to recharge.
+=> END
+
+~ lob
+Coach: Hold [input_button_b], then hold [input_button_a]. Use [input_dpad_up][input_dpad_down] to set the distance, then let go of [input_button_b] to lob.
+=> END
+

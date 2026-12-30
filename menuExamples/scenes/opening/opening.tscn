@@ -9,9 +9,6 @@
 next_scene_path = "res://scenes/menus/main_menu.tscn"
 images = Array[Texture2D]([ExtResource("2_25hvi"), ExtResource("3_25hvi"), ExtResource("4_qgcx7")])
 
-[node name="BackgroundMusicPlayer" parent="." index="1" unique_id=1317385298]
-bus = &"Master"
-
 [node name="ColorRect" type="ColorRect" parent="." index="2" unique_id=1461876143]
 layout_mode = 1
 anchors_preset = 15

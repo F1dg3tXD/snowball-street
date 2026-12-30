@@ -31,7 +31,7 @@ class BattleKid:
 	var root: Node3D
 	var visual: Node3D
 	var shadow: MeshInstance3D
-	var arm: Node3D
+	var model: KidModel
 	var held: MeshInstance3D
 	var home := Vector3.ZERO
 	var pos := Vector3.ZERO
@@ -40,7 +40,6 @@ class BattleKid:
 	var windup := 0.0
 	var throw_anim := 0.0
 	var stagger_t := 0.0
-	var stagger_side := 1.0
 	var dodge_t := 0.0
 	var dodge_dir := 1.0
 	var target: BattleKid = null
@@ -70,6 +69,9 @@ var _rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
+	# Low-end phones: the diorama is the first 3D screen, so drop MSAA here too.
+	if OS.has_feature("mobile") and get_viewport() != null:
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
 	_rng.seed = 77123
 	_build_environment()
 	_build_arena()
@@ -148,26 +150,25 @@ func _update_kid(kid: BattleKid, delta: float) -> void:
 
 	var visual := kid.visual
 	if stunned:
-		visual.rotation.z = lerp_angle(visual.rotation.z, 1.45 * kid.stagger_side, 1.0 - exp(-10.0 * delta))
+		# Staggered: the Knockout blend knocks the kid flat, then it gets up.
+		visual.rotation.z = lerp_angle(visual.rotation.z, 0.0, 1.0 - exp(-10.0 * delta))
 		visual.rotation.x = lerp_angle(visual.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
-		visual.position.y = lerpf(visual.position.y, 0.22, 1.0 - exp(-10.0 * delta))
-		kid.arm.rotation.x = 0.0
+		visual.position.y = lerpf(visual.position.y, 0.0, 1.0 - exp(-10.0 * delta))
+		kid.model.set_knockout(1.0)
+		kid.model.set_aim(0.0)
 		kid.held.visible = false
 		return
 
 	visual.rotation.z = lerp_angle(visual.rotation.z, 0.0, 1.0 - exp(-9.0 * delta))
-	var bob := absf(sin(_time * 6.0 + kid.phase)) * 0.045
-	var hop := absf(dodge_wave) * 0.5
-	visual.position.y = lerpf(visual.position.y, bob + hop, 1.0 - exp(-14.0 * delta))
-	var lean := -0.06 if kid.windup > 0.0 else 0.0
+	var hop := absf(dodge_wave) * 0.35
+	visual.position.y = lerpf(visual.position.y, hop, 1.0 - exp(-14.0 * delta))
+	var lean := -0.03 if kid.windup > 0.0 else 0.0
 	visual.rotation.x = lerp_angle(visual.rotation.x, lean, 1.0 - exp(-8.0 * delta))
 
-	var arm_angle := 0.0
-	if kid.windup > 0.0:
-		arm_angle = lerpf(2.2, 0.45, clampf(kid.windup / WINDUP_TIME, 0.0, 1.0))
-	if kid.throw_anim > 0.0:
-		arm_angle += 2.3 * sin((1.0 - kid.throw_anim) * PI)
-	kid.arm.rotation.x = arm_angle
+	# Blend tree: light bounce on the spot, Aim hold while winding up and the
+	# Throw one-shot fired on release.
+	kid.model.drive_anim_smooth(0.35, 0.0, 1.0 if kid.windup > 0.0 else 0.0, delta)
+	kid.model.set_knockout(0.0)
 	kid.held.visible = kid.windup > 0.0 or kid.throw_anim > 0.45
 
 
@@ -186,6 +187,7 @@ func _begin_throw(kid: BattleKid) -> void:
 
 func _release_throw(kid: BattleKid) -> void:
 	kid.throw_anim = 1.0
+	kid.model.play_throw()
 	var target := kid.target
 	kid.target = null
 	swing_count += 1
@@ -246,7 +248,7 @@ func _update_balls(delta: float) -> void:
 			var flat := Vector2(target.pos.x - ball.end.x, target.pos.z - ball.end.z).length()
 			if flat <= 0.95:
 				target.stagger_t = STAGGER_TIME
-				target.stagger_side = 1.0 if ball.start.x > ball.end.x else -1.0
+				target.model.play_hit()
 				target.windup = 0.0
 				target.target = null
 				target.throw_anim = 0.0
@@ -329,7 +331,7 @@ func _spawn_team(team: int) -> void:
 		var rig := KidVisual.build(kid.root, coat, hat, scarf, skin, Color("fff7ed"))
 		kid.visual = rig["visual"] as Node3D
 		kid.shadow = rig["shadow"] as MeshInstance3D
-		kid.arm = rig["throw_arm"] as Node3D
+		kid.model = rig["animator"] as KidModel
 		kid.held = rig["held_snowball"] as MeshInstance3D
 		kid.root.position = home
 		kid.root.rotation.y = FACE_YAW_RED if team == RED else FACE_YAW_BLUE
@@ -367,6 +369,7 @@ func _build_environment() -> void:
 	sun.light_color = Color(1.0, 0.96, 0.88)
 	sun.light_energy = 1.32
 	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 38.0
 	sun.shadow_bias = 0.05
 	sun.shadow_normal_bias = 1.2
@@ -517,7 +520,7 @@ func _present(pos: Vector3, wrap: Color, present_scale: float) -> void:
 func _build_snowfall() -> void:
 	var snow := CPUParticles3D.new()
 	snow.name = "MenuSnowfall"
-	snow.amount = 150
+	snow.amount = 90 if OS.has_feature("mobile") else 150
 	snow.lifetime = 6.0
 	snow.preprocess = 6.0
 	snow.emitting = true

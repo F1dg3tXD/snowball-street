@@ -59,6 +59,9 @@ func _build() -> void:
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	desc.add_theme_font_size_override("font_size", 18)
+	# Fixed wrap width: a wrapped label in a CenterContainer otherwise reports
+	# its height for width 0 during min-size calculation (thousands of px).
+	desc.custom_minimum_size = Vector2(760.0, 0.0)
 	col.add_child(desc)
 
 	var row := HBoxContainer.new()
@@ -85,6 +88,7 @@ func _build() -> void:
 	_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_note.add_theme_font_size_override("font_size", 18)
+	_note.custom_minimum_size = Vector2(760.0, 0.0)
 	col.add_child(_note)
 
 	_detected = Label.new()
@@ -92,10 +96,11 @@ func _build() -> void:
 	_detected.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_detected.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_detected.add_theme_font_size_override("font_size", 16)
+	_detected.custom_minimum_size = Vector2(760.0, 0.0)
 	col.add_child(_detected)
 
 	var hint := Label.new()
-	hint.text = "D-pad / stick: select    •    A / Enter: choose    •    LB / RB: change tab"
+	hint.text = "D-pad / stick: select    •    A / Enter: choose    •    Select: change tab"
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 15)
 	col.add_child(hint)

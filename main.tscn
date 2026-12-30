@@ -1,8 +1,8 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://dij8vqs2n2bpo"]
 
-[ext_resource type="Script" path="res://scripts/main.gd" id="1_h2yge"]
-[ext_resource type="Script" path="res://scripts/camera_follow.gd" id="2_1bvp3"]
-[ext_resource type="Script" path="res://scripts/hud.gd" id="3_lquwl"]
+[ext_resource type="Script" uid="uid://cmhy0j8evr232" path="res://scripts/main.gd" id="1_h2yge"]
+[ext_resource type="Script" uid="uid://bqc5snjtt1g74" path="res://scripts/camera_follow.gd" id="2_1bvp3"]
+[ext_resource type="Script" uid="uid://yrewpkhrvh21" path="res://scripts/hud.gd" id="3_lquwl"]
 
 [node name="Main" type="Node3D" unique_id=614141823]
 script = ExtResource("1_h2yge")

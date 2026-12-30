@@ -24,6 +24,7 @@ var _mods_button: Button
 var _replays_button: Button
 var _nav: MenuInput = null
 var _template_nav: MenuInput = null
+var _modal_sub_menu: Control = null
 var _last_menu_button: Control = null
 var _title_label: Label
 var _subtitle_label: Label
@@ -56,6 +57,7 @@ func _ready() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	get_tree().auto_accept_quit = true
 	Game.mode = Game.Mode.SOLO
+	UiScale.scale_screen_root(self)
 
 
 func _build_backdrop() -> void:
@@ -63,7 +65,7 @@ func _build_backdrop() -> void:
 	if bg != null:
 		bg.visible = false
 		bg.texture = null
-	_backdrop = MenuBackdrop.create(self, 2)
+	_backdrop = MenuBackdrop.create(self, 2 if OS.has_feature("mobile") else 1)
 	_battle = _backdrop.get_node_or_null("BattleViewport/MenuBattle")
 	MenuBackdrop.add_left_scrim(self, 0.5, 0.88)
 
@@ -349,6 +351,11 @@ func _on_sub_menu_opened() -> void:
 		_nav.set_enabled(false)
 	if sub_menu == null:
 		return
+	# The open sub-menu is the modal in focus: clicks and controller input can
+	# never reach the main menu behind it until it is dismissed.
+	_modal_sub_menu = sub_menu as Control
+	if _modal_sub_menu != null:
+		UiModal.push(_modal_sub_menu)
 	# Template windows (Options, Credits) get the same controller ring; the
 	# map picker, mods and replays screens bring their own MenuInput.
 	if sub_menu.has_method("close"):
@@ -359,9 +366,40 @@ func _on_sub_menu_opened() -> void:
 		_template_nav.on_back = Callable(self, "_close_template_sub_menu")
 		_template_nav.set_enabled(true)
 		_focus_first_template_control.call_deferred()
+		if _modal_sub_menu != null:
+			_fit_canvas_window.call_deferred(_modal_sub_menu)
+
+
+## Template windows (Options, Credits) reparent into a CanvasLayer that ignores
+## the scaled menu transform. Move them back to top-left anchors, scale them by
+## UiScale.FACTOR and center the scaled window in the visible viewport.
+func _fit_canvas_window(win: Control) -> void:
+	for i in 30:
+		await get_tree().process_frame
+		if not is_instance_valid(win):
+			return
+		if win.get_parent() is CanvasLayer:
+			break
+	if not is_instance_valid(win) or not (win.get_parent() is CanvasLayer):
+		return
+	var logical := win.size
+	win.anchor_left = 0.0
+	win.anchor_top = 0.0
+	win.anchor_right = 0.0
+	win.anchor_bottom = 0.0
+	win.offset_left = 0.0
+	win.offset_top = 0.0
+	win.offset_right = logical.x
+	win.offset_bottom = logical.y
+	win.scale = Vector2(UiScale.FACTOR, UiScale.FACTOR)
+	var vp := get_viewport().get_visible_rect().size
+	win.position = (vp - logical * UiScale.FACTOR) * 0.5
 
 
 func _on_sub_menu_closed() -> void:
+	if _modal_sub_menu != null:
+		UiModal.pop(_modal_sub_menu)
+		_modal_sub_menu = null
 	if _template_nav != null and is_instance_valid(_template_nav):
 		_template_nav.queue_free()
 	_template_nav = null

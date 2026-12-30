@@ -1,8 +1,7 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://dy57me00uxmae"]
 
-[ext_resource type="Script" path="res://scripts/cover.gd" id="1_x7mfr"]
-[ext_resource type="PackedScene" path="res://ent/ffa_spawn.tscn" id="2_2337y"]
-[ext_resource type="Script" path="res://ent/ffa_spawn.gd" id="3_50mgq"]
+[ext_resource type="Script" uid="uid://c5kgotvxnxhjv" path="res://scripts/cover.gd" id="1_x7mfr"]
+[ext_resource type="PackedScene" uid="uid://dkun301kplyrb" path="res://ent/ffa_spawn.tscn" id="2_2337y"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_21o1g"]
 size = Vector3(72, 1, 72)
@@ -2989,34 +2988,26 @@ kind = 2
 
 [node name="Entities" type="Node3D" parent="." unique_id=1235667288]
 
-[node name="FfaSpawn1" type="Area3D" parent="Entities" unique_id=1057286119 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn1" parent="Entities" unique_id=1057286119 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 8)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn2" type="Area3D" parent="Entities" unique_id=976374523 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn2" parent="Entities" unique_id=976374523 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -9)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn3" type="Area3D" parent="Entities" unique_id=1946164870 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn3" parent="Entities" unique_id=1946164870 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 0, -9)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn4" type="Area3D" parent="Entities" unique_id=145533905 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn4" parent="Entities" unique_id=145533905 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9, 0, -9)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn5" type="Area3D" parent="Entities" unique_id=1748266689 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn5" parent="Entities" unique_id=1748266689 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13, 0, 0)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn6" type="Area3D" parent="Entities" unique_id=416535412 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn6" parent="Entities" unique_id=416535412 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13, 0, 0)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn7" type="Area3D" parent="Entities" unique_id=1067098560 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn7" parent="Entities" unique_id=1067098560 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 0, 9)
-script = ExtResource("3_50mgq")
 
-[node name="FfaSpawn8" type="Area3D" parent="Entities" unique_id=21122359 instance=ExtResource("2_2337y")]
+[node name="FfaSpawn8" parent="Entities" unique_id=21122359 instance=ExtResource("2_2337y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9, 0, 9)
-script = ExtResource("3_50mgq")

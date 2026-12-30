@@ -6,7 +6,7 @@
 #   shots_dir  optional folder; when set, the client runs windowed (DISPLAY)
 #              and saves screenshots of the multiplayer match there.
 set -u
-GODOT="${GODOT:-/home/f1dg3t/.apps/Godot/Godot_v4.7.2-stable_linux.x86_64}"
+GODOT="${GODOT:-/home/f1dg3t/.apps/Godot/Godot_v4.8-stable_linux.x86_64}"
 SHOTS="${1:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="${TMPDIR:-/tmp}"

@@ -1,9 +1,9 @@
 [gd_scene format=3 uid="uid://5uq61ruk3fdu"]
 
-[ext_resource type="PackedScene" path="res://addons/maaacks_menus_template/base/nodes/windows/popup_window_panel.tscn" id="1_hkns2"]
-[ext_resource type="Script" path="res://menuExamples/scenes/windows/pause_menu.gd" id="2_maerk"]
-[ext_resource type="PackedScene" path="res://menuExamples/scenes/windows/pause_menu_options_window.tscn" id="3_wyodg"]
-[ext_resource type="PackedScene" path="res://addons/maaacks_menus_template/base/nodes/windows/confirmation_popup_window_panel.tscn" id="4_m0bpv"]
+[ext_resource type="PackedScene" uid="uid://6gdbfi0172ji" path="res://addons/maaacks_menus_template/base/nodes/windows/popup_window_panel.tscn" id="1_hkns2"]
+[ext_resource type="Script" uid="uid://vwf48ug871oh" path="res://menuExamples/scenes/windows/pause_menu.gd" id="2_maerk"]
+[ext_resource type="PackedScene" uid="uid://kgdwgqbjqati" path="res://menuExamples/scenes/windows/pause_menu_options_window.tscn" id="3_wyodg"]
+[ext_resource type="PackedScene" uid="uid://cwt4p3bufkke5" path="res://addons/maaacks_menus_template/base/nodes/windows/confirmation_popup_window_panel.tscn" id="4_m0bpv"]
 
 [node name="PauseMenu" unique_id=156357199 instance=ExtResource("1_hkns2")]
 process_mode = 3

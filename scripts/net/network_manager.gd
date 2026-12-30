@@ -353,7 +353,7 @@ func start_match() -> void:
 	if _start_busy or not is_host or not in_lobby or players.size() < 2:
 		return
 	mode_id = _valid_mode(map_id, mode_id)
-	if not GameMaps.is_mod(map_id):
+	if mode_id == GameModes.COOP or not GameMaps.is_mod(map_id):
 		_launch_match()
 		return
 	if OS.has_feature("web"):
@@ -448,6 +448,24 @@ func client_return_to_lobby() -> void:
 	if is_host or not in_match:
 		return
 	_enter_lobby_after_match()
+
+
+## Client: the PLAY AGAIN button on the result screen asks the host to return
+## everyone to the lobby now instead of waiting for the recap timer.
+func request_return_to_lobby() -> void:
+	if is_host or not in_match:
+		return
+	rpc_id(1, "host_request_return_to_lobby")
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func host_request_return_to_lobby() -> void:
+	if not is_host or not in_match:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if id <= 1:
+		return
+	return_to_lobby()
 
 
 func _enter_lobby_after_match() -> void:

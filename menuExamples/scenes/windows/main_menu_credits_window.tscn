@@ -1,19 +1,21 @@
 [gd_scene format=3 uid="uid://c3ge3pkhr4xq2"]
 
-[ext_resource type="PackedScene" path="res://addons/maaacks_menus_template/base/nodes/windows/popup_window_scene_container.tscn" id="1_js876"]
-[ext_resource type="Script" path="res://menuExamples/scenes/windows/main_menu_credits_window.gd" id="2_224cy"]
-[ext_resource type="PackedScene" path="res://menuExamples/scenes/credits/scrollable_credits.tscn" id="3_f6s7q"]
+[ext_resource type="PackedScene" uid="uid://crndfbb22ri4s" path="res://addons/maaacks_menus_template/base/nodes/windows/popup_window_scene_container.tscn" id="1_js876"]
+[ext_resource type="Script" uid="uid://fkkqgegwut1i" path="res://menuExamples/scenes/windows/main_menu_credits_window.gd" id="2_224cy"]
+[ext_resource type="PackedScene" uid="uid://ccs5qjc1yiw47" path="res://menuExamples/scenes/credits/scrollable_credits.tscn" id="3_f6s7q"]
 
 [node name="MainMenuCreditsWindow" unique_id=1453761674 instance=ExtResource("1_js876")]
-anchors_preset = 15
-anchor_left = 0.0
-anchor_top = 0.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = 0.0
-offset_top = 0.0
-offset_right = 0.0
-offset_bottom = 0.0
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -520.0
+offset_top = -320.0
+offset_right = 520.0
+offset_bottom = 320.0
+grow_horizontal = 2
+grow_vertical = 2
 script = ExtResource("2_224cy")
 packed_scene = ExtResource("3_f6s7q")
 

@@ -1,9 +1,9 @@
 [gd_scene format=3 uid="uid://cbw4dwq7bp73m"]
 
-[ext_resource type="PackedScene" path="res://addons/maaacks_menus_template/base/nodes/menus/main_menu/main_menu.tscn" id="1_i1fmk"]
-[ext_resource type="Script" path="res://menuExamples/scenes/menus/main_menu/main_menu.gd" id="2_ab5rc"]
-[ext_resource type="PackedScene" path="res://menuExamples/scenes/windows/main_menu_options_window.tscn" id="3_4wdtm"]
-[ext_resource type="PackedScene" path="res://menuExamples/scenes/windows/main_menu_credits_window.tscn" id="4_8rpu0"]
+[ext_resource type="PackedScene" uid="uid://c6k5nnpbypshi" path="res://addons/maaacks_menus_template/base/nodes/menus/main_menu/main_menu.tscn" id="1_i1fmk"]
+[ext_resource type="Script" uid="uid://iy5p4q3w84ti" path="res://menuExamples/scenes/menus/main_menu/main_menu.gd" id="2_ab5rc"]
+[ext_resource type="PackedScene" uid="uid://l186ummfft45" path="res://menuExamples/scenes/windows/main_menu_options_window.tscn" id="3_4wdtm"]
+[ext_resource type="PackedScene" uid="uid://c3ge3pkhr4xq2" path="res://menuExamples/scenes/windows/main_menu_credits_window.tscn" id="4_8rpu0"]
 
 [node name="MainMenu" unique_id=869232425 instance=ExtResource("1_i1fmk")]
 script = ExtResource("2_ab5rc")

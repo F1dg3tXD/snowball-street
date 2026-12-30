@@ -10,9 +10,21 @@ extends Node3D
 ##
 ## Solo Tutorial: guided steps in the Training Yard map (TutorialDirector):
 ## move, jump, cover, throw, aim, homing shot and lob against a training dummy
-## that takes any hit and never goes down.
+## that takes any hit and never goes down. Coach Frost teaches each step with
+## a speech bubble that shows the button icons for that step.
+##
+## Solo Santa Hunt: the merged roguelike run + story on a generated
+## neighborhood, played alone. Each run rolls a random local seed and locks
+## Santa's hideout to Snowball Mall. "The Stolen Charity Fund" runs on top of
+## the gated run: neighbors give clues through Dialogue Manager balloons with
+## speech bubbles, then the kid confronts and fights the Mall Santa at his
+## mall grotto (StoryDirector) for the charity fund ending. Online co-op uses
+## the same gated run without the story director.
 ## Replays and the Play of the Game recap exist for multiplayer matches only;
-## a solo game over just shows the result screen, where Start plays again.
+## a solo game over just shows the result screen, where Start or the PLAY
+## AGAIN button plays again and MAIN MENU goes back to the main menu. Every
+## end state (game over, tutorial complete, story ending, Santa Hunt win and
+## the multiplayer result) shows those two buttons.
 ##
 ## Multiplayer (Game.mode == MULTIPLAYER): top-down player-vs-player snowball
 ## match on a finite arena scene. Modes (GameModes): ffa, tdm, koth, ctf.
@@ -25,15 +37,28 @@ enum GameState { PLAYING, GAME_OVER }
 
 const ENEMY_CAP := 10
 const START_Z := 4.0
-const MP_RESPAWN_TIME := 2.6
+const MP_RESPAWN_TIME := 10.0
 const MP_STATE_INTERVAL := 0.05
 const MP_READY_TIMEOUT := 3.0
 const MP_SCOREBOARD_INTERVAL := 0.25
 ## Replay / Play of the Game flow.
 const POTG_DELAY := 1.8
 const POTG_HOST_WAIT := 1.4
-const POTG_RETURN_DELAY := 1.6
-const POTG_RETURN_SKIP_DELAY := 0.9
+## After the Play of the Game the host waits this long on the result screen
+## (with a countdown) for PLAY AGAIN or MAIN MENU before returning everyone
+## to the lobby automatically.
+const RESULT_LOBBY_RETURN_DELAY := 20.0
+## Versus rounds: first to this many round wins takes the match. The round
+## losers pick a modifier card after each round; the winners get nothing.
+const ROUNDS_TO_WIN := GameModes.ROUNDS_TO_WIN
+const ROUND_TARGET_FFA := 3
+const ROUND_TARGET_TDM := 8
+const ROUND_TARGET_KOTH := 10
+const ROUND_TARGET_CTF := 1
+## Co-op Santa Hunt.
+const COOP_WAVES := 3
+const COOP_SNAP_INTERVAL := 0.085
+const COOP_WIN_DELAY := 2.6
 ## Rival kids arrive in waves. The next wave begins only after every enemy of
 ## the current wave is gone (knocked out, or left behind in the streamed lane).
 const ARENA_ENEMY_CAP := 12
@@ -58,6 +83,17 @@ var is_arena := false
 var is_tutorial := false
 ## True in team modes (TDM and CTF).
 var is_team_mode := false
+## Santa Hunt mode (multiplayer co-op or solo), generated neighborhood, mall Santa.
+var is_coop := false
+## True in solo Santa Hunt (Santa Hunt without multiplayer): the run also runs
+## the full StoryDirector story (witnesses, clues, confrontation, ending).
+var is_story := false
+var neighborhood: Neighborhood = null
+var santa: SantaBoss = null
+var upgrade_overlay: UpgradeOverlay = null
+var shop_overlay: ShopOverlay = null
+var _death_overlay: DeathReplayOverlay = null
+var _victory_cinematic: VictoryCinematic = null
 var my_peer_id := 1
 var my_team := GameModes.TEAM_NONE
 var player: Player
@@ -133,6 +169,64 @@ var _return_timer := -1.0
 var _lobby_returning := false
 var _mobile_controls: MobileControls = null
 var _tutorial: TutorialDirector = null
+var _story: StoryDirector = null
+
+# Roguelike upgrades (solo / co-op).
+var _upgrade_pick_pending := false
+var _wave_cleared_offered := false
+# Versus rounds + modifier cards.
+var _round_number := 1
+var _round_active := true
+var _round_wins: Dictionary = {}
+var _team_round_wins: Dictionary = {TEAM_RED: 0, TEAM_BLUE: 0}
+var _round_waiting_cards := false
+var _round_losers: Array[int] = []
+var _round_picks: Dictionary = {}
+var _round_pick_timeout := 0.0
+# Co-op state.
+var _coop_phase := "wave"
+var _coop_seed := 0
+var _coop_seed_ready := false
+var _coop_enemy_next_id := 1
+var _coop_wave_spawned := 0
+## Plot wave progress: which rival wave of the active district plot runs now
+## and how many waves the plot has in total (clearing it drops that many keys).
+var _coop_district_wave := 1
+var _coop_district_wave_total := 1
+var _coop_views: Dictionary = {}
+var _coop_santa_view: SantaBoss = null
+var _coop_snap_timer := 0.0
+var _coop_waiting_picks := false
+var _coop_picks_done: Dictionary = {}
+var _coop_pick_timeout := 0.0
+var _coop_santa_hits := 0
+var _coop_win_pending := false
+var _coop_win_timer := 0.0
+var _coop_win_scores: Dictionary = {}
+var _coop_mvp := -1
+var _coop_win_sent := false
+var _coop_ended := false
+
+# Gated roguelike neighborhood run (Santa Hunt solo/co-op and Story Mode).
+var _keys := 0
+var _district_state: Dictionary = {}
+var _active_district := "a0"
+var _hideout_id := "mall"
+var _hideout_revealed := false
+var _key_pickups: Array[KeyPickup] = []
+var _cops: Array[MallCop] = []
+var _cops_active := false
+var _checkpoint_house := -1
+var _mall_doors: MallDoors = null
+var _money := 0
+var _money_pickups: Array[MoneyPickup] = []
+var _shop_offers: Array[String] = []
+var _shop_prices: Array[int] = []
+var _shop_sold: Array[bool] = []
+var _day_night: DayNightSky = null
+## True while the A press that skipped the solo respawn countdown is held, so
+## it cannot also open a gate or start a story talk on respawn.
+var _a_swallowed_until_release := false
 
 @onready var _camera_node: FollowCamera = $MainCamera
 @onready var _world_root: Node3D = $World
@@ -168,6 +262,8 @@ func _ready() -> void:
 	is_tutorial = not is_multiplayer and game_mode == GameModes.TUTORIAL
 	is_arena = not is_multiplayer and (game_mode == GameModes.ARENA or is_tutorial)
 	is_team_mode = GameModes.is_team_mode(game_mode)
+	is_coop = game_mode == GameModes.COOP
+	is_story = is_coop and not is_multiplayer
 
 	_setup_environment()
 	_create_snow_emitter()
@@ -182,11 +278,24 @@ func _ready() -> void:
 	add_child(pause_menu)
 	pause_menu.closed.connect(_on_pause_closed)
 	pause_menu.restart_requested.connect(_on_pause_restart)
-	pause_menu.main_menu_requested.connect(_on_pause_main_menu)
+	pause_menu.main_menu_requested.connect(_leave_to_main_menu)
 	pause_menu.quit_requested.connect(_quit_gracefully)
+	# Result screen buttons: PLAY AGAIN restarts solo / returns a multiplayer
+	# match to the lobby; MAIN MENU leaves to the main menu (leaving any
+	# multiplayer session first, like the pause menu's Leave Match button).
+	hud.play_again_requested.connect(_on_result_play_again)
+	hud.menu_requested.connect(_leave_to_main_menu)
 
 	if _uses_arena_scene():
 		_load_arena_scene()
+	elif is_coop:
+		# The host's seed makes every peer build the same neighborhood. Clients
+		# start on a placeholder and rebuild as soon as the seed arrives. Solo
+		# Santa Hunt rolls a fresh local seed for every run.
+		if my_peer_id == 1:
+			_coop_seed = absi(_rng.randi()) % 900000 + 1
+			_coop_seed_ready = true
+		_setup_neighborhood(_coop_seed)
 	else:
 		world = StreetWorld.new()
 		world.name = "Street"
@@ -195,16 +304,28 @@ func _ready() -> void:
 		world.cover_destroyed.connect(_on_cover_destroyed)
 		world.reset_stream()
 
+	upgrade_overlay = UpgradeOverlay.new()
+	upgrade_overlay.name = "UpgradeOverlay"
+	add_child(upgrade_overlay)
+	upgrade_overlay.card_chosen.connect(_on_upgrade_chosen)
+
+	shop_overlay = ShopOverlay.new()
+	shop_overlay.name = "ShopOverlay"
+	add_child(shop_overlay)
+	shop_overlay.buy_requested.connect(_on_shop_buy)
+	shop_overlay.closed.connect(_on_shop_closed)
+
 	player = Player.new()
 	player.name = "Player"
 	_actors_root.add_child(player)
 	player.reset_state()
-	player.lane_bounds = not _uses_arena_scene()
+	player.lane_bounds = not _uses_arena_scene() and not is_coop
 	# Solo and multiplayer both use the over-the-shoulder aim camera.
 	player.aim_camera = camera
-	# Solo: hits grant brief invulnerability. Multiplayer: only respawn
-	# (spawn protection) is invulnerable.
-	player.hit_grants_invuln = not is_multiplayer
+	# Solo Infinite/Arena/Tutorial: hits grant brief invulnerability.
+	# Multiplayer and Santa Hunt (solo or co-op): only respawn (spawn
+	# protection) is invulnerable.
+	player.hit_grants_invuln = not is_multiplayer and not is_coop
 	player.set_active(true)
 	player.throw_requested.connect(_on_player_throw)
 	player.aiming_changed.connect(_on_player_aiming_changed)
@@ -213,11 +334,16 @@ func _ready() -> void:
 	player.crouched_changed.connect(_on_player_crouched)
 	player.hit_taken.connect(_on_player_hit)
 	player.cover_changed.connect(_on_player_cover_changed)
+	player.dashed.connect(_on_player_dashed)
+	player.shield_changed.connect(_on_player_shield_changed)
+	player.shield_broken.connect(_on_player_shield_broken)
 
 	camera.target = player
 	camera.set_aiming(false, player.facing)
 	if is_arena:
 		_place_player_in_arena()
+	elif is_coop and not is_multiplayer:
+		_setup_solo_coop_record()
 	else:
 		camera.snap_to(player.global_position)
 
@@ -230,14 +356,18 @@ func _ready() -> void:
 		mode_title = "TUTORIAL"
 	if is_multiplayer:
 		mode_title = GameModes.short_name(game_mode)
-	hud.set_mode(is_multiplayer, GameMaps.display_name(map_id), 1, mode_title)
-	hud.set_hearts(Player.MAX_HEARTS)
+	if is_coop:
+		mode_title = "CO-OP SANTA HUNT" if is_multiplayer else "SANTA HUNT"
+	hud.set_mode(is_multiplayer, _match_map_label(), 1, mode_title)
+	hud.set_hearts(player.hearts, player.max_hearts)
 	hud.set_wave(1)
 	hud.set_score(0, 0, 0)
 	hud.set_cover(false)
+	hud.set_money(0)
+	hud.set_shield("", 0, 0, 0.0)
 	muted = AudioServer.is_bus_mute(0)
 	hud.set_muted(muted)
-	hud.set_homing(0.0, Player.HOMING_COOLDOWN, true)
+	hud.set_homing(0.0, player.homing_cooldown_total(), true)
 	hud.show_playing()
 	_reset_run_values()
 	audio.play("start")
@@ -248,6 +378,8 @@ func _ready() -> void:
 			hud.set_score(0, 0, 0.0, _arena_info())
 		if is_tutorial:
 			_begin_tutorial()
+		elif is_coop:
+			_setup_solo_coop()
 		else:
 			hud.show_wave_banner(1)
 	# Touch controls only on mobile / touchscreen web builds, only while playing.
@@ -276,7 +408,7 @@ func _resolve_mode(game: Node) -> void:
 		game_mode = GameModes.normalize(requested, false)
 		if not GameMaps.supports_mode(map_id, game_mode):
 			game_mode = GameModes.ARENA
-			for candidate: String in [GameModes.INFINITE, GameModes.ARENA, GameModes.TUTORIAL]:
+			for candidate: String in [GameModes.INFINITE, GameModes.ARENA, GameModes.TUTORIAL, GameModes.COOP]:
 				if GameMaps.supports_mode(map_id, candidate):
 					game_mode = candidate
 					break
@@ -285,7 +417,17 @@ func _resolve_mode(game: Node) -> void:
 ## Multiplayer, solo Arena Survival and the Tutorial play on the map's arena
 ## scene. Only solo Infinite Run uses the streamed street.
 func _uses_arena_scene() -> bool:
+	if game_mode == GameModes.COOP:
+		return false
 	return is_multiplayer or game_mode == GameModes.ARENA or game_mode == GameModes.TUTORIAL
+
+
+## Name shown on the HUD map chip. Co-op has no map scene: it builds its own
+## neighborhood, so it always plays on Snowball Street.
+func _match_map_label() -> String:
+	if is_coop:
+		return "Snowball Street"
+	return GameMaps.display_name(map_id)
 
 
 func _session() -> Node:
@@ -333,54 +475,86 @@ func _reset_run_values() -> void:
 	hill_points = 0.0
 	carrying = -1
 	_team_captures = {TEAM_RED: 0, TEAM_BLUE: 0}
+	_upgrade_pick_pending = false
+	_wave_cleared_offered = false
+	_round_number = 1
+	_round_active = true
+	_round_wins = {}
+	_team_round_wins = {TEAM_RED: 0, TEAM_BLUE: 0}
+	_round_waiting_cards = false
+	_round_losers.clear()
+	_round_picks.clear()
+	_round_pick_timeout = 0.0
+	_coop_phase = "wave"
+	_coop_enemy_next_id = 1
+	_coop_wave_spawned = 0
+	_coop_district_wave = 1
+	_coop_district_wave_total = 1
+	_coop_views.clear()
+	_coop_santa_view = null
+	_coop_snap_timer = 0.0
+	_coop_waiting_picks = false
+	_coop_picks_done.clear()
+	_coop_pick_timeout = 0.0
+	_coop_santa_hits = 0
+	_coop_win_pending = false
+	_coop_win_timer = 0.0
+	_coop_win_scores.clear()
+	_coop_mvp = -1
+	_coop_win_sent = false
+	_coop_ended = false
+	_keys = 0
+	_district_state.clear()
+	_active_district = "a0"
+	_hideout_revealed = false
+	_key_pickups.clear()
+	_cops.clear()
+	_cops_active = false
+	_checkpoint_house = -1
+	_mall_doors = null
+	_money = 0
+	_money_pickups.clear()
+	_shop_offers.clear()
+	_shop_prices.clear()
+	_shop_sold.clear()
+	if shop_overlay != null and shop_overlay.is_open():
+		shop_overlay.close()
 
 
 func _setup_environment() -> void:
 	_env_config = GameMaps.get_map(map_id)
-	var cfg := _env_config
-	var env_node := WorldEnvironment.new()
-	env_node.name = "Environment"
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = GameMaps.color_of(cfg, "sky_top", Color("5aa9ff"))
-	sky_mat.sky_horizon_color = GameMaps.color_of(cfg, "sky_horizon", Color("d7edff"))
-	sky_mat.ground_horizon_color = GameMaps.color_of(cfg, "ground_horizon", Color("eef6ff"))
-	sky_mat.ground_bottom_color = GameMaps.color_of(cfg, "ground_bottom", Color("dbe9fb"))
-	sky.sky_material = sky_mat
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = GameMaps.color_of(cfg, "ambient", Color(0.78, 0.87, 1.0))
-	env.ambient_light_energy = GameMaps.float_of(cfg, "ambient_energy", 0.72)
-	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.fog_enabled = true
-	env.fog_light_color = GameMaps.color_of(cfg, "fog", Color(0.84, 0.93, 1.0))
-	env.fog_density = GameMaps.float_of(cfg, "fog_density", 0.006)
-	env.fog_sky_affect = 0.2
-	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.03
-	env.adjustment_saturation = 1.1
-	env_node.environment = env
-	add_child(env_node)
+	# GunSword's day/night shader sky replaces the flat ProceduralSky: sun,
+	# moon, stars, clouds, ambient light and fog all follow one 4-minute day.
+	_day_night = DayNightSky.new()
+	_day_night.name = "DayNightSky"
+	# Build with the map config before _ready runs; setup() skips a rebuild.
+	_day_night.setup(_env_config)
+	_day_night.night_changed.connect(_on_night_changed)
+	add_child(_day_night)
+	_apply_low_end_defaults()
 
-	var sun := DirectionalLight3D.new()
-	sun.name = "Sun"
-	sun.rotation_degrees = Vector3(-58.0, -35.0, 0.0)
-	sun.light_color = GameMaps.color_of(cfg, "sun_color", Color(1.0, 0.96, 0.88))
-	sun.light_energy = GameMaps.float_of(cfg, "sun_energy", 1.25)
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 95.0
-	sun.shadow_bias = 0.05
-	sun.shadow_normal_bias = 1.3
-	sun.light_angular_distance = 1.6
-	add_child(sun)
+
+## Day/night crossed the line: switch the neighborhood street lamps on or off.
+func _on_night_changed(night: bool) -> void:
+	if neighborhood != null and is_instance_valid(neighborhood):
+		neighborhood.set_night(night)
+
+
+## Low-end target (Android emulation on a Chromebook, Raspberry Pi 400): the
+## project switches mobile devices to the Compatibility renderer; here we also
+## drop MSAA on phones. Snow particle counts and shadow ranges are lowered too.
+func _apply_low_end_defaults() -> void:
+	if not OS.has_feature("mobile"):
+		return
+	var vp := get_viewport()
+	if vp != null:
+		vp.msaa_3d = Viewport.MSAA_DISABLED
 
 
 func _create_snow_emitter() -> void:
 	snow_emitter = CPUParticles3D.new()
 	snow_emitter.name = "FallingSnow"
-	snow_emitter.amount = 280
+	snow_emitter.amount = 150 if OS.has_feature("mobile") else 280
 	snow_emitter.lifetime = 6.5
 	snow_emitter.preprocess = 6.5
 	snow_emitter.emitting = true
@@ -422,9 +596,13 @@ func _process(delta: float) -> void:
 			_update_multiplayer(delta)
 		else:
 			_update_playing(delta)
+		if is_coop and player != null and not downed and not get_tree().paused:
+			_update_save_checkpoint()
+		if is_coop and player != null:
+			_update_roof_reveal()
 
 	if state == GameState.PLAYING and player != null:
-		hud.set_homing(player.homing_cooldown, Player.HOMING_COOLDOWN, player.homing_cooldown <= 0.0)
+		hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
 
 	_update_replay_recording(delta)
 	_update_potg_flow(delta)
@@ -434,15 +612,16 @@ func _process(delta: float) -> void:
 		# switch to result mode, which draws only START so the player can never
 		# get stuck without buttons.
 		var paused := pause_menu.is_open()
-		var pad_live := state == GameState.PLAYING and not match_over and not paused and _potg_overlay == null
-		var on_result := (state == GameState.GAME_OVER or (is_multiplayer and match_over)) and not paused and _potg_overlay == null
+		var cinema_open := _victory_cinematic != null
+		var pad_live := state == GameState.PLAYING and not match_over and not paused and _potg_overlay == null and not cinema_open
+		var on_result := (state == GameState.GAME_OVER or match_over) and not paused and _potg_overlay == null and not cinema_open
 		_mobile_controls.set_active(pad_live or on_result, on_result and not pad_live)
 
 
 func _update_snow_position() -> void:
 	if snow_emitter == null or player == null:
 		return
-	if _uses_arena_scene():
+	if _uses_arena_scene() or is_coop:
 		snow_emitter.global_position = Vector3(player.global_position.x, 12.0, player.global_position.z)
 		return
 	snow_emitter.global_position = Vector3(player.global_position.x * 0.4, 10.5, player.global_position.z - 4.0)
@@ -476,11 +655,17 @@ func _load_arena_scene() -> void:
 		return
 	arena.name = "Arena"
 	_world_root.add_child(arena)
+	# Houses saved in map scenes get a box occluder too (occlusion culling).
+	for house_node: Node in arena.find_children("House*", "Node3D", true, false):
+		MapProps.add_house_occluder(house_node as Node3D)
 	_collect_map_entities()
 	for node: Node in get_tree().get_nodes_in_group("cover"):
 		var cover := node as Cover
 		if cover != null and cover.is_inside_tree() and not cover.destroyed.is_connected(_on_cover_destroyed):
 			cover.destroyed.connect(_on_cover_destroyed)
+		var prop := node as PhysicsProp
+		if prop != null and prop.is_inside_tree() and not prop.broken.is_connected(_on_prop_broken):
+			prop.broken.connect(_on_prop_broken)
 
 
 func _collect_map_entities() -> void:
@@ -534,6 +719,12 @@ func _place_player_in_arena() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and (event as InputEventKey).echo:
 		return
+	# Solo Santa Hunt downed: A, Enter or pad Start skips the respawn countdown
+	# (the HUD hint says A / ENTER: SKIP) instead of opening the pause menu.
+	if _can_skip_solo_respawn() and (event.is_action_pressed("start") or event.is_action_pressed("ui_accept") or event.is_action_pressed("button_a")):
+		skip_solo_respawn()
+		get_viewport().set_input_as_handled()
+		return
 	if not event.is_action_pressed("start"):
 		return
 	if pause_menu.is_open():
@@ -541,19 +732,63 @@ func _unhandled_input(event: InputEvent) -> void:
 		# and pad A (ui_accept) themselves, and PauseMenu closes on Escape or
 		# gamepad Start. Main must not also react to Enter here.
 		return
+	# A modal screen in focus (card picker, replay, cinematic, sub-menu...) keeps
+	# Start and Select to itself until it is dismissed.
+	if UiModal.any():
+		return
 	_on_start_pressed()
 	get_viewport().set_input_as_handled()
 
 
 func _on_start_pressed() -> void:
-	if state == GameState.GAME_OVER:
+	if UiModal.any():
+		return
+	if state == GameState.GAME_OVER or (not is_multiplayer and match_over):
 		_start_new_game()
 		return
 	if state == GameState.PLAYING:
 		_open_pause_menu()
 
 
+## PLAY AGAIN button on the result overlay. Solo runs restart at once. In a
+## multiplayer match the host returns everyone to the lobby right away and a
+## client asks the host to do the same; with no live session (local test) the
+## match scene reloads.
+func _on_result_play_again() -> void:
+	if is_multiplayer:
+		if not match_over or _lobby_returning:
+			return
+		var net := _net()
+		if net != null and bool(net.get("in_match")):
+			if bool(net.get("is_host")):
+				_request_return_to_lobby()
+			else:
+				net.call("request_return_to_lobby")
+		else:
+			_restart_local_multiplayer_match()
+		return
+	if state == GameState.GAME_OVER or match_over:
+		_start_new_game()
+
+
+## Offline / single-peer multiplayer result (no network session): load the
+## same match again for a fresh round.
+func _restart_local_multiplayer_match() -> void:
+	get_tree().paused = false
+	_cancel_potg_flow()
+	_close_death_replay()
+	if upgrade_overlay != null and upgrade_overlay.is_open():
+		upgrade_overlay.close()
+	if shop_overlay != null and shop_overlay.is_open():
+		shop_overlay.close()
+	if pause_menu.is_open():
+		pause_menu.close()
+	get_tree().reload_current_scene()
+
+
 func _open_pause_menu() -> void:
+	if UiModal.any():
+		return
 	if is_multiplayer:
 		# The match keeps running for everyone; the local kid just stops and
 		# gives up the hill and any carried flag, so a paused kid cannot block
@@ -581,6 +816,9 @@ func _on_pause_closed() -> void:
 		if state != GameState.GAME_OVER:
 			get_tree().paused = false
 		hud.set_cover(player.is_protected())
+	# Closing the pause menu on a result screen gives focus back to PLAY AGAIN.
+	if hud != null and hud.is_result_visible():
+		hud.focus_result_default()
 
 
 func _on_pause_restart() -> void:
@@ -590,7 +828,9 @@ func _on_pause_restart() -> void:
 	_start_new_game()
 
 
-func _on_pause_main_menu() -> void:
+## Main menu button (pause menu Main Menu / Leave Match and the result
+## screen's MAIN MENU): a multiplayer session is left first.
+func _leave_to_main_menu() -> void:
 	_force_close_pause()
 	if is_multiplayer:
 		var net := _net()
@@ -611,6 +851,8 @@ func _force_close_pause() -> void:
 
 func _on_select_pressed() -> void:
 	if state != GameState.PLAYING or pause_menu.is_open():
+		return
+	if UiModal.any():
 		return
 	if is_multiplayer:
 		_set_scoreboard(not scoreboard_visible)
@@ -634,15 +876,33 @@ func _start_new_game() -> void:
 		return
 	get_tree().paused = false
 	_cancel_potg_flow()
+	_close_death_replay()
+	if upgrade_overlay != null and upgrade_overlay.is_open():
+		upgrade_overlay.close()
 	if pause_menu.is_open():
 		pause_menu.close()
+	if _story != null and is_instance_valid(_story):
+		_story.queue_free()
+		_story = null
 	_clear_transient_actors()
+	santa = null
 	enemies.clear()
 	snowballs.clear()
 	player.reset_state()
+	player.reset_upgrades()
+	if not is_coop:
+		player.surface_provider = Callable()
 	if _uses_arena_scene():
 		_load_arena_scene()
 		_place_player_in_arena()
+	elif is_coop:
+		# Every solo Santa Hunt run rolls a fresh neighborhood seed.
+		_coop_seed = absi(_rng.randi()) % 900000 + 1
+		_coop_seed_ready = true
+		_setup_neighborhood(_coop_seed)
+		_setup_solo_coop_record()
+		camera.set_aiming(false, player.facing)
+		camera.snap_to(player.global_position)
 	else:
 		world.reset_stream()
 		camera.set_aiming(false, player.facing)
@@ -655,17 +915,19 @@ func _start_new_game() -> void:
 	muted = AudioServer.is_bus_mute(0)
 	hud.show_playing()
 	hud.set_muted(muted)
-	hud.set_hearts(player.hearts)
+	hud.set_hearts(player.hearts, player.max_hearts)
 	hud.set_wave(wave)
 	if is_arena:
 		hud.set_score(0, 0, 0.0, _arena_info())
 	else:
 		hud.set_score(0, 0, 0)
 	hud.set_cover(false)
-	hud.set_homing(0.0, Player.HOMING_COOLDOWN, true)
+	hud.set_homing(0.0, player.homing_cooldown_total(), true)
 	audio.play("start")
 	if is_tutorial:
 		_begin_tutorial()
+	elif is_coop:
+		_setup_solo_coop()
 	else:
 		hud.show_wave_banner(1)
 	_begin_replay_recording()
@@ -693,6 +955,8 @@ func _trigger_game_over() -> void:
 	var details := ""
 	if is_arena:
 		details = "TIME %d s  •  KNOCKOUTS %d  •  WAVE %d" % [int(run_time), kos, wave]
+	elif is_story:
+		details = "THE STOLEN CHARITY FUND  •  MALL SANTA STILL AT LARGE"
 	audio.play("game_over")
 	# Solo runs never record a replay and have no Play of the Game recap: the
 	# result screen is the end state, and Start plays again right away.
@@ -711,6 +975,7 @@ func _trigger_tutorial_complete() -> void:
 	hud.set_result_prompt("PRESS START TO PLAY AGAIN")
 
 func _clear_transient_actors() -> void:
+	_money_pickups.clear()
 	for child in _actors_root.get_children():
 		if child == player:
 			continue
@@ -725,8 +990,12 @@ func _clear_transient_actors() -> void:
 # -- Solo playing loop --------------------------------------------------------
 
 func _update_playing(delta: float) -> void:
+	if is_coop:
+		_update_solo_coop(delta)
+		return
 	if not player.active:
 		return
+	_update_money_pickups()
 	if is_tutorial:
 		_update_tutorial(delta)
 		return
@@ -770,6 +1039,8 @@ func _wave_spawn_interval(wave_number: int) -> float:
 ## until every one of them is gone, then take a short break and start the next
 ## wave. The next wave never arrives while an earlier rival kid is still up.
 func _update_solo_wave(delta: float, arena: bool) -> void:
+	if _upgrade_pick_pending:
+		return
 	if _wave_break > 0.0:
 		_wave_break = maxf(0.0, _wave_break - delta)
 		if _wave_break <= 0.0:
@@ -777,10 +1048,17 @@ func _update_solo_wave(delta: float, arena: bool) -> void:
 		return
 	var size := _wave_size(wave)
 	if _wave_spawned >= size and enemies.is_empty():
-		_wave_break = ARENA_WAVE_BREAK if arena else INFINITE_WAVE_BREAK
-		hud.show_toast("WAVE %d CLEARED!" % wave, 1.5)
+		if not _wave_cleared_offered:
+			_wave_cleared_offered = true
+			# Roguelike upgrades: after every cleared wave (not in the tutorial)
+			# the run pauses on a pick-1-of-3 upgrade card screen.
+			if is_tutorial:
+				_wave_break = ARENA_WAVE_BREAK if arena else INFINITE_WAVE_BREAK
+				hud.show_toast("WAVE %d CLEARED!" % wave, 1.5)
+			else:
+				_offer_wave_upgrade()
 		return
-	if _wave_spawned >= size:
+	if _wave_cleared_offered or _wave_spawned >= size:
 		return
 	if arena:
 		_arena_spawn_timer -= delta
@@ -804,6 +1082,7 @@ func _begin_wave(wave_number: int) -> void:
 	wave = wave_number
 	_wave_spawned = 0
 	_wave_break = 0.0
+	_wave_cleared_offered = false
 	_spawn_timer = 0.6
 	_arena_spawn_timer = 0.6
 	hud.set_wave(wave)
@@ -817,6 +1096,44 @@ func _arena_info() -> String:
 	if is_tutorial:
 		return "TUTORIAL"
 	return "WAVE %d  •  %d s" % [wave, int(run_time)]
+
+
+## Solo roguelike pick: freeze the run and show three upgrade cards.
+func _offer_wave_upgrade() -> void:
+	if is_multiplayer or is_tutorial:
+		return
+	_apply_wave_clear_heal()
+	var offers := Upgrades.roll_wave_upgrades(_rng, player.cards, 3)
+	if offers.is_empty():
+		_wave_break = 0.8
+		return
+	_upgrade_pick_pending = true
+	player.set_active(false)
+	hud.set_cover(false)
+	get_tree().paused = true
+	upgrade_overlay.start_pick("WAVE %d CLEARED!" % wave, "Pick one upgrade for the next wave.", offers)
+
+
+## One handler for every modal card picker: solo/co-op wave upgrades and
+## versus round-loser modifier cards.
+func _on_upgrade_chosen(id: String) -> void:
+	if is_coop:
+		_coop_on_card_chosen(id)
+		return
+	if is_multiplayer:
+		_versus_on_card_chosen(id)
+		return
+	if not _upgrade_pick_pending:
+		return
+	_upgrade_pick_pending = false
+	get_tree().paused = false
+	player.apply_upgrade(id)
+	player.set_active(true)
+	hud.set_hearts(player.hearts, player.max_hearts)
+	hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
+	_wave_break = 0.9
+	audio.play("heart", 1.1)
+	hud.show_toast("UPGRADE: %s" % Upgrades.card_name(id), 1.9)
 
 
 ## Solo Tutorial: guided steps in the Training Yard. No waves, no timer.
@@ -994,12 +1311,20 @@ func _on_player_throw(direction: Vector3, mode_name: String, origin: Vector3) ->
 		else:
 			_on_mp_throw(my_peer_id, mode_name, origin, direction)
 		return
-	_spawn_snowball("player", mode_name, origin, direction, 14.0)
+	_spawn_snowball("player", mode_name, origin, direction, 14.0, 0, false, player.snowball_mods())
 	_play_throw_sound(mode_name)
 	if _tutorial != null:
 		# strafe_holding is still set while B is released: "aimed" + strafe = lob.
 		_tutorial.notify_throw(mode_name, player.strafe_holding)
 	_replay_add_event("throw", {"peer": my_peer_id, "v": origin, "v2": direction.normalized(), "mode": mode_name, "speed": _replay_throw_speed(mode_name)})
+
+
+func _on_player_dashed() -> void:
+	if state != GameState.PLAYING:
+		return
+	audio.play("jump", 1.5)
+	audio.play("throw", 1.4)
+	_spawn_puff(player.global_position + Vector3(0.0, 0.45, 0.0))
 
 
 func _on_player_homing_denied() -> void:
@@ -1035,12 +1360,21 @@ func _on_enemy_throw(origin: Vector3, target_pos: Vector3, speed: float) -> void
 	_replay_add_event("throw", {"peer": 0, "v": origin, "v2": vel.normalized(), "mode": "lob", "speed": vel.length()})
 
 
-func _spawn_snowball(team: String, mode_name: String, origin: Vector3, dir: Vector3, speed: float, owner_peer: int = 0, mp: bool = false) -> Snowball:
+func _spawn_snowball(team: String, mode_name: String, origin: Vector3, dir: Vector3, speed: float, owner_peer: int = 0, mp: bool = false, mods: Dictionary = {}) -> Snowball:
 	var ball := Snowball.new()
 	ball.name = "Snowball"
 	ball.team = team
 	ball.owner_peer = owner_peer
 	ball.is_multiplayer = mp
+	ball.coop_mode = is_coop
+	var is_player_ball := team == "player" or (is_coop and team.begins_with("p"))
+	var damage := int(mods.get("damage", 1))
+	var radius_scale := float(mods.get("radius_scale", 1.0))
+	var homing_big := is_player_ball and bool(mods.get("homing_big", false))
+	var homing_life_bonus := float(mods.get("homing_life_bonus", 0.0)) if is_player_ball else 0.0
+	var homing_turn_scale := float(mods.get("homing_turn_scale", 1.0)) if is_player_ball else 1.0
+	var all_homing := is_player_ball and bool(mods.get("all_homing", false))
+	ball.damage = maxi(1, damage)
 	match mode_name:
 		"homing":
 			ball.mode = Snowball.Mode.HOMING
@@ -1066,6 +1400,23 @@ func _spawn_snowball(team: String, mode_name: String, origin: Vector3, dir: Vect
 			ball.radius = 0.2
 			ball.speed = speed
 			ball.life = 2.6
+	ball.radius *= radius_scale
+	if all_homing and mode_name != "lob":
+		# ALL SNOWBALLS HOMING card: every throw chases the nearest rival.
+		ball.mode = Snowball.Mode.HOMING
+		ball.arc_gravity = 0.0
+		ball.speed = 14.0
+		ball.life = 3.6
+	if ball.mode == Snowball.Mode.HOMING and mode_name != "lob":
+		ball.life += homing_life_bonus
+		ball.homing_turn_scale = homing_turn_scale
+		if homing_big:
+			# BIG HOMING SNOWBALL: bigger, harder to dodge, +1 damage, longer.
+			# (Enemy lobs never turn into homing shots, so this is player-only.)
+			ball.radius *= 1.45
+			ball.life += 1.2
+			ball.homing_turn_scale *= 1.2
+			ball.damage += 1
 	ball.direction = dir.normalized()
 	ball.target_player = player
 	ball.position = origin
@@ -1103,11 +1454,263 @@ func _spawn_heart(pos: Vector3) -> HeartPickup:
 	if heart == null:
 		return null
 	heart.name = "HealthHeart"
-	heart.position = Vector3(pos.x, 0.0, pos.z)
+	heart.position = Vector3(pos.x, pos.y, pos.z)
 	_actors_root.add_child(heart)
 	heart.collected.connect(_on_heart_collected)
 	_replay_add_event("heart", {"peer": my_peer_id, "v": Vector3(pos.x, 0.0, pos.z)})
 	return heart
+
+
+## Rival money: coin pickups spawn where a rival kid is knocked out. Walk over
+## one to collect it. The Mall upgrade shop takes this money for cards.
+func _spawn_money(pos: Vector3, amount: int = -1) -> MoneyPickup:
+	var value := amount if amount > 0 else _rng.randi_range(2, 5)
+	var pickup := MoneyPickup.new()
+	pickup.setup(value)
+	pickup.position = Vector3(pos.x + _rng.randf_range(-0.35, 0.35), pos.y, pos.z + _rng.randf_range(-0.35, 0.35))
+	_actors_root.add_child(pickup)
+	_money_pickups.append(pickup)
+	return pickup
+
+
+func _money_collector_for(pos: Vector3) -> int:
+	if not downed and player != null and is_instance_valid(player) and player.active:
+		if Vector2(player.global_position.x - pos.x, player.global_position.z - pos.z).length() <= MoneyPickup.PICKUP_RANGE and absf(player.global_position.y - pos.y) <= 1.6:
+			return my_peer_id
+	if is_multiplayer:
+		for id: int in _sorted_peer_ids():
+			if id == my_peer_id:
+				continue
+			var rec: Dictionary = mp_players.get(id, {})
+			if bool(rec.get("downed", false)):
+				continue
+			var rp: Vector3 = rec.get("pos", Vector3.ZERO) as Vector3
+			if Vector2(rp.x - pos.x, rp.z - pos.z).length() <= MoneyPickup.PICKUP_RANGE and absf(rp.y - pos.y) <= 1.6:
+				return id
+	return 0
+
+
+## Host / solo frame: collect any coin pickup a nearby kid touches.
+func _update_money_pickups() -> void:
+	if _actors_root == null or not is_instance_valid(_actors_root):
+		return
+	for i in range(_money_pickups.size() - 1, -1, -1):
+		var pickup := _money_pickups[i]
+		if not is_instance_valid(pickup) or pickup.collected_flag:
+			_money_pickups.remove_at(i)
+			continue
+		var collector := _money_collector_for(pickup.global_position)
+		if collector <= 0:
+			continue
+		var value := pickup.value
+		pickup.collect()
+		_money_pickups.remove_at(i)
+		_money += value
+		hud.set_money(_money)
+		if collector == my_peer_id:
+			hud.show_toast("MONEY  +$%d" % value, 1.2)
+			audio.play("heart", 1.35)
+		if is_multiplayer and my_peer_id == 1:
+			_coop_broadcast_state()
+
+
+## Client: mirror the host's uncollected coin pickups as spinning views.
+func _sync_coop_money_views(raw: Array) -> void:
+	if _actors_root == null or not is_instance_valid(_actors_root):
+		return
+	var wanted: Array = []
+	for pv: Variant in raw:
+		if pv is Dictionary:
+			var d: Dictionary = pv as Dictionary
+			if d.get("pos", null) is Vector3:
+				wanted.append({"pos": d.get("pos") as Vector3, "value": maxi(1, int(d.get("value", 1)))})
+	for i in range(_money_pickups.size() - 1, -1, -1):
+		var view := _money_pickups[i]
+		if not is_instance_valid(view):
+			_money_pickups.remove_at(i)
+			continue
+		var matched := -1
+		for j in wanted.size():
+			var wpos: Vector3 = (wanted[j] as Dictionary).get("pos", Vector3.ZERO) as Vector3
+			if Vector2(view.global_position.x - wpos.x, view.global_position.z - wpos.z).length() < 0.6:
+				matched = j
+				break
+		if matched >= 0:
+			wanted.remove_at(matched)
+		else:
+			view.queue_free()
+			_money_pickups.remove_at(i)
+	for entry_v: Variant in wanted:
+		var entry: Dictionary = entry_v as Dictionary
+		var pickup := MoneyPickup.new()
+		pickup.setup(int(entry.get("value", 1)))
+		pickup.position = entry.get("pos", Vector3.ZERO) as Vector3
+		pickup.name = "MoneyView_%d" % _coop_enemy_next_id
+		_coop_enemy_next_id += 1
+		_actors_root.add_child(pickup)
+		_money_pickups.append(pickup)
+
+
+func _mall_complex() -> MallComplex:
+	if neighborhood != null and is_instance_valid(neighborhood):
+		return neighborhood.mall_complex()
+	return null
+
+
+## Roll the three upgrade cards the Mall shop sells this run. The roll uses
+## its own RNG seeded from the run seed so the host and every co-op client see
+## the same shop; hosts also send the offers in every co-op snapshot.
+func _reset_shop_state() -> void:
+	_shop_offers.clear()
+	_shop_prices.clear()
+	_shop_sold.clear()
+	var shop_rng := RandomNumberGenerator.new()
+	if _coop_seed > 0:
+		shop_rng.seed = _coop_seed ^ 0x53484f50
+	else:
+		shop_rng.randomize()
+	var owned: Array = player.cards if player != null else []
+	var offers := Upgrades.roll_wave_upgrades(shop_rng, owned, 3)
+	for i in offers.size():
+		_shop_offers.append(offers[i])
+		_shop_prices.append(18 + i * 9)
+		_shop_sold.append(false)
+
+
+## True when the local kid already owns this one-time shop card.
+func _shop_owns_one_time(id: String) -> bool:
+	if player == null or not player.cards.has(id):
+		return false
+	return id in ["dash", "all_homing", "big_homing", "second_wind", "do_u_lift"]
+
+
+func _open_shop() -> void:
+	if shop_overlay == null or shop_overlay.is_open():
+		return
+	if state != GameState.PLAYING or match_over or downed or player == null:
+		return
+	if _shop_offers.is_empty():
+		_reset_shop_state()
+	player.swallow_a_press()
+	player.cancel_crouch()
+	shop_overlay.open_shop(_shop_offers, _shop_prices, _money, _shop_sold)
+	hud.set_cover(false)
+	if is_multiplayer:
+		_freeze_local_for_modal()
+	else:
+		player.set_active(false)
+		get_tree().paused = true
+
+
+func _on_shop_closed() -> void:
+	if is_multiplayer:
+		_unfreeze_local_after_modal()
+	else:
+		get_tree().paused = false
+		if state == GameState.PLAYING and not downed and not match_over and not upgrade_overlay.is_open():
+			player.set_active(true)
+	hud.set_cover(player.is_protected() if player != null else false)
+
+
+func _on_shop_buy(index: int) -> void:
+	if not shop_overlay.is_open() or index < 0 or index >= _shop_offers.size():
+		return
+	if _shop_sold[index]:
+		return
+	var early_id := _shop_offers[index]
+	if _shop_owns_one_time(early_id):
+		hud.show_toast("ALREADY OWNED  •  %s" % Upgrades.card_name(early_id), 1.4)
+		return
+	var price := _shop_prices[index]
+	if price > _money:
+		hud.show_toast("NOT ENOUGH MONEY  •  NEED $%d" % price, 1.4)
+		return
+	if is_multiplayer and my_peer_id != 1:
+		# Online co-op: the host owns the shared money and the sold flags.
+		if match_sync != null:
+			match_sync.broadcast_data("coop_shop_buy", {"index": index})
+		return
+	_host_apply_shop_purchase(my_peer_id, index)
+
+
+## Host: validate and apply one shop purchase for `buyer` (host or a client).
+## The shared money pays, the card is marked sold, the buyer's local kid gets
+## the upgrade and every client receives the updated money/sold state.
+func _host_apply_shop_purchase(buyer: int, index: int) -> void:
+	if index < 0 or index >= _shop_offers.size() or _shop_sold[index]:
+		return
+	var id := _shop_offers[index]
+	if buyer == my_peer_id and _shop_owns_one_time(id):
+		hud.show_toast("ALREADY OWNED  •  %s" % Upgrades.card_name(id), 1.4)
+		return
+	var price := _shop_prices[index]
+	if price > _money:
+		if buyer == my_peer_id:
+			hud.show_toast("NOT ENOUGH MONEY  •  NEED $%d" % price, 1.4)
+		elif match_sync != null:
+			match_sync.broadcast_data("coop_shop_bought", {"buyer": buyer, "index": index, "id": "", "money": _money, "sold": _shop_sold.duplicate()})
+		return
+	_money -= price
+	_shop_sold[index] = true
+	hud.set_money(_money)
+	if buyer == my_peer_id:
+		_apply_shop_card_local(id)
+	if shop_overlay != null and shop_overlay.is_open():
+		shop_overlay.refresh(_money, _shop_sold)
+	if is_multiplayer and match_sync != null:
+		match_sync.broadcast_data("coop_shop_bought", {"buyer": buyer, "index": index, "id": id, "money": _money, "sold": _shop_sold.duplicate()})
+		_coop_broadcast_state()
+
+
+## Apply a bought card to the local kid and refresh the local HUD.
+func _apply_shop_card_local(id: String) -> void:
+	if id == "" or player == null:
+		return
+	player.apply_upgrade(id)
+	hud.set_hearts(player.hearts, player.max_hearts)
+	hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
+	hud.show_toast("BOUGHT: %s" % Upgrades.card_name(id), 1.8)
+	audio.play("heart", 1.15)
+
+
+## Client: host confirmed a shop purchase. Apply the card when this peer is
+## the buyer and refresh the open shop with the host's money and sold flags.
+func _on_coop_shop_bought(data: Dictionary) -> void:
+	if data.has("money"):
+		_money = maxi(0, int(data.get("money", _money)))
+		hud.set_money(_money)
+	var raw_sold: Variant = data.get("sold", null)
+	if raw_sold is Array:
+		var sold_arr: Array = raw_sold as Array
+		for i in _shop_sold.size():
+			if i < sold_arr.size():
+				_shop_sold[i] = bool(sold_arr[i])
+	var buyer := int(data.get("buyer", 0))
+	if buyer == my_peer_id:
+		var id := str(data.get("id", ""))
+		if id != "" and (not _shop_owns_one_time(id) or not bool(player.cards.has(id))):
+			_apply_shop_card_local(id)
+	if shop_overlay != null and shop_overlay.is_open():
+		shop_overlay.refresh(_money, _shop_sold)
+
+
+func _on_player_shield_changed(kind: String, hp: int, max_hp: int, wetness: float) -> void:
+	hud.set_shield(kind, hp, max_hp, wetness)
+
+
+func _on_player_shield_broken(kind: String) -> void:
+	var label := "TRASHCAN SHIELD BROKE!" if kind == "trashcan" else "BOX SHIELD SOAKED THROUGH!"
+	hud.show_toast(label, 1.6)
+	audio.play("crash", 1.1)
+	camera.add_shake(0.35)
+	if player != null:
+		_spawn_puff(player.global_position + Vector3(0.0, 1.0, 0.0))
+
+
+func _on_prop_broken(_prop: PhysicsProp, pos: Vector3) -> void:
+	audio.play("crash", 1.0)
+	_spawn_puff(pos + Vector3(0.0, 0.4, 0.0))
+	hud.set_cover(player.is_protected() and state == GameState.PLAYING)
 
 
 func _on_heart_collected(heal_amount: int) -> void:
@@ -1115,7 +1718,7 @@ func _on_heart_collected(heal_amount: int) -> void:
 		return
 	var gained := player.heal(heal_amount)
 	if gained > 0:
-		hud.set_hearts(player.hearts)
+		hud.set_hearts(player.hearts, player.max_hearts)
 		audio.play("heart")
 		hud.show_toast("HEART  +%d" % gained, 1.3)
 
@@ -1149,10 +1752,10 @@ func _on_player_cover_changed(in_cover: bool) -> void:
 
 
 func _on_player_hit(hearts_left: int) -> void:
-	hud.set_hearts(hearts_left)
+	hud.set_hearts(hearts_left, player.max_hearts)
 	camera.add_shake(0.8)
 	audio.play("hit")
-	if is_multiplayer:
+	if is_multiplayer or is_coop:
 		if hearts_left <= 0:
 			_on_local_down()
 		return
@@ -1160,7 +1763,11 @@ func _on_player_hit(hearts_left: int) -> void:
 		_trigger_game_over()
 
 
-func _on_enemy_defeated(_enemy: Enemy, pos: Vector3) -> void:
+func _on_enemy_defeated(enemy: Enemy, pos: Vector3) -> void:
+	if is_coop:
+		if state == GameState.PLAYING and not match_over:
+			_on_coop_rival_defeated(enemy, pos)
+		return
 	if is_multiplayer or state != GameState.PLAYING:
 		return
 	kos += 1
@@ -1229,6 +1836,8 @@ func _spawn_puff(pos: Vector3, color: Color = Color("f6faff")) -> void:
 # -- Multiplayer --------------------------------------------------------------
 
 func _setup_multiplayer() -> void:
+	if player != null:
+		player.surface_provider = Callable()
 	match_sync = MatchSync.new()
 	match_sync.name = "MatchSync"
 	add_child(match_sync)
@@ -1296,7 +1905,7 @@ func _setup_multiplayer() -> void:
 		net.connect("returned_to_lobby", _on_net_returned_to_lobby)
 		net.call("mark_match_ready")
 	_mp_ready_timer = MP_READY_TIMEOUT
-	hud.set_mode(true, GameMaps.display_name(map_id), mp_players.size(), GameModes.short_name(game_mode))
+	hud.set_mode(true, _match_map_label(), mp_players.size(), GameModes.short_name(game_mode))
 	hud.set_score(0, 0, 0.0, _mode_info())
 
 
@@ -1322,6 +1931,9 @@ func _new_mp_record(player_name_text: String, node: RemotePlayer) -> Dictionary:
 		"carrying": -1,
 		"on_hill": false,
 		"hill_points": 0.0,
+		"cards": [],
+		"max_hearts": Player.MAX_HEARTS,
+		"santa_hits": 0,
 	}
 
 
@@ -1364,6 +1976,12 @@ func _team_of(peer_id: int) -> int:
 func _spawn_for_peer(peer_id: int) -> Vector3:
 	var ids := _sorted_peer_ids()
 	var idx := maxi(0, ids.find(peer_id))
+	if is_coop:
+		# Co-op: players line up at the neighborhood entrance, facing the mall.
+		if neighborhood != null:
+			var points := neighborhood.player_spawn_points(maxi(1, ids.size()))
+			return points[idx % points.size()]
+		return Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
 	if is_team_mode:
 		var team := _team_of(peer_id)
 		if team == GameModes.TEAM_NONE:
@@ -1398,6 +2016,12 @@ func _enable_mp_sync() -> void:
 	_mp_sync_enabled = true
 	if match_sync != null:
 		match_sync.active = true
+	if is_coop:
+		if my_peer_id == 1:
+			_host_coop_start()
+		else:
+			hud.show_toast("Find the mall Santa with your team!", 2.6)
+		return
 	hud.show_toast("Snowball fight!  Select: scoreboard", 3.0)
 
 
@@ -1405,11 +2029,13 @@ func _update_multiplayer(delta: float) -> void:
 	if match_over:
 		return
 	if not downed and player.active:
-		score = kos * 100
+		score = (kos * 100 + _coop_santa_hits * 25) if is_coop else kos * 100
 
 	if downed:
 		_respawn_timer = maxf(0.0, _respawn_timer - delta)
 		hud.set_down(true, _respawn_timer)
+		if _death_overlay != null and is_instance_valid(_death_overlay):
+			_death_overlay.set_respawn(_respawn_timer)
 		if _respawn_timer <= 0.0:
 			_respawn_local_player()
 
@@ -1420,44 +2046,131 @@ func _update_multiplayer(delta: float) -> void:
 		hud.set_score(score, kos, 0.0, _mode_info())
 		return
 
+	if is_coop:
+		_update_coop(delta)
+		if match_over:
+			return
+		_refresh_mp_frame(delta)
+		return
+
+	if _round_waiting_cards:
+		if my_peer_id == 1:
+			_round_pick_timeout -= delta
+			if _members_picked(_round_losers) or _round_pick_timeout <= 0.0:
+				_host_start_round(_round_number + 1)
+		_refresh_mp_frame(delta)
+		return
+
 	match game_mode:
 		GameModes.KOTH:
 			_update_koth(delta)
 		GameModes.CTF:
 			_update_ctf(delta)
-	if match_over:
-		return
 	_refresh_flag_looks()
-	_evaluate_match_end()
+	# The host decides when a round or the match is over and tells everyone.
+	if my_peer_id == 1 and _round_active:
+		_evaluate_match_end()
 	if match_over:
 		return
-	hud.set_score(score, kos, 0.0, _mode_info())
+	_refresh_mp_frame(delta)
 
+
+func _refresh_mp_frame(delta: float) -> void:
+	hud.set_score(score, kos, 0.0, _mode_info())
 	_mp_send_timer -= delta
 	if _mp_send_timer <= 0.0:
 		_mp_send_timer = MP_STATE_INTERVAL
 		_send_mp_state()
-
 	_mp_scoreboard_timer -= delta
 	if scoreboard_visible and _mp_scoreboard_timer <= 0.0:
 		_mp_scoreboard_timer = MP_SCOREBOARD_INTERVAL
 		hud.set_scoreboard_rows(_build_scoreboard_rows())
-
 	_cleanup_actors()
 
 
+## Close the HOW YOU DIED replay (if one is open) and drop its modal.
+func _close_death_replay() -> void:
+	if _death_overlay != null and is_instance_valid(_death_overlay):
+		if _death_overlay.finished.is_connected(_on_death_replay_finished):
+			_death_overlay.finished.disconnect(_on_death_replay_finished)
+		_death_overlay.queue_free()
+	_death_overlay = null
+
+
+func _on_death_replay_finished(skipped: bool, respawn_now: bool) -> void:
+	_death_overlay = null
+	if respawn_now and downed:
+		# 1v1 / two players: skipping the death replay skips the respawn timer.
+		_respawn_timer = 0.0
+		_respawn_local_player()
+		return
+	if downed:
+		hud.set_down(true, _respawn_timer)
+		if skipped:
+			hud.show_toast("Replay skipped.  Respawning in %.1fs" % _respawn_timer, 1.4)
+
+
+func _coop_respawn_pos(peer_id: int) -> Vector3:
+	if neighborhood == null:
+		return Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+	# Save house checkpoint: wake up in the bed of the last save house entered,
+	# with all upgrades kept (revive() never touches player.cards).
+	if peer_id == my_peer_id and _checkpoint_house >= 0 and _checkpoint_house < neighborhood.save_house_count():
+		return neighborhood.bed_spot(_checkpoint_house)
+	var center := Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+	if _coop_phase == "boss" or _coop_phase == "boss_intro":
+		center = neighborhood.hideout_center()
+	elif _active_district != "" and neighborhood.has_district(_active_district):
+		center = neighborhood.wave_center(_active_district)
+	else:
+		center = Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+	var idx := maxi(0, _sorted_peer_ids().find(peer_id))
+	var angle := float(idx) * 2.1 + 0.6
+	return center + Vector3(cos(angle) * 2.8, 0.0, 4.2 + sin(angle) * 1.6)
+
+
 func _respawn_local_player() -> void:
+	_close_death_replay()
 	downed = false
-	var spawn_pos := _spawn_for_peer(my_peer_id)
-	player.set_spawn(spawn_pos, _look_for(spawn_pos))
+	var hunt_run := is_coop
+	var spawn_pos := _coop_respawn_pos(my_peer_id) if hunt_run else _spawn_for_peer(my_peer_id)
+	var look := Vector3(0.0, 0.0, -1.0) if hunt_run else _look_for(spawn_pos)
+	player.set_spawn(spawn_pos, look)
 	player.revive()
-	player.set_active(true)
+	player.set_active(not (_round_waiting_cards or _coop_waiting_picks or upgrade_overlay.is_open()))
 	camera.snap_to(player.global_position)
 	hud.set_down(false)
-	hud.set_hearts(player.hearts)
-	hud.show_toast("Back in the fight!", 1.6)
+	hud.set_hearts(player.hearts, player.max_hearts)
+	if hunt_run and _checkpoint_house >= 0:
+		hud.show_toast("You wake up in the save house bed!  Upgrades kept.", 2.2)
+	else:
+		hud.show_toast("Back in the fight!", 1.6)
 	audio.play("respawn")
 	_send_mp_state()
+
+
+## Entering a save house (smoking chimney + warm door light) sets the run's
+## respawn checkpoint. Nothing else changes: upgrades stay on the kid.
+func _update_save_checkpoint() -> void:
+	if neighborhood == null or player == null or downed:
+		return
+	var idx := neighborhood.save_house_at(player.global_position)
+	if idx < 0 or idx == _checkpoint_house:
+		return
+	_checkpoint_house = idx
+	var house: Dictionary = neighborhood.save_house(idx)
+	var district := neighborhood.district_name(str(house.get("district", "")))
+	hud.show_toast("CHECKPOINT  •  SAVE HOUSE IN %s" % district.to_upper(), 2.8)
+	audio.play("heart", 1.2)
+	if is_multiplayer and match_sync != null:
+		# Co-op: tell the host this peer has a bed to wake up in.
+		match_sync.broadcast_data("coop_bed", {"index": idx})
+
+
+func _on_coop_bed(sender: int, index: int) -> void:
+	var rec: Dictionary = mp_players.get(sender, {})
+	if not rec.is_empty():
+		rec["bed"] = index
 
 
 # -- KOTH ----------------------------------------------------------------------
@@ -1476,7 +2189,7 @@ func _update_koth(delta: float) -> void:
 				contested = true
 				break
 		if not contested:
-			hill_points = minf(GameModes.KOTH_TARGET, hill_points + delta)
+			hill_points = minf(float(ROUND_TARGET_KOTH), hill_points + delta)
 	var rec := _local_rec()
 	if not rec.is_empty():
 		rec["on_hill"] = on_hill
@@ -1554,6 +2267,25 @@ func _on_mp_event(_sender: int, kind: String, team: int, value: int = 0) -> void
 			hud.show_toast("%s TEAM CAPTURED THE FLAG!" % GameModes.team_name(team), 2.0)
 		_replay_add_event("capture", {"peer": _sender, "victim": -1, "v": player.global_position, "value": team})
 		_evaluate_match_end()
+	elif kind == "coop_ko" and is_coop:
+		# Host credited a rival kid KO to peer `team`.
+		if team == my_peer_id:
+			kos += 1
+			score = kos * 100 + _coop_santa_hits * 25
+			audio.play("ko")
+			hud.show_toast("RIVAL KO!  +100", 1.6)
+			_send_mp_state()
+		elif mp_players.has(team):
+			var rec: Dictionary = mp_players[team]
+			rec["kos"] = int(rec.get("kos", 0)) + 1
+	elif kind == "coop_santa_hit" and is_coop:
+		# Host credited a Santa hit to peer `team` (value = damage).
+		if mp_players.has(team):
+			var rec: Dictionary = mp_players[team]
+			rec["santa_hits"] = int(rec.get("santa_hits", 0)) + value
+		if team == my_peer_id:
+			_coop_santa_hits += value
+			score = kos * 100 + _coop_santa_hits * 25
 	elif kind == "match_over":
 		# The winner's peer sends the final result reliably, so every peer ends
 		# the match even if the last state packets were lost (for example a KOTH
@@ -1564,36 +2296,27 @@ func _on_mp_event(_sender: int, kind: String, team: int, value: int = 0) -> void
 ## Winner of the current match, worked out from the local records.
 func _match_winner() -> Dictionary:
 	match game_mode:
-		GameModes.FFA:
+		GameModes.FFA, GameModes.KOTH:
+			# Versus champion: the player with the most round wins.
 			var best_id := -1
-			var best_kos := 0
-			for id_variant: Variant in mp_players.keys():
-				var id := int(id_variant)
+			var best_wins := -1
+			var best_kos := -1
+			for id: int in _sorted_peer_ids():
 				var rec: Dictionary = mp_players[id]
-				if int(rec.get("kos", 0)) > best_kos:
-					best_kos = int(rec.get("kos", 0))
+				var wins := int(_round_wins.get(id, 0))
+				var rec_kos := int(rec.get("kos", 0))
+				if wins > best_wins or (wins == best_wins and rec_kos > best_kos):
+					best_wins = wins
+					best_kos = rec_kos
 					best_id = id
 			return {"team": GameModes.TEAM_NONE, "id": best_id}
-		GameModes.KOTH:
-			var best_id := -1
-			var best_points := 0.0
-			for id_variant: Variant in mp_players.keys():
-				var id := int(id_variant)
-				var rec: Dictionary = mp_players[id]
-				if float(rec.get("hill_points", 0.0)) > best_points:
-					best_points = float(rec.get("hill_points", 0.0))
-					best_id = id
-			return {"team": GameModes.TEAM_NONE, "id": best_id}
-		GameModes.TDM:
-			var red := _team_kos(TEAM_RED)
-			var blue := _team_kos(TEAM_BLUE)
-			var winner := TEAM_RED if (red >= GameModes.TDM_KO_TARGET and (blue < GameModes.TDM_KO_TARGET or red >= blue)) else TEAM_BLUE
+		GameModes.TDM, GameModes.CTF:
+			var red := int(_team_round_wins.get(TEAM_RED, 0))
+			var blue := int(_team_round_wins.get(TEAM_BLUE, 0))
+			var winner := TEAM_RED if (red >= blue and (red > 0 or blue == 0)) else TEAM_BLUE
 			return {"team": winner, "id": -1}
-		GameModes.CTF:
-			var red_caps := int(_team_captures.get(TEAM_RED, 0))
-			var blue_caps := int(_team_captures.get(TEAM_BLUE, 0))
-			var winner := TEAM_RED if (red_caps >= GameModes.CTF_CAPTURE_TARGET and (blue_caps < GameModes.CTF_CAPTURE_TARGET or red_caps >= blue_caps)) else TEAM_BLUE
-			return {"team": winner, "id": -1}
+		GameModes.COOP:
+			return {"team": GameModes.TEAM_NONE, "id": _coop_mvp}
 	return {"team": GameModes.TEAM_NONE, "id": -1}
 
 
@@ -1603,34 +2326,45 @@ func _on_remote_match_over(winner_team: int, winner_id: int) -> void:
 	if match_over or not is_multiplayer:
 		return
 	match game_mode:
-		GameModes.FFA:
+		GameModes.FFA, GameModes.KOTH:
 			if not mp_players.has(winner_id):
 				return
+			var wrec: Dictionary = mp_players[winner_id]
+			var wname := str(wrec.get("name", "Player")).to_upper()
+			var my_wins := int(_round_wins.get(my_peer_id, 0))
+			var their_wins := int(_round_wins.get(winner_id, 0))
+			if their_wins == 0 and my_wins == 0:
+				# Event without a final round packet: the winner has the full set.
+				their_wins = ROUNDS_TO_WIN
+			var detail := "Best of %d  •  ROUNDS %d — %d" % [ROUNDS_TO_WIN * 2 - 1, their_wins, my_wins]
 			if winner_id == my_peer_id:
-				_finish_match("YOU WIN!", "First to %d knockouts  •  %d KOs" % [GameModes.FFA_KO_TARGET, int((mp_players[my_peer_id] as Dictionary).get("kos", 0))], true, false)
+				_finish_match("YOU WIN!", detail, true, false)
 			else:
-				_finish_match("%s WINS" % str((mp_players[winner_id] as Dictionary).get("name", "Player")).to_upper(), "First to %d knockouts" % GameModes.FFA_KO_TARGET, false, false)
-		GameModes.KOTH:
-			if winner_id < 0 or not mp_players.has(winner_id):
-				return
-			if winner_id == my_peer_id:
-				_finish_match("YOU WIN!", "Held the hill for %d s" % int(GameModes.KOTH_TARGET), true, false)
-			else:
-				_finish_match("%s WINS" % str((mp_players[winner_id] as Dictionary).get("name", "Player")).to_upper(), "Held the hill for %d s" % int(GameModes.KOTH_TARGET), false, false)
+				_finish_match("%s WINS" % wname, detail, false, false)
 		GameModes.TDM:
 			if winner_team != TEAM_RED and winner_team != TEAM_BLUE:
 				return
-			var red := _team_kos(TEAM_RED)
-			var blue := _team_kos(TEAM_BLUE)
+			var red := int(_team_round_wins.get(TEAM_RED, 0))
+			var blue := int(_team_round_wins.get(TEAM_BLUE, 0))
+			if red == 0 and blue == 0:
+				if winner_team == TEAM_RED:
+					red = ROUNDS_TO_WIN
+				else:
+					blue = ROUNDS_TO_WIN
 			var verdict := "VICTORY" if winner_team == my_team else "DEFEAT"
-			_finish_match("%s TEAM WINS!" % GameModes.team_name(winner_team), "%s  •  %d — %d knockouts" % [verdict, red, blue], winner_team == my_team, false)
+			_finish_match("%s TEAM WINS!" % GameModes.team_name(winner_team), "%s  •  ROUNDS %d — %d" % [verdict, red, blue], winner_team == my_team, false)
 		GameModes.CTF:
 			if winner_team != TEAM_RED and winner_team != TEAM_BLUE:
 				return
-			var red_caps := int(_team_captures.get(TEAM_RED, 0))
-			var blue_caps := int(_team_captures.get(TEAM_BLUE, 0))
+			var red_caps := int(_team_round_wins.get(TEAM_RED, 0))
+			var blue_caps := int(_team_round_wins.get(TEAM_BLUE, 0))
+			if red_caps == 0 and blue_caps == 0:
+				if winner_team == TEAM_RED:
+					red_caps = ROUNDS_TO_WIN
+				else:
+					blue_caps = ROUNDS_TO_WIN
 			var verdict := "VICTORY" if winner_team == my_team else "DEFEAT"
-			_finish_match("%s TEAM WINS!" % GameModes.team_name(winner_team), "%s  •  %d — %d captures" % [verdict, red_caps, blue_caps], winner_team == my_team, false)
+			_finish_match("%s TEAM WINS!" % GameModes.team_name(winner_team), "%s  •  ROUNDS %d — %d" % [verdict, red_caps, blue_caps], winner_team == my_team, false)
 
 
 # -- Match state / results -----------------------------------------------------
@@ -1645,24 +2379,67 @@ func _team_kos(team: int) -> int:
 	return total
 
 
-func _mode_info() -> String:
+func _round_target() -> int:
 	match game_mode:
 		GameModes.FFA:
-			return "FIRST TO %d KOs" % GameModes.FFA_KO_TARGET
+			return ROUND_TARGET_FFA
 		GameModes.TDM:
-			return "TEAM KOs  RED %d — %d BLUE  •  TO %d" % [_team_kos(TEAM_RED), _team_kos(TEAM_BLUE), GameModes.TDM_KO_TARGET]
+			return ROUND_TARGET_TDM
+		GameModes.KOTH:
+			return ROUND_TARGET_KOTH
+		GameModes.CTF:
+			return ROUND_TARGET_CTF
+	return 1
+
+
+func _mode_info() -> String:
+	if is_coop:
+		return _hunt_info()
+	match game_mode:
+		GameModes.FFA:
+			return "ROUND %d  •  FIRST TO %d KOs  •  ROUNDS WON %d/%d" % [_round_number, ROUND_TARGET_FFA, int(_round_wins.get(my_peer_id, 0)), ROUNDS_TO_WIN]
+		GameModes.TDM:
+			return "ROUND %d  •  TEAM KOs  RED %d — %d BLUE  •  TO %d  •  ROUNDS %d—%d" % [_round_number, _team_kos(TEAM_RED), _team_kos(TEAM_BLUE), ROUND_TARGET_TDM, int(_team_round_wins.get(TEAM_RED, 0)), int(_team_round_wins.get(TEAM_BLUE, 0))]
 		GameModes.KOTH:
 			var suffix := "  •  ON HILL" if on_hill else ""
-			return "HILL %.1f s / %d s%s" % [hill_points, int(GameModes.KOTH_TARGET), suffix]
+			return "ROUND %d  •  HILL %.1f s / %d s%s  •  ROUNDS WON %d/%d" % [_round_number, hill_points, ROUND_TARGET_KOTH, suffix, int(_round_wins.get(my_peer_id, 0)), ROUNDS_TO_WIN]
 		GameModes.CTF:
-			return "CAPTURES  RED %d — %d BLUE  •  TO %d" % [int(_team_captures.get(TEAM_RED, 0)), int(_team_captures.get(TEAM_BLUE, 0)), GameModes.CTF_CAPTURE_TARGET]
+			return "ROUND %d  •  CAPTURES  RED %d — %d BLUE  •  TO %d  •  ROUNDS %d—%d" % [_round_number, int(_team_captures.get(TEAM_RED, 0)), int(_team_captures.get(TEAM_BLUE, 0)), ROUND_TARGET_CTF, int(_team_round_wins.get(TEAM_RED, 0)), int(_team_round_wins.get(TEAM_BLUE, 0))]
 	return ""
 
 
-## Check every win condition. The first player/team that reached the target
-## ends the match on this peer with the result overlay.
+## HUD line for the gated Santa Hunt run.
+func _hunt_info() -> String:
+	if _coop_phase == "boss" or _coop_phase == "boss_intro":
+		var hp := 0
+		var max_hp := 0
+		if santa != null and is_instance_valid(santa):
+			hp = santa.hp
+			max_hp = santa.max_hp
+		elif _coop_santa_view != null and is_instance_valid(_coop_santa_view):
+			hp = _coop_santa_view.hp
+			max_hp = _coop_santa_view.max_hp
+		if my_peer_id == 1:
+			var cops := _cops_alive_count()
+			if cops > 0:
+				return "MALL SANTA %d / %d HP  •  COPS %d GUARDING" % [hp, max_hp, cops]
+			return "MALL SANTA %d / %d HP  •  GUARD DOWN" % [hp, max_hp]
+		return "MALL SANTA %d / %d HP" % [hp, max_hp]
+	var dname := "SNOWBALL STREET"
+	if neighborhood != null and is_instance_valid(neighborhood) and _active_district != "":
+		dname = neighborhood.district_name(_active_district).to_upper()
+	if _coop_phase == "pick":
+		return "%s  •  KEYS %d  •  CHOOSE AN UPGRADE" % [dname, _keys]
+	if _coop_district_wave_total > 1:
+		return "%s  •  KEYS %d  •  WAVE %d/%d  •  CLEAR ALL WAVES" % [dname, _keys, _coop_district_wave, _coop_district_wave_total]
+	return "%s  •  KEYS %d  •  CLEAR THE WAVE (%d/%d)" % [dname, _keys, wave, Neighborhood.HUNT_DISTRICTS.size()]
+
+
+## Host only: check the round win condition for the current versus round.
 func _evaluate_match_end() -> void:
-	if match_over or not is_multiplayer:
+	if match_over or not is_multiplayer or is_coop or my_peer_id != 1:
+		return
+	if not _round_active or _round_waiting_cards:
 		return
 	match game_mode:
 		GameModes.FFA:
@@ -1674,18 +2451,14 @@ func _evaluate_match_end() -> void:
 				if int(rec.get("kos", 0)) > best_kos:
 					best_kos = int(rec.get("kos", 0))
 					best_id = id
-			if best_id >= 0 and best_kos >= GameModes.FFA_KO_TARGET:
-				if best_id == my_peer_id:
-					_finish_match("YOU WIN!", "First to %d knockouts  •  %d KOs" % [GameModes.FFA_KO_TARGET, best_kos], true)
-				else:
-					_finish_match("%s WINS" % str(mp_players[best_id].get("name", "Player")).to_upper(), "First to %d knockouts" % GameModes.FFA_KO_TARGET, false)
+			if best_id >= 0 and best_kos >= ROUND_TARGET_FFA:
+				_host_finish_round(GameModes.TEAM_NONE, best_id)
 		GameModes.TDM:
 			var red := _team_kos(TEAM_RED)
 			var blue := _team_kos(TEAM_BLUE)
-			if red >= GameModes.TDM_KO_TARGET or blue >= GameModes.TDM_KO_TARGET:
-				var winner := TEAM_RED if (red >= GameModes.TDM_KO_TARGET and (blue < GameModes.TDM_KO_TARGET or red >= blue)) else TEAM_BLUE
-				var verdict := "VICTORY" if winner == my_team else "DEFEAT"
-				_finish_match("%s TEAM WINS!" % GameModes.team_name(winner), "%s  •  %d — %d knockouts" % [verdict, red, blue], winner == my_team)
+			if red >= ROUND_TARGET_TDM or blue >= ROUND_TARGET_TDM:
+				var winner := TEAM_RED if (red >= ROUND_TARGET_TDM and (blue < ROUND_TARGET_TDM or red >= blue)) else TEAM_BLUE
+				_host_finish_round(winner, -1)
 		GameModes.KOTH:
 			var best_id := -1
 			var best_points := 0.0
@@ -1695,37 +2468,1851 @@ func _evaluate_match_end() -> void:
 				if float(rec.get("hill_points", 0.0)) > best_points:
 					best_points = float(rec.get("hill_points", 0.0))
 					best_id = id
-			if best_id >= 0 and best_points >= GameModes.KOTH_TARGET - 0.001:
-				if best_id == my_peer_id:
-					_finish_match("YOU WIN!", "Held the hill for %d s" % int(GameModes.KOTH_TARGET), true)
-				else:
-					_finish_match("%s WINS" % str(mp_players[best_id].get("name", "Player")).to_upper(), "Held the hill for %d s" % int(GameModes.KOTH_TARGET), false)
+			if best_id >= 0 and best_points >= float(ROUND_TARGET_KOTH) - 0.001:
+				_host_finish_round(GameModes.TEAM_NONE, best_id)
 		GameModes.CTF:
 			var red_caps := int(_team_captures.get(TEAM_RED, 0))
 			var blue_caps := int(_team_captures.get(TEAM_BLUE, 0))
-			if red_caps >= GameModes.CTF_CAPTURE_TARGET or blue_caps >= GameModes.CTF_CAPTURE_TARGET:
-				var winner := TEAM_RED if (red_caps >= GameModes.CTF_CAPTURE_TARGET and (blue_caps < GameModes.CTF_CAPTURE_TARGET or red_caps >= blue_caps)) else TEAM_BLUE
-				var verdict := "VICTORY" if winner == my_team else "DEFEAT"
-				_finish_match("%s TEAM WINS!" % GameModes.team_name(winner), "%s  •  %d — %d captures" % [verdict, red_caps, blue_caps], winner == my_team)
+			if red_caps >= ROUND_TARGET_CTF or blue_caps >= ROUND_TARGET_CTF:
+				var winner := TEAM_RED if (red_caps >= ROUND_TARGET_CTF and (blue_caps < ROUND_TARGET_CTF or red_caps >= blue_caps)) else TEAM_BLUE
+				_host_finish_round(winner, -1)
+
+
+# -- Versus rounds -------------------------------------------------------------
+
+## Host: a round was won. Record it, either end the match (two round wins) or
+## send everyone to the modifier-card step (losers pick, winners wait).
+func _host_finish_round(winner_team: int, winner_id: int) -> void:
+	if not _round_active or match_over:
+		return
+	_round_active = false
+	var won_match := false
+	if is_team_mode:
+		_team_round_wins[winner_team] = int(_team_round_wins.get(winner_team, 0)) + 1
+		won_match = int(_team_round_wins[winner_team]) >= ROUNDS_TO_WIN
+	else:
+		_round_wins[winner_id] = int(_round_wins.get(winner_id, 0)) + 1
+		won_match = int(_round_wins[winner_id]) >= ROUNDS_TO_WIN
+	if won_match:
+		# Publish the final round-win totals first so every peer agrees on the
+		# champion before the match_over event starts the victory cinematic.
+		if match_sync != null:
+			match_sync.broadcast_data("round_final", {"round_wins": _round_wins.duplicate(), "team_wins": _team_round_wins.duplicate(), "winner_id": winner_id, "winner_team": winner_team})
+		_host_end_versus_match(winner_team, winner_id)
+		return
+	var losers: Array[int] = []
+	for id: int in _sorted_peer_ids():
+		var is_loser := (_team_of(id) != winner_team) if is_team_mode else (id != winner_id)
+		if is_loser:
+			losers.append(id)
+	_round_losers = losers
+	_round_picks.clear()
+	for id: int in losers:
+		_round_picks[id] = false
+	_round_waiting_cards = true
+	_round_pick_timeout = 45.0
+	var data := {
+		"round": _round_number,
+		"winner_id": winner_id,
+		"winner_team": winner_team,
+		"losers": losers.duplicate(),
+		"round_wins": _round_wins.duplicate(),
+		"team_wins": _team_round_wins.duplicate(),
+	}
+	if match_sync != null:
+		match_sync.broadcast_data("round_cards", data)
+	_apply_round_cards(data)
+
+
+func _sync_round_wins(data: Dictionary) -> void:
+	var rw: Variant = data.get("round_wins", null)
+	if rw is Dictionary:
+		_round_wins.clear()
+		for key: Variant in (rw as Dictionary).keys():
+			_round_wins[int(key)] = int((rw as Dictionary)[key])
+	var tw: Variant = data.get("team_wins", null)
+	if tw is Dictionary:
+		_team_round_wins[TEAM_RED] = int((tw as Dictionary).get(TEAM_RED, 0))
+		_team_round_wins[TEAM_BLUE] = int((tw as Dictionary).get(TEAM_BLUE, 0))
+
+
+## Every peer: a round ended. Losers get the modifier-card picker, winners see
+## the waiting panel (no card for the winner this round).
+func _apply_round_cards(data: Dictionary) -> void:
+	_round_active = false
+	_round_waiting_cards = true
+	_round_number = int(data.get("round", _round_number))
+	_round_losers.clear()
+	var raw_losers: Variant = data.get("losers", [])
+	if raw_losers is Array:
+		for item: Variant in raw_losers as Array:
+			_round_losers.append(int(item))
+	_round_picks.clear()
+	for id: int in _round_losers:
+		_round_picks[id] = false
+	_sync_round_wins(data)
+	_close_death_replay()
+	_freeze_local_for_modal()
+	if _round_losers.has(my_peer_id):
+		var offers := Upgrades.roll_vs_cards(_rng, 3)
+		upgrade_overlay.start_pick("ROUND %d LOST" % _round_number, "Pick one modifier card for the next round. Round winners get no card.", offers)
+	else:
+		upgrade_overlay.start_waiting("ROUND %d WON!" % _round_number, "No card for the winner this round. Waiting for the losers to pick...")
+
+
+## Loser picked a modifier card. Applied at once; the host waits for every
+## loser before starting the next round.
+func _versus_on_card_chosen(id: String) -> void:
+	if not _round_waiting_cards:
+		return
+	player.apply_upgrade(id)
+	hud.set_hearts(player.hearts, player.max_hearts)
+	hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
+	audio.play("heart", 1.1)
+	hud.show_toast("MODIFIER: %s" % Upgrades.card_name(id), 2.0)
+	if my_peer_id == 1:
+		_round_picks[my_peer_id] = true
+	if match_sync != null:
+		match_sync.broadcast_data("card_picked", {"round": _round_number, "id": id})
+	# The loser stays frozen for the moment the host needs to start the round.
+
+
+func _members_picked(members: Array[int]) -> bool:
+	for id: int in members:
+		if not bool(_round_picks.get(id, false)):
+			return false
+	return true
+
+
+## Host: start the next versus round and tell everyone.
+func _host_start_round(next_round: int) -> void:
+	if match_over:
+		return
+	_round_waiting_cards = false
+	_round_number = next_round
+	if match_sync != null:
+		match_sync.broadcast_data("round_start", {"round": _round_number, "round_wins": _round_wins.duplicate(), "team_wins": _team_round_wins.duplicate()})
+	_on_round_start(_round_number)
+
+
+func _on_round_start(round_number: int) -> void:
+	if match_over or is_coop:
+		return
+	_round_number = round_number
+	_round_active = true
+	_round_waiting_cards = false
+	if upgrade_overlay.is_open():
+		upgrade_overlay.close()
+	_reset_versus_round()
+	_unfreeze_local_after_modal()
+	if downed:
+		_close_death_replay()
+		downed = false
+		var spawn_pos := _spawn_for_peer(my_peer_id)
+		player.set_spawn(spawn_pos, _look_for(spawn_pos))
+		player.revive()
+		camera.snap_to(player.global_position)
+	hud.set_down(false)
+	hud.set_hearts(player.hearts, player.max_hearts)
+	hud.set_score(score, kos, 0.0, _mode_info())
+	audio.play("wave", 1.1)
+	hud.show_toast("ROUND %d" % _round_number, 1.6)
+	_send_mp_state()
+
+
+func _reset_versus_round() -> void:
+	kos = 0
+	score = 0
+	hill_points = 0.0
+	# Every round starts clean: full hearts for everyone and no leftover balls.
+	for node: Node in get_tree().get_nodes_in_group("snowball"):
+		if node is Snowball:
+			(node as Snowball).despawn()
+	snowballs.clear()
+	player.hearts = player.max_hearts
+	carrying = -1
+	on_hill = false
+	_team_captures = {TEAM_RED: 0, TEAM_BLUE: 0}
+	_round_picks.clear()
+	for id_variant: Variant in mp_players.keys():
+		var rec: Dictionary = mp_players[int(id_variant)]
+		rec["kos"] = 0
+		rec["score"] = 0
+		rec["hill_points"] = 0.0
+		rec["carrying"] = -1
+		rec["on_hill"] = false
+	_set_carried_local_rec()
+	_refresh_flag_looks()
+
+
+## Host: a player/team reached the round wins needed. End the whole match.
+func _host_end_versus_match(winner_team: int, winner_id: int) -> void:
+	if match_over:
+		return
+	var title := ""
+	var detail := ""
+	var win := false
+	if is_team_mode:
+		var wname := GameModes.team_name(winner_team)
+		win = winner_team == my_team
+		title = "%s TEAM WINS!" % wname
+		var verdict := "VICTORY" if win else "DEFEAT"
+		detail = "%s  •  ROUNDS %d — %d" % [verdict, int(_team_round_wins.get(TEAM_RED, 0)), int(_team_round_wins.get(TEAM_BLUE, 0))]
+	else:
+		var wrec: Dictionary = mp_players.get(winner_id, {})
+		var wname := str(wrec.get("name", "Player")).to_upper()
+		win = winner_id == my_peer_id
+		title = ("YOU WIN!" if win else "%s WINS" % wname)
+		var runner := 0
+		for id: int in _sorted_peer_ids():
+			if id != winner_id:
+				runner = maxi(runner, int(_round_wins.get(id, 0)))
+		detail = "Best of %d  •  ROUNDS %d — %d" % [ROUNDS_TO_WIN * 2 - 1, int(_round_wins.get(winner_id, 0)), runner]
+	_finish_match(title, detail, win)
+
+
+## Multiplayer and solo player freeze helpers while a modal picker is open.
+func _freeze_local_for_modal() -> void:
+	if not is_multiplayer:
+		# Solo Santa Hunt card picker: freeze the run and pause the tree (like
+		# the solo wave upgrade picker).
+		if is_coop and state == GameState.PLAYING and not match_over and player != null:
+			if player.active:
+				player.set_active(false)
+			get_tree().paused = true
+		return
+	if downed or state != GameState.PLAYING or match_over or player == null:
+		return
+	if player.active:
+		player.set_active(false)
+		on_hill = false
+		carrying = -1
+		_set_carried_local_rec()
+		_refresh_flag_looks()
+		_send_mp_state()
+
+
+func _unfreeze_local_after_modal() -> void:
+	if not is_multiplayer:
+		if is_coop and state == GameState.PLAYING and not match_over and player != null and not downed:
+			get_tree().paused = false
+			if not player.active and not upgrade_overlay.is_open() and not (shop_overlay != null and shop_overlay.is_open()):
+				player.set_active(true)
+		return
+	if downed or state != GameState.PLAYING or match_over or player == null:
+		return
+	if not player.active and not (shop_overlay != null and shop_overlay.is_open()):
+		player.set_active(true)
+		_send_mp_state()
+
+
+# -- Solo Santa Hunt (co-op run alone) and Story Mode --------------------------
+
+## Solo Santa Hunt: one record for the local kid (peer 1), seeded by the local
+## run seed. Spawns at the neighborhood entrance with the first palette.
+func _setup_solo_coop_record() -> void:
+	mp_players.clear()
+	var local_label := Game.username if _session() != null else "Player"
+	var rec := _new_mp_record(local_label, null)
+	mp_players[my_peer_id] = rec
+	var spawn_pos := _spawn_for_peer(my_peer_id)
+	var color_i := _color_index_of(my_peer_id)
+	rec["team"] = GameModes.TEAM_NONE
+	rec["color"] = color_i
+	rec["pos"] = spawn_pos
+	my_team = GameModes.TEAM_NONE
+	player.apply_player_color(color_i)
+	player.lane_bounds = false
+	player.set_spawn(spawn_pos, Vector3(0.0, 0.0, -1.0))
+	camera.set_aiming(false, player.facing)
+	camera.snap_to(player.global_position)
+
+
+## Start solo Santa Hunt: the merged Santa Hunt + Story Mode run. The host
+## functions run locally because match_sync is null; there is no seed broadcast
+## when playing alone. Runs the full story on the generated neighborhood.
+func _setup_solo_coop() -> void:
+	if is_multiplayer:
+		return
+	hud.set_mode(false, _match_map_label(), 1, "SANTA HUNT")
+	hud.set_hearts(player.hearts, player.max_hearts)
+	hud.set_score(0, 0, 0.0, _mode_info())
+	_begin_story()
+
+
+## Solo Santa Hunt frame: respawn timer while downed (A / Enter skips it), the
+## story beats, then the shared co-op wave / card-pick / boss flow.
+func _update_solo_coop(delta: float) -> void:
+	if _a_swallowed_until_release and not Input.is_action_pressed("button_a"):
+		_a_swallowed_until_release = false
+	if match_over or get_tree().paused or upgrade_overlay.is_open():
+		return
+	if downed:
+		_respawn_timer = maxf(0.0, _respawn_timer - delta)
+		hud.set_down(true, _respawn_timer, true)
+		if _death_overlay != null and is_instance_valid(_death_overlay):
+			_death_overlay.set_respawn(_respawn_timer)
+		if _respawn_timer <= 0.0:
+			_respawn_local_player()
+			return
+		if _solo_respawn_skip_pressed():
+			skip_solo_respawn()
+		return
+	# The win timer must keep running after the ending deactivates the kid.
+	if not player.active and not _coop_win_pending:
+		return
+	# Witness dialogue / hideout confrontation first: a single A press near a
+	# witness and a gate must talk, not spend a key and start the next wave.
+	if _story != null and is_instance_valid(_story):
+		_story.update(delta, not _a_swallowed_until_release)
+		if state != GameState.PLAYING or match_over:
+			return
+		hud.set_score(0, 0, 0.0, _story.objective_text())
+	_cleanup_actors()
+	score = kos * 100 + _coop_santa_hits * 25
+	_update_coop(delta)
+	if match_over:
+		return
+	_cleanup_actors()
+
+
+## True when a downed solo Santa Hunt kid may skip the respawn countdown.
+func _can_skip_solo_respawn() -> bool:
+	if is_multiplayer or not is_coop or not downed:
+		return false
+	if state != GameState.PLAYING or match_over or get_tree().paused or UiModal.any():
+		return false
+	if _story != null and is_instance_valid(_story) and _story.is_busy():
+		return false
+	return true
+
+
+## True while the solo downed player presses a skip button (A or Enter).
+func _solo_respawn_skip_pressed() -> bool:
+	if not _can_skip_solo_respawn():
+		return false
+	return Input.is_action_just_pressed("button_a") or Input.is_action_just_pressed("ui_accept")
+
+
+## Solo Santa Hunt: end the respawn countdown right away and respawn. An A
+## press that skips the timer is swallowed until release so it cannot also
+## crouch, talk to a witness or use a gate on the first frame back.
+func skip_solo_respawn() -> void:
+	if not _can_skip_solo_respawn():
+		return
+	var a_held := Input.is_action_pressed("button_a")
+	_respawn_timer = 0.0
+	_respawn_local_player()
+	if a_held:
+		_a_swallowed_until_release = true
+		if player != null:
+			player.swallow_a_press()
+
+
+## Roof reveal: hide the roof and chimney of the save house or the mall any
+## player is inside, so the player stays visible indoors.
+func _update_roof_reveal() -> void:
+	if neighborhood == null or not is_instance_valid(neighborhood) or player == null:
+		return
+	var positions: Array[Vector3] = [player.global_position]
+	for node: Node in get_tree().get_nodes_in_group("remote_players"):
+		var rp := node as RemotePlayer
+		if rp != null and is_instance_valid(rp):
+			positions.append(rp.global_position)
+	neighborhood.update_roofs(positions)
+
+
+## Coach Frost, the tutorial character who teaches each step with dialogue
+## lines and button icons in a speech bubble.
+func _tutorial_spawn_coach(pos: Vector3) -> StoryNpc:
+	var coach := StoryNpc.new()
+	coach.name = "CoachFrost"
+	coach.setup("Coach Frost", 5, "", "", camera)
+	coach.position = pos
+	_actors_root.add_child(coach)
+	return coach
+
+
+## Solo Santa Hunt story: start (or restart) the full directed story on this
+## run's seed. Locks Santa's hideout to the mall, but the run still uses the
+## gated neighborhood, rival waves, giant keys, sliding doors and Mall Cops.
+func _begin_story() -> void:
+	if _story != null and is_instance_valid(_story):
+		_story.queue_free()
+		_story = null
+	if neighborhood != null and is_instance_valid(neighborhood):
+		neighborhood.set_hideout("mall")
+	_init_hunt_state()
+	_coop_host_begin_district("a0")
+	_story = StoryDirector.new()
+	_story.name = "StoryDirector"
+	add_child(_story)
+	_story.story_finished.connect(_on_story_finished)
+	_story.begin(self, player, hud, camera, _actors_root, neighborhood)
+
+
+## True when the hideout is ready for the final encounter: the hideout
+## district's wave is cleared, and for the mall its sliding doors are open.
+func hunt_hideout_ready() -> bool:
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return false
+	if _hideout_id == "mall":
+		if _mall_doors == null or not is_instance_valid(_mall_doors) or not _mall_doors.is_open:
+			return false
+		var mall_ready := _mall_complex()
+		return mall_ready != null and mall_ready.all_cells_cleared()
+	return str(_district_state.get(_hideout_id, "")) == "cleared"
+
+
+## Story Mode: spawn Santa and his Mall Cops frozen while the confrontation
+## cinematic plays. StoryDirector activates them when the balloon finishes.
+func _story_spawn_boss(district_id: String) -> void:
+	_coop_host_begin_boss(district_id, false)
+
+
+func _story_set_boss_active(active: bool) -> void:
+	_coop_set_boss_active(active)
+
+
+func _on_story_santa_throw(origin: Vector3, target_pos: Vector3, speed: float) -> void:
+	if _story != null and is_instance_valid(_story) and _story.has_method("_on_santa_throw"):
+		_story.call("_on_santa_throw", origin, target_pos, speed)
+
+
+func _on_story_santa_defeated(pos: Vector3) -> void:
+	if _story != null and is_instance_valid(_story) and _story.has_method("_on_santa_defeated"):
+		_story.call("_on_santa_defeated", pos)
+
+
+func _on_story_finished() -> void:
+	if state == GameState.PLAYING and not match_over:
+		_trigger_story_complete()
+
+
+## Story Mode ending: the Mall Santa is beaten and the charity fund is back.
+## Same solo result screen as game over / tutorial, so Start plays again.
+func _trigger_story_complete() -> void:
+	if not _freeze_solo_run():
+		return
+	audio.play("win")
+	hud.show_match_over("CHARITY FUND RECOVERED!", "MALL SANTA DEFEATED  •  THE CHARITY FUND IS BACK FOR THE CHILDREN'S HOSPITAL", 0, true, "Thank you for saving the children's hospital!", false)
+	hud.set_result_prompt("PRESS START TO PLAY AGAIN")
+
+
+func _story_puff(pos: Vector3) -> void:
+	_spawn_puff(pos, Color("ffd166"))
+
+
+func _story_sound(sound_name: String, pitch: float = 1.0) -> void:
+	if audio != null:
+		audio.play(sound_name, pitch)
+
+
+## Story Mode: the Mall Santa's heavy lob (2 damage) for the single local kid.
+func _spawn_boss_lob(origin: Vector3, target: Vector3, speed: float, damage: int = 2, radius_scale: float = 1.35) -> void:
+	if state != GameState.PLAYING:
+		return
+	var to := target - origin
+	var flat := Vector2(to.x, to.z)
+	if flat.length() < 0.05:
+		return
+	var flight := clampf(flat.length() / maxf(speed, 1.0), 0.55, 1.30)
+	var target_y := maxf(0.95, target.y + 0.95)
+	var vy := (target_y - origin.y + 0.5 * Snowball.GRAVITY * flight * flight) / flight
+	var vel := Vector3(flat.x / flight, vy, flat.y / flight)
+	_spawn_snowball("enemy", "lob", origin, vel.normalized(), vel.length(), 0, false, {"damage": damage, "radius_scale": radius_scale})
+	audio.play("throw", 0.82)
+
+
+# -- Co-op Santa Hunt ----------------------------------------------------------
+
+func _setup_neighborhood(seed_value: int) -> void:
+	if neighborhood != null and is_instance_valid(neighborhood):
+		_world_root.remove_child(neighborhood)
+		neighborhood.queue_free()
+	neighborhood = Neighborhood.new()
+	neighborhood.name = "Neighborhood"
+	_world_root.add_child(neighborhood)
+	neighborhood.build(seed_value)
+	_mall_doors = neighborhood.mall_doors_node()
+	if player != null:
+		player.surface_provider = Callable(neighborhood, "surface_height_at")
+	if _day_night != null and is_instance_valid(_day_night):
+		neighborhood.set_night(_day_night.is_night())
+	for node: Node in get_tree().get_nodes_in_group("cover"):
+		var cover := node as Cover
+		if cover != null and cover.is_inside_tree() and not cover.destroyed.is_connected(_on_cover_destroyed):
+			cover.destroyed.connect(_on_cover_destroyed)
+		var prop := node as PhysicsProp
+		if prop != null and prop.is_inside_tree() and not prop.broken.is_connected(_on_prop_broken):
+			prop.broken.connect(_on_prop_broken)
+
+
+## Client: the host's seed arrived. Rebuild the same neighborhood and move
+## everyone to the entrance line of the new layout.
+func _coop_apply_seed(seed_value: int) -> void:
+	if seed_value <= 0:
+		return
+	if _coop_seed_ready and seed_value == _coop_seed:
+		return
+	_coop_seed = seed_value
+	_coop_seed_ready = true
+	_coop_views.clear()
+	_setup_neighborhood(seed_value)
+	_init_hunt_state()
+	_checkpoint_house = -1
+	for id: int in _sorted_peer_ids():
+		var pos := _spawn_for_peer(id)
+		if mp_players.has(id):
+			(mp_players[id] as Dictionary)["pos"] = pos
+		if id == my_peer_id:
+			player.set_spawn(pos, Vector3(0.0, 0.0, -1.0))
+			camera.snap_to(player.global_position)
+		else:
+			var node := (mp_players.get(id, {}) as Dictionary).get("node") as RemotePlayer
+			if node != null and is_instance_valid(node):
+				node.target_pos = pos
+				node.global_position = pos
+
+
+## Reset the gated run: every district locked, no keys, fresh hideout.
+func _init_hunt_state() -> void:
+	_keys = 0
+	_district_state.clear()
+	for id: String in Neighborhood.HUNT_DISTRICTS:
+		_district_state[id] = "locked"
+	_district_state["mall"] = "locked"
+	_hideout_id = neighborhood.hideout_district() if neighborhood != null and is_instance_valid(neighborhood) else "mall"
+	_active_district = "a0"
+	_a_swallowed_until_release = false
+	_hideout_revealed = false
+	_checkpoint_house = -1
+	_cops_active = false
+	_cops.clear()
+	_key_pickups.clear()
+	enemies.clear()
+	santa = null
+	_coop_wave_spawned = 0
+	_coop_district_wave = 1
+	_coop_district_wave_total = 1
+	_mall_doors = neighborhood.mall_doors_node() if neighborhood != null and is_instance_valid(neighborhood) else null
+	_money = 0
+	_money_pickups.clear()
+	if hud != null:
+		hud.set_money(0)
+		if shop_overlay != null and shop_overlay.is_open():
+			shop_overlay.close()
+	_reset_shop_state()
+
+
+## Host: begin the run on South Gate and send the seed to every client.
+func _host_coop_start() -> void:
+	_init_hunt_state()
+	if match_sync != null:
+		match_sync.broadcast_data("coop_seed", {"seed": _coop_seed})
+	_coop_host_begin_district("a0")
+
+
+## Rivals per district wave: 4 for South Gate, 5/6 deeper in. Accepts a
+## district id or a wave number (tests / HUD helpers use both).
+func _coop_wave_size(district_id: Variant) -> int:
+	var w := 1
+	if district_id is int:
+		w = int(district_id)
+	elif neighborhood != null and is_instance_valid(neighborhood):
+		w = neighborhood.district_wave_number(str(district_id))
+	if w <= 0:
+		w = 1
+	return 3 + int((w + 1) / 2)
+
+
+## Rival count for wave k of a district plot: each extra wave in the same
+## plot brings one more rival (capped at 9 so the plaza stays fair).
+func _coop_wave_size_for(district_id: Variant, plot_wave: int) -> int:
+	return mini(9, _coop_wave_size(district_id) + maxi(0, plot_wave - 1))
+
+
+## Per-plot twist for the current run seed (same on host and every client).
+func _coop_plot_twist(district_id: String) -> String:
+	return Neighborhood.plot_twist_for_seed(district_id, _coop_seed)
+
+
+## Host: start (or restart) a district plot from wave 1. Every plot runs
+## several rival waves; clearing the plot drops one giant key per wave.
+func _coop_host_begin_district(district_id: String) -> void:
+	_coop_district_wave_total = neighborhood.plot_wave_count(district_id) if neighborhood != null and is_instance_valid(neighborhood) else 1
+	_coop_host_begin_plot_wave(district_id, 1)
+
+
+## Host: start one rival wave of the active district plot.
+func _coop_host_begin_plot_wave(district_id: String, plot_wave: int) -> void:
+	if upgrade_overlay != null and upgrade_overlay.is_open():
+		upgrade_overlay.close()
+	_unfreeze_local_after_modal()
+	_coop_phase = "wave"
+	_active_district = district_id
+	_district_state[district_id] = "wave"
+	_coop_district_wave = clampi(plot_wave, 1, maxi(1, _coop_district_wave_total))
+	wave = neighborhood.district_wave_number(district_id) if neighborhood != null and is_instance_valid(neighborhood) else 1
+	if wave <= 0:
+		wave = 1
+	_coop_wave_spawned = 0
+	_coop_snap_timer = 0.0
+	# Remove any leftover rival kids from the previous wave.
+	for i in range(enemies.size() - 1, -1, -1):
+		var old_enemy := enemies[i]
+		if is_instance_valid(old_enemy):
+			old_enemy.despawn()
+	enemies.clear()
+	_cops.clear()
+	hud.set_wave(wave)
+	hud.show_wave_banner(wave)
+	var dname := neighborhood.district_name(district_id).to_upper() if neighborhood != null and is_instance_valid(neighborhood) else "DISTRICT"
+	var twist := _coop_plot_twist(district_id)
+	var toast := "SEARCH %s  •  WAVE %d/%d  •  CLEAR ALL FOR %d KEY%s" % [dname, _coop_district_wave, _coop_district_wave_total, _coop_district_wave_total, "" if _coop_district_wave_total == 1 else "S"]
+	var twist_text := Neighborhood.plot_twist_name(twist)
+	var mall_plot := _mall_complex()
+	if district_id == "mall" and mall_plot != null:
+		var cell_name: String = mall_plot.cell_name(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)).to_upper()
+		toast = "%s  •  WAVE %d/%d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [cell_name, _coop_district_wave, _coop_district_wave_total]
+		if twist_text != "":
+			toast += "  •  " + twist_text
+	hud.show_toast(toast, 3.0)
+	audio.play("wave")
+	if match_sync != null:
+		match_sync.broadcast_data("coop_next", {"phase": "wave", "wave": wave, "district": district_id, "keys": _keys, "plot_wave": _coop_district_wave, "plot_waves": _coop_district_wave_total, "twist": twist})
+	var slots: Array[Vector3] = neighborhood.wave_slots(district_id) if neighborhood != null and is_instance_valid(neighborhood) else ([] as Array[Vector3])
+	if district_id == "mall" and mall_plot != null:
+		slots = mall_plot.cell_wave_slots(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1))
+	var count := _coop_wave_size_for(district_id, _coop_district_wave)
+	for i in count:
+		var pos := Vector3(0.0, 0.0, -8.0)
+		if i < slots.size():
+			pos = slots[i]
+		elif neighborhood != null:
+			pos = neighborhood.wave_center(district_id) + Vector3(-8.0 + float(i) * 3.0, 0.0, -6.0)
+		_coop_spawn_enemy(wave, pos, twist)
+	_coop_wave_spawned = count
+
+
+func _coop_spawn_enemy(wave_number: int, pos: Vector3, twist: String = "") -> void:
+	var enemy := Enemy.new()
+	enemy.name = "CoopRival_%d" % _coop_enemy_next_id
+	enemy.coop_id = _coop_enemy_next_id
+	_coop_enemy_next_id += 1
+	enemy.setup(wave_number + 1, _rng.randi() % 4, player, pos, _rng.randi())
+	enemy.lane_bounds = false
+	enemy.floor_y = pos.y
+	enemy.throw_interval_scale = 1.45
+	if twist != "":
+		enemy.apply_plot_twist(twist)
+	enemy.target_provider = Callable(self, "_coop_nearest_player_node")
+	_actors_root.add_child(enemy)
+	enemy.throw_requested.connect(_on_coop_rival_throw.bind(enemy))
+	enemy.defeated.connect(_on_enemy_defeated)
+	enemies.append(enemy)
+
+
+## Host: final boss at the hideout. Santa stands on the hideout stage with his
+## Mall Cops around him; while any cop is standing Santa takes half damage.
+func _coop_host_begin_boss(district_id: String = "", p_active: bool = true) -> void:
+	if district_id == "":
+		district_id = _hideout_id
+	if upgrade_overlay != null and upgrade_overlay.is_open():
+		upgrade_overlay.close()
+	# Story confrontation spawns the boss frozen (p_active false) while the
+	# cinematic runs; StoryDirector thaw the kid and the actors when it ends.
+	if p_active:
+		_unfreeze_local_after_modal()
+	_coop_phase = "boss"
+	_active_district = district_id
+	wave = Neighborhood.HUNT_DISTRICTS.size() + 1
+	_coop_snap_timer = 0.0
+	for i in range(enemies.size() - 1, -1, -1):
+		var old_enemy := enemies[i]
+		if is_instance_valid(old_enemy):
+			old_enemy.despawn()
+	enemies.clear()
+	_cops.clear()
+	if santa != null and is_instance_valid(santa):
+		santa.despawn()
+	santa = SantaBoss.new()
+	santa.name = "SantaBoss"
+	var spot := neighborhood.hideout_center() if neighborhood != null and is_instance_valid(neighborhood) else Neighborhood.SANTA_SPOT
+	santa.position = spot
+	if district_id == "mall":
+		# The boss waits in his top-floor grotto room inside the mall.
+		santa.arena_center = spot
+		santa.arena_half_x = 11.0
+		santa.arena_half_z = 8.0
+	else:
+		santa.arena_center = spot
+		santa.arena_half_x = 9.0
+		santa.arena_half_z = 4.0
+	if is_story:
+		santa.max_hp = StoryDirector.SANTA_HP
+	else:
+		santa.max_hp = SantaBoss.MAX_HP + 10 * maxi(0, mp_players.size() - 1)
+	santa.hp = santa.max_hp
+	santa.target = player
+	santa.target_provider = Callable(self, "_coop_nearest_player_node")
+	santa.guard_provider = Callable(self, "_cops_alive")
+	_actors_root.add_child(santa)
+	if is_story:
+		santa.throw_requested.connect(_on_story_santa_throw)
+		santa.defeated.connect(_on_story_santa_defeated)
+		if _story != null and is_instance_valid(_story):
+			_story.call("bind_santa", santa)
+	else:
+		santa.throw_requested.connect(_on_coop_santa_throw)
+		santa.defeated.connect(_on_santa_defeated)
+		santa.hit_landed.connect(_on_santa_hit)
+	_spawn_mall_cops(spot, p_active)
+	if match_sync != null:
+		match_sync.broadcast_data("coop_next", {"phase": "boss", "wave": wave, "district": district_id, "spot": spot, "max_hp": santa.max_hp})
+	hud.set_wave(wave)
+	if not is_story:
+		var hideout_name := neighborhood.district_name(district_id).to_upper() if neighborhood != null and is_instance_valid(neighborhood) else "HIDEOUT"
+		hud.show_toast("%s  •  THE MALL SANTA AND HIS MALL COPS!" % hideout_name, 3.2)
+	audio.play("wave", 0.9)
+	_coop_set_boss_active(p_active)
+
+
+func _spawn_mall_cops(spot: Vector3, p_active: bool) -> void:
+	var offsets: Array[Vector3] = [Vector3(-3.6, 0.0, 1.8), Vector3(3.6, 0.0, 1.8), Vector3(0.0, 0.0, 3.4)]
+	if mp_players.size() > 1:
+		offsets.append(Vector3(-2.2, 0.0, 4.2))
+	if mp_players.size() > 2:
+		offsets.append(Vector3(2.2, 0.0, 4.2))
+	for i in offsets.size():
+		var cop := MallCop.new()
+		cop.name = "MallCop_%d" % (i + 1)
+		cop.coop_id = 1000 + _coop_enemy_next_id
+		_coop_enemy_next_id += 1
+		var cop_anchor := spot + offsets[i]
+		cop.setup(6, i % 4, player, cop_anchor, _rng.randi())
+		cop.floor_y = spot.y
+		cop.lane_bounds = false
+		cop.throw_interval_scale = 1.35
+		cop.target_provider = Callable(self, "_coop_nearest_player_node")
+		cop.guard_center_provider = Callable(self, "_boss_guard_center")
+		cop.guard_offset = offsets[i]
+		_actors_root.add_child(cop)
+		cop.throw_requested.connect(_on_coop_rival_throw.bind(cop))
+		cop.defeated.connect(_on_enemy_defeated)
+		_cops.append(cop)
+		enemies.append(cop)
+	_coop_set_boss_active(p_active)
+
+
+func _coop_set_boss_active(active: bool) -> void:
+	_cops_active = active
+	if santa != null and is_instance_valid(santa):
+		santa.active = active
+	for cop: MallCop in _cops:
+		if is_instance_valid(cop):
+			cop.active = active
+
+
+func _boss_guard_center() -> Vector3:
+	if santa != null and is_instance_valid(santa):
+		return santa.global_position
+	return Vector3.ZERO
+
+
+func _cops_alive() -> bool:
+	return _cops_alive_count() > 0
+
+
+func _cops_alive_count() -> int:
+	var count := 0
+	for cop: MallCop in _cops:
+		# is_standing() ignores active=false, so cops waiting through the story
+		# confrontation still count as Santa's guards.
+		if is_instance_valid(cop) and cop.is_standing():
+			count += 1
+	return count
+
+
+## Host: all rival kids of the current plot wave are down. The last wave of a
+## plot clears the district and drops one giant key per wave that spawned;
+## earlier waves only open the card picker and chain into the next wave.
+func _coop_wave_cleared() -> void:
+	if _coop_phase != "wave":
+		return
+	var cleared := _active_district
+	var plot_wave := _coop_district_wave
+	var plot_waves := maxi(1, _coop_district_wave_total)
+	var final_wave := plot_wave >= plot_waves
+	var keys_dropped := 0
+	var mall_cleared_now := _mall_complex()
+	if cleared == "mall" and mall_cleared_now != null:
+		mall_cleared_now.on_cell_cleared(plot_wave - 1)
+	if final_wave:
+		_district_state[cleared] = "cleared"
+		if cleared == "mall":
+			keys_dropped = 0
+		else:
+			keys_dropped = plot_waves
+			_spawn_key_pickups(cleared, plot_waves)
+	_coop_phase = "pick"
+	_coop_waiting_picks = true
+	_coop_picks_done.clear()
+	for id: int in _sorted_peer_ids():
+		_coop_picks_done[id] = false
+	_coop_pick_timeout = 45.0
+	if match_sync != null:
+		match_sync.broadcast_data("coop_clear", {"wave": wave, "district": cleared, "plot_wave": plot_wave, "plot_waves": plot_waves, "keys_dropped": keys_dropped, "mall_cleared": mall_cleared_now.cleared_count() if mall_cleared_now != null else 0})
+	_coop_open_pick(wave, cleared, plot_wave, plot_waves)
+
+
+## Drop one comically large key per wave of the cleared plot, fanned out in a
+## ring around the plaza so each key can be grabbed on its own.
+func _spawn_key_pickups(district_id: String, count: int) -> void:
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return
+	if district_id == "mall":
+		return
+	var have := 0
+	for existing: KeyPickup in _key_pickups:
+		if is_instance_valid(existing) and existing.district_id == district_id and not existing.collected_flag:
+			have += 1
+	if have >= count:
+		return
+	var center := neighborhood.wave_center(district_id)
+	var total := maxi(1, count)
+	var radius := 2.8 if total > 1 else 0.0
+	for slot in range(have, total):
+		var angle := -PI * 0.5 + TAU * float(slot) / float(total)
+		var pos := center + Vector3(cos(angle) * radius, 0.0, sin(angle) * radius)
+		var pickup := KeyPickup.new()
+		pickup.setup(district_id, pos, slot, total)
+		_actors_root.add_child(pickup)
+		_key_pickups.append(pickup)
+
+
+## Second Wind card: heal one heart whenever a wave picker opens.
+func _apply_wave_clear_heal() -> void:
+	if player == null or not player.has_upgrade("second_wind"):
+		return
+	if player.heal(1) > 0:
+		player.hit_taken.emit(player.hearts)
+		hud.set_hearts(player.hearts, player.max_hearts)
+		hud.show_toast("SECOND WIND  •  +1 HEART", 1.8)
+
+
+func _coop_open_pick(cleared_wave: int, district_id: String = "", plot_wave: int = 1, plot_waves: int = 1) -> void:
+	if upgrade_overlay.is_open():
+		upgrade_overlay.close()
+	_close_death_replay()
+	_apply_wave_clear_heal()
+	_freeze_local_for_modal()
+	var offers := Upgrades.roll_wave_upgrades(_rng, player.cards, 3)
+	if offers.is_empty():
+		# No cards left: pick flow still completes (host advances, client acks).
+		_coop_on_card_chosen("")
+		return
+	var dname := district_id
+	if neighborhood != null and is_instance_valid(neighborhood) and district_id != "":
+		dname = neighborhood.district_name(district_id)
+	else:
+		dname = "DISTRICT %d" % cleared_wave
+	var title := "%s CLEARED!" % dname.to_upper()
+	var sub := "A giant key dropped here. Choose one upgrade before you open the next gate."
+	if district_id == "mall":
+		var mall_pick := _mall_complex()
+		if mall_pick != null:
+			title = "%s CLEARED!" % mall_pick.cell_name(clampi(plot_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)).to_upper()
+			sub = "Sliding doors unlocked! Choose one upgrade."
+			if plot_wave >= plot_waves:
+				sub = "All shops cleared! Choose one upgrade, then head to Santa's Grotto."
+	elif plot_waves > 1 and plot_wave < plot_waves:
+		title = "%s  •  WAVE %d/%d DOWN!" % [dname.to_upper(), plot_wave, plot_waves]
+		sub = "The next wave is coming. Choose one upgrade."
+	elif plot_waves > 1:
+		title = "%s CLEARED!  %d WAVES" % [dname.to_upper(), plot_waves]
+		sub = "%d giant keys dropped here. Choose one upgrade before you open the next gate." % plot_waves
+	upgrade_overlay.start_pick(title, sub, offers)
+
+
+func _coop_on_card_chosen(id: String) -> void:
+	if not is_coop or not _coop_waiting_picks:
+		return
+	if id != "":
+		player.apply_upgrade(id)
+		hud.set_hearts(player.hearts, player.max_hearts)
+		hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
+		audio.play("heart", 1.1)
+		hud.show_toast("UPGRADE: %s" % Upgrades.card_name(id), 2.0)
+	if my_peer_id == 1:
+		_coop_picks_done[my_peer_id] = true
+	elif match_sync != null:
+		match_sync.broadcast_data("coop_pick", {"wave": wave, "id": id})
+	# The player stays frozen until the host starts the next wave or the boss.
+	_send_mp_state()
+	if not is_multiplayer and my_peer_id == 1:
+		# Solo Santa Hunt: no host/ack round trip, advance right away.
+		_coop_host_advance()
+
+
+func _coop_all_picked() -> bool:
+	for id: int in _sorted_peer_ids():
+		if not bool(_coop_picks_done.get(id, false)):
+			return false
+	return true
+
+
+## Host: everyone picked a card -> next wave of the same plot while waves
+## remain; otherwise boss if this district is Santa's hideout, or free
+## exploration: grab the keys and choose which gate to open.
+func _coop_host_advance() -> void:
+	_coop_waiting_picks = false
+	_coop_picks_done.clear()
+	var d := _active_district
+	if _coop_district_wave < maxi(1, _coop_district_wave_total):
+		_coop_host_begin_plot_wave(d, _coop_district_wave + 1)
+		return
+	if d == "mall":
+		if _hideout_id == "mall" and not is_story:
+			_coop_host_begin_boss("mall")
+			return
+		_coop_phase = "explore"
+		_unfreeze_local_after_modal()
+		_coop_broadcast_state()
+		if _hideout_id == "mall":
+			hud.show_toast("ALL SHOPS CLEARED  •  SANTA'S GROTTO IS OPEN ON FLOOR 3", 3.0)
+		else:
+			hud.show_toast("SNOWBALL MALL EXPLORED  •  FIND SANTA'S HIDEOUT", 2.8)
+		return
+	if d == _hideout_id and d != "mall":
+		_coop_host_begin_boss(d)
+		return
+	_coop_phase = "explore"
+	_unfreeze_local_after_modal()
+	_coop_broadcast_state()
+	var key_count := maxi(1, _coop_district_wave_total)
+	hud.show_toast("GRAB THE %d GIANT KEY%s  •  OPEN THE NEXT GATE" % [key_count, "" if key_count == 1 else "S"], 2.6)
+
+
+func _update_coop(delta: float) -> void:
+	if _coop_win_pending:
+		_coop_win_timer -= delta
+		if _coop_win_timer <= 0.0:
+			_coop_win_pending = false
+			_finish_coop_win()
+		return
+	if my_peer_id == 1:
+		_update_hunt_host(delta)
+	else:
+		_update_hunt_client_local()
+
+
+## Host frame of the gated run, shared by solo/online Santa Hunt and Story.
+func _update_hunt_host(delta: float) -> void:
+	if shop_overlay != null and shop_overlay.is_open():
+		return
+	_update_money_pickups()
+	match _coop_phase:
+		"pick":
+			_coop_pick_timeout -= delta
+			if _coop_all_picked() or _coop_pick_timeout <= 0.0:
+				_coop_host_advance()
+		"wave":
+			_coop_snap_timer -= delta
+			if _coop_snap_timer <= 0.0:
+				_coop_snap_timer = COOP_SNAP_INTERVAL
+				_coop_broadcast_state()
+			if _active_district == "mall":
+				var mall_wave := _mall_complex()
+				if mall_wave != null and player != null and player.active and not downed and not UiModal.any() and not player.aiming and Input.is_action_just_pressed("button_a") and not Input.is_action_pressed("button_b") and mall_wave.is_near_shop(player.global_position):
+					_open_shop()
+			var alive := 0
+			for enemy: Enemy in enemies:
+				if is_instance_valid(enemy) and not enemy.is_knocked_out():
+					alive += 1
+			if alive == 0 and _coop_wave_spawned >= _coop_wave_size_for(_active_district, _coop_district_wave):
+				_coop_wave_cleared()
+		"explore":
+			_host_update_explore(delta)
+		"boss":
+			_coop_snap_timer -= delta
+			if _coop_snap_timer <= 0.0:
+				_coop_snap_timer = COOP_SNAP_INTERVAL
+				_coop_broadcast_state()
+
+
+## Host frame while exploring: collect a key when any player reaches it and
+## open the gate or mall doors the local kid interacts with.
+func _host_update_explore(delta: float) -> void:
+	_coop_snap_timer -= delta
+	if _coop_snap_timer <= 0.0:
+		_coop_snap_timer = COOP_SNAP_INTERVAL
+		_coop_broadcast_state()
+	_update_key_pickups_host()
+	if player != null and not downed:
+		_update_local_hunt_prompts()
+		var story_busy := is_story and _story != null and is_instance_valid(_story) and bool(_story.call("is_busy"))
+		if player.active and not player.aiming and not story_busy and not _a_swallowed_until_release and Input.is_action_just_pressed("button_a") and not Input.is_action_pressed("button_b"):
+			_host_try_interact_local()
+	else:
+		_clear_hunt_prompts()
+
+
+func _update_key_pickups_host() -> void:
+	for i in range(_key_pickups.size() - 1, -1, -1):
+		var pickup := _key_pickups[i]
+		if not is_instance_valid(pickup) or pickup.collected_flag:
+			_key_pickups.remove_at(i)
+			continue
+		var collector := _nearest_key_collector(pickup.global_position)
+		if collector <= 0:
+			continue
+		pickup.collect()
+		_key_pickups.remove_at(i)
+		_keys += 1
+		if collector == my_peer_id:
+			hud.show_toast("GIANT KEY!  KEYS x%d" % _keys, 2.2)
+			audio.play("heart", 1.25)
+		_coop_broadcast_state()
+
+
+func _nearest_key_collector(pos: Vector3) -> int:
+	if not downed and player != null and player.active:
+		if Vector2(player.global_position.x - pos.x, player.global_position.z - pos.z).length() <= KeyPickup.PICKUP_RADIUS:
+			return my_peer_id
+	for id: int in _sorted_peer_ids():
+		if id == my_peer_id:
+			continue
+		var rec: Dictionary = mp_players.get(id, {})
+		if bool(rec.get("downed", false)):
+			continue
+		var rp: Vector3 = rec.get("pos", Vector3.ZERO) as Vector3
+		if Vector2(rp.x - pos.x, rp.z - pos.z).length() <= KeyPickup.PICKUP_RADIUS:
+			return id
+	return 0
+
+
+func _clear_hunt_prompts() -> void:
+	if neighborhood != null and is_instance_valid(neighborhood):
+		for gate: Gate in neighborhood.gates():
+			gate.set_prompt_shown(false)
+	if _mall_doors != null and is_instance_valid(_mall_doors):
+		_mall_doors.set_prompt_shown(false)
+
+
+## Highlight the nearest closed gate or the mall doors for the local kid.
+## Returns {"kind": "gate"/"mall"/"", "node": node}.
+func _update_local_hunt_prompts() -> Dictionary:
+	var result: Dictionary = {"kind": "", "node": null}
+	if neighborhood == null or not is_instance_valid(neighborhood) or player == null:
+		return result
+	_clear_hunt_prompts()
+	var p := player.global_position
+	var best_d := 4.4
+	var best_gate: Gate = null
+	for gate: Gate in neighborhood.gates():
+		if gate.is_open:
+			continue
+		var d := Vector2(gate.position.x - p.x, gate.position.z - p.z).length()
+		if d <= best_d:
+			best_d = d
+			best_gate = gate
+	var use_mall := false
+	if _mall_doors != null and is_instance_valid(_mall_doors) and not _mall_doors.is_open:
+		var dm := Vector2(_mall_doors.global_position.x - p.x, _mall_doors.global_position.z - p.z).length()
+		if dm <= 5.2 and (best_gate == null or dm < best_d):
+			use_mall = true
+	if use_mall:
+		_mall_doors.set_prompt_shown(true)
+		return {"kind": "mall", "node": _mall_doors}
+	if best_gate != null:
+		var target_id := _gate_target_for(best_gate, p)
+		if neighborhood != null and target_id != "":
+			best_gate.set_prompt_target(neighborhood.district_name(target_id))
+		best_gate.set_prompt_shown(true)
+		return {"kind": "gate", "node": best_gate}
+	return result
+
+
+func _host_try_interact_local() -> bool:
+	if player == null:
+		return false
+	return _try_interact_at(player.global_position, my_peer_id)
+
+
+## Host validates gate / mall-door use for a player position.
+func _try_interact_at(pos: Vector3, peer_id: int) -> bool:
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return false
+	var mall_shop := _mall_complex()
+	if mall_shop != null and mall_shop.is_near_shop(pos):
+		if peer_id == my_peer_id:
+			_open_shop()
+		return true
+	var best_gate: Gate = null
+	var best_d := 4.4
+	for gate: Gate in neighborhood.gates():
+		if gate.is_open:
+			continue
+		var d := Vector2(gate.position.x - pos.x, gate.position.z - pos.z).length()
+		if d <= best_d:
+			best_d = d
+			best_gate = gate
+	if _mall_doors != null and is_instance_valid(_mall_doors) and not _mall_doors.is_open:
+		var dm := Vector2(_mall_doors.global_position.x - pos.x, _mall_doors.global_position.z - pos.z).length()
+		if dm <= 5.2 and (best_gate == null or dm < best_d):
+			return _try_open_mall_doors(peer_id)
+	if best_gate != null:
+		return _try_open_gate(best_gate, peer_id, pos)
+	return false
+
+
+func _try_open_gate(gate: Gate, peer_id: int = 1, from_pos: Variant = null) -> bool:
+	if gate == null or gate.is_open:
+		return false
+	var pos: Vector3 = gate.position
+	if from_pos is Vector3:
+		pos = from_pos as Vector3
+	elif player != null and is_instance_valid(player):
+		pos = player.global_position
+	var to_id := _gate_target_for(gate, pos)
+	# The mall front gate opens without a key: the giant key is spent on the
+	# mall's sliding doors (which keeps the mall reachable without a soft lock).
+	if to_id != "mall":
+		if _keys <= 0:
+			if peer_id == my_peer_id:
+				hud.show_toast("NEED A GIANT KEY  •  CLEAR A DISTRICT WAVE", 2.0)
+			return false
+		_keys -= 1
+	gate.open(true)
+	if peer_id == my_peer_id:
+		if to_id == "mall":
+			hud.show_toast("MALL FRONT GATE OPEN  •  SLIDE THE DOORS WITH A KEY", 2.8)
+		else:
+			var to_name := neighborhood.district_name(to_id).to_upper() if neighborhood != null else to_id.to_upper()
+			hud.show_toast("GATE OPEN TO %s  •  KEYS %d" % [to_name, _keys], 2.4)
+		audio.play("heart", 1.1)
+	if to_id != "mall" and str(_district_state.get(to_id, "")) != "cleared":
+		_coop_host_begin_district(to_id)
+	else:
+		_coop_broadcast_state()
+	return true
+
+
+func _try_open_mall_doors(peer_id: int = 1) -> bool:
+	if _mall_doors == null or not is_instance_valid(_mall_doors) or _mall_doors.is_open:
+		return false
+	if _keys <= 0:
+		if peer_id == my_peer_id:
+			hud.show_toast("NEED A GIANT KEY  •  CLEAR A DISTRICT WAVE", 2.0)
+		return false
+	_keys -= 1
+	_mall_doors.open(true)
+	if peer_id == my_peer_id:
+		hud.show_toast("THE MALL DOORS SLIDE OPEN  •  KEYS %d" % _keys, 2.6)
+		audio.play("heart", 1.1)
+	if _hideout_id != "mall":
+		_hideout_revealed = true
+		if neighborhood != null and is_instance_valid(neighborhood):
+			neighborhood.show_trail_hint(_hideout_id)
+			hud.show_toast("TRAIL! Santa was seen near %s" % neighborhood.district_name(_hideout_id).to_upper(), 4.2)
+	else:
+		hud.show_toast("INSIDE SNOWBALL MALL  •  CLEAR EACH SHOP TO UNLOCK THE NEXT SLIDING DOORS", 3.2)
+	_coop_broadcast_state()
+	_coop_host_begin_district("mall")
+	return true
+
+
+## Client frame during exploration: prompts, and A asks the host to open a gate.
+func _update_hunt_client_local() -> void:
+	if shop_overlay != null and shop_overlay.is_open():
+		return
+	if player == null or downed:
+		_clear_hunt_prompts()
+		return
+	var mall_client := _mall_complex()
+	if mall_client != null and player.active and not UiModal.any() and not player.aiming and mall_client.is_near_shop(player.global_position) and Input.is_action_just_pressed("button_a") and not Input.is_action_pressed("button_b"):
+		_open_shop()
+		return
+	if _coop_phase != "explore":
+		_clear_hunt_prompts()
+		return
+	_update_local_hunt_prompts()
+	if player.active and not player.aiming and Input.is_action_just_pressed("button_a") and not Input.is_action_pressed("button_b"):
+		if match_sync != null:
+			match_sync.broadcast_data("coop_interact", {})
+
+
+func _money_views() -> Array:
+	var out: Array = []
+	for pickup: MoneyPickup in _money_pickups:
+		if is_instance_valid(pickup) and not pickup.collected_flag:
+			out.append({"pos": pickup.global_position, "value": pickup.value})
+	return out
+
+
+func _mall_progress() -> int:
+	var mall := _mall_complex()
+	return mall.cleared_count() if mall != null else 0
+
+
+func _coop_broadcast_state() -> void:
+	if match_sync == null:
+		return
+	var rivals: Array = []
+	for enemy: Enemy in enemies:
+		if is_instance_valid(enemy) and not enemy.is_knocked_out():
+			rivals.append(enemy.snapshot())
+	var santa_snap: Variant = null
+	if santa != null and is_instance_valid(santa):
+		santa_snap = santa.snapshot()
+	var opened_gates: Array = []
+	if neighborhood != null and is_instance_valid(neighborhood):
+		for gate: Gate in neighborhood.gates():
+			if gate.is_open:
+				opened_gates.append(gate.gate_id)
+	var cleared: Array = []
+	for id_variant: Variant in _district_state.keys():
+		if str(_district_state[id_variant]) == "cleared":
+			cleared.append(str(id_variant))
+	var key_views: Array = []
+	for pickup: KeyPickup in _key_pickups:
+		if is_instance_valid(pickup) and not pickup.collected_flag:
+			key_views.append({"pos": pickup.global_position, "slot": pickup.slot, "total": pickup.total})
+	match_sync.broadcast_data("coop_state", {
+		"rivals": rivals,
+		"santa": santa_snap,
+		"keys": _keys,
+		"key_pickups": key_views,
+		"money": _money,
+		"money_pickups": _money_views(),
+		"shop_offers": _shop_offers.duplicate(),
+		"shop_prices": _shop_prices.duplicate(),
+		"shop_sold": _shop_sold.duplicate(),
+		"mall_progress": _mall_progress(),
+		"gates": opened_gates,
+		"cleared": cleared,
+		"mall_open": _mall_doors != null and is_instance_valid(_mall_doors) and _mall_doors.is_open,
+		"phase": _coop_phase,
+		"district": _active_district,
+		"plot_wave": _coop_district_wave,
+		"plot_waves": _coop_district_wave_total,
+		"hideout_revealed": _hideout_revealed,
+		"hideout": _hideout_id if _hideout_revealed else "",
+	})
+
+
+## Client: sync keys, opened gates, mall doors, phase and trail from a snapshot.
+func _apply_coop_world_state(data: Dictionary) -> void:
+	var new_keys := int(data.get("keys", _keys))
+	if new_keys > _keys and is_multiplayer:
+		hud.show_toast("GIANT KEY COLLECTED  •  KEYS x%d" % new_keys, 2.0)
+	_keys = new_keys
+	if data.has("money"):
+		_money = maxi(0, int(data.get("money", _money)))
+		hud.set_money(_money)
+	if my_peer_id != 1:
+		if data.has("money_pickups") and data.get("money_pickups") is Array:
+			_sync_coop_money_views(data.get("money_pickups") as Array)
+		if data.has("shop_offers") and data.get("shop_offers") is Array:
+			var raw_offers: Array = data.get("shop_offers") as Array
+			var raw_prices: Array = data.get("shop_prices", []) as Array
+			var raw_sold: Array = data.get("shop_sold", []) as Array
+			if raw_offers.size() == 3 or _shop_offers.is_empty():
+				_shop_offers.clear()
+				_shop_prices.clear()
+				_shop_sold.clear()
+				for i in raw_offers.size():
+					_shop_offers.append(str(raw_offers[i]))
+					_shop_prices.append(int(raw_prices[i]) if i < raw_prices.size() else 18 + i * 9)
+					_shop_sold.append(bool(raw_sold[i]) if i < raw_sold.size() else false)
+				if shop_overlay != null and shop_overlay.is_open():
+					shop_overlay.refresh(_money, _shop_sold)
+		if data.has("mall_progress"):
+			var mall_state := _mall_complex()
+			if mall_state != null:
+				mall_state.apply_progress(int(data.get("mall_progress", 0)))
+	var phase := str(data.get("phase", _coop_phase))
+	if phase == "explore" and (_coop_phase == "pick" or _coop_phase == "boss_intro"):
+		# Host finished the card pick round: leave the picker phase, clear the
+		# waiting flag and let the client kid move again.
+		_coop_phase = phase
+		_coop_waiting_picks = false
+		_coop_picks_done.clear()
+		_coop_pick_timeout = 0.0
+		_unfreeze_local_after_modal()
+	elif phase != "" and _coop_phase != "pick" and _coop_phase != "boss_intro":
+		_coop_phase = phase
+	if my_peer_id != 1 and data.has("key_pickups") and (data.get("key_pickups") is Array):
+		_sync_coop_key_views(data.get("key_pickups") as Array)
+	var district := str(data.get("district", _active_district))
+	if district != "":
+		_active_district = district
+	if data.has("plot_wave"):
+		_coop_district_wave = maxi(1, int(data.get("plot_wave", _coop_district_wave)))
+	if data.has("plot_waves"):
+		_coop_district_wave_total = maxi(1, int(data.get("plot_waves", _coop_district_wave_total)))
+	var raw_cleared: Variant = data.get("cleared", [])
+	if raw_cleared is Array:
+		for id_v: Variant in raw_cleared as Array:
+			_district_state[str(id_v)] = "cleared"
+	if neighborhood != null and is_instance_valid(neighborhood):
+		var raw_gates: Variant = data.get("gates", [])
+		if raw_gates is Array:
+			for gid_v: Variant in raw_gates as Array:
+				var gate := neighborhood.gate_by_id(str(gid_v))
+				if gate != null and not gate.is_open:
+					gate.open(false)
+	if bool(data.get("mall_open", false)) and _mall_doors != null and is_instance_valid(_mall_doors) and not _mall_doors.is_open:
+		_mall_doors.open(false)
+	if bool(data.get("hideout_revealed", false)) and not _hideout_revealed:
+		_hideout_revealed = true
+		var hid := str(data.get("hideout", ""))
+		if hid != "" and neighborhood != null and is_instance_valid(neighborhood):
+			neighborhood.show_trail_hint(hid)
+			hud.show_toast("TRAIL! Santa was seen near %s" % neighborhood.district_name(hid).to_upper(), 3.6)
+
+
+## Client: show the host's uncollected giant keys as spinning pickup views.
+## Entries are {pos, slot, total} so the client labels match the host's
+## GIANT KEY k/N signs; bare Vector3 entries are still accepted.
+func _sync_coop_key_views(raw_positions: Array) -> void:
+	if _actors_root == null or not is_instance_valid(_actors_root):
+		return
+	var wanted: Array = []
+	for pv: Variant in raw_positions:
+		if pv is Vector3:
+			wanted.append({"pos": pv as Vector3, "slot": 0, "total": 1})
+		elif pv is Dictionary:
+			var entry_d: Dictionary = pv as Dictionary
+			if entry_d.get("pos", null) is Vector3:
+				wanted.append({"pos": entry_d.get("pos") as Vector3, "slot": int(entry_d.get("slot", 0)), "total": maxi(1, int(entry_d.get("total", 1)))})
+	for i in range(_key_pickups.size() - 1, -1, -1):
+		var view := _key_pickups[i]
+		if not is_instance_valid(view):
+			_key_pickups.remove_at(i)
+			continue
+		var matched := -1
+		for j in wanted.size():
+			var wpos: Vector3 = (wanted[j] as Dictionary).get("pos", Vector3.ZERO) as Vector3
+			if Vector2(view.global_position.x - wpos.x, view.global_position.z - wpos.z).length() < 0.6:
+				matched = j
+				break
+		if matched >= 0:
+			wanted.remove_at(matched)
+		else:
+			view.queue_free()
+			_key_pickups.remove_at(i)
+	for entry_v: Variant in wanted:
+		var entry: Dictionary = entry_v as Dictionary
+		var pos: Vector3 = entry.get("pos", Vector3.ZERO) as Vector3
+		var pickup := KeyPickup.new()
+		pickup.setup("key_sync", pos, int(entry.get("slot", 0)), int(entry.get("total", 1)))
+		pickup.name = "KeyView_%d" % _coop_enemy_next_id
+		_coop_enemy_next_id += 1
+		_actors_root.add_child(pickup)
+		_key_pickups.append(pickup)
+
+
+## Which district a gate leads to from a player's side. Approach from the
+## far side opens back toward `from_district` instead of wasting a key.
+func _gate_target_for(gate: Gate, pos: Vector3) -> String:
+	if gate == null:
+		return ""
+	if gate.to_district == "mall":
+		return "mall"
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return gate.to_district
+	var from_c := neighborhood.district_center(gate.from_district)
+	var to_c := neighborhood.district_center(gate.to_district)
+	var axis := Vector3(to_c.x - from_c.x, 0.0, to_c.z - from_c.z)
+	if axis.length() < 0.01:
+		return gate.to_district
+	axis = axis.normalized()
+	var rel := Vector3(pos.x - gate.position.x, 0.0, pos.z - gate.position.z)
+	# On the from_district side (negative dot) opens toward to_district.
+	return gate.to_district if rel.dot(axis) < 0.0 else gate.from_district
+
+
+## Client: host snapshot of the rival kids, mall cops and Santa becomes views.
+func _on_coop_state(data: Dictionary) -> void:
+	_apply_coop_world_state(data)
+	var seen: Dictionary = {}
+	var raw_rivals: Variant = data.get("rivals", [])
+	if raw_rivals is Array:
+		for item: Variant in raw_rivals as Array:
+			if not (item is Dictionary):
+				continue
+			var snap: Dictionary = item as Dictionary
+			var rid := int(snap.get("id", 0))
+			if rid <= 0:
+				continue
+			seen[rid] = true
+			var view := _coop_views.get(rid) as CoopEnemyView
+			if view == null or not is_instance_valid(view):
+				var kind := str(snap.get("kind", "rival"))
+				view = CoopEnemyView.new()
+				view.setup(rid, 2 + (rid % 5), "Mall Cop" if kind == "cop" else "Rival", kind)
+				view.target_pos = snap.get("pos", Vector3.ZERO) as Vector3
+				_actors_root.add_child(view)
+				_coop_views[rid] = view
+			view.apply_snapshot(snap)
+	for rid_variant: Variant in _coop_views.keys():
+		var rid := int(rid_variant)
+		if seen.has(rid):
+			continue
+		var gone_view := _coop_views.get(rid) as CoopEnemyView
+		if gone_view != null and is_instance_valid(gone_view) and not gone_view.down:
+			gone_view.apply_snapshot({"down": true, "pos": gone_view.target_pos})
+	var santa_snap: Variant = data.get("santa", null)
+	if santa_snap is Dictionary:
+		var santa_d: Dictionary = santa_snap as Dictionary
+		var spot := neighborhood.hideout_center() if neighborhood != null and is_instance_valid(neighborhood) else Neighborhood.SANTA_SPOT
+		var sv := _ensure_coop_santa_view(santa_d.get("pos", spot) as Vector3)
+		sv.apply_snapshot(santa_d)
+
+
+func _ensure_coop_santa_view(pos: Vector3) -> SantaBoss:
+	if _coop_santa_view == null or not is_instance_valid(_coop_santa_view):
+		_coop_santa_view = SantaBoss.new()
+		_coop_santa_view.name = "SantaView"
+		_coop_santa_view.setup_remote()
+		_coop_santa_view.position = pos
+		_actors_root.add_child(_coop_santa_view)
+	return _coop_santa_view
+
+
+## Client: next district wave / boss phase from the host.
+func _coop_on_next(data: Dictionary) -> void:
+	var phase := str(data.get("phase", "wave"))
+	wave = int(data.get("wave", wave))
+	_active_district = str(data.get("district", _active_district))
+	_keys = int(data.get("keys", _keys))
+	_coop_phase = phase
+	_coop_waiting_picks = false
+	if upgrade_overlay.is_open():
+		upgrade_overlay.close()
+	_unfreeze_local_after_modal()
+	if phase == "boss_intro":
+		_send_mp_state()
+		return
+	if phase == "boss":
+		_coop_district_wave = 1
+		_coop_district_wave_total = 1
+		var spot_raw: Variant = data.get("spot", null)
+		var spot: Vector3 = spot_raw as Vector3 if spot_raw is Vector3 else (neighborhood.hideout_center() if neighborhood != null and is_instance_valid(neighborhood) else Neighborhood.SANTA_SPOT)
+		_ensure_coop_santa_view(spot)
+		hud.set_wave(wave)
+		hud.show_toast("THE MALL SANTA!  Defeat him and his Mall Cops!", 3.2)
+	else:
+		if data.has("plot_wave"):
+			_coop_district_wave = maxi(1, int(data.get("plot_wave", 1)))
+		if data.has("plot_waves"):
+			_coop_district_wave_total = maxi(1, int(data.get("plot_waves", 1)))
+		hud.set_wave(wave)
+		hud.show_wave_banner(wave)
+		var dname := neighborhood.district_name(_active_district).to_upper() if neighborhood != null and is_instance_valid(neighborhood) else "DISTRICT"
+		var toast := "SEARCH %s  •  WAVE %d/%d  •  CLEAR ALL FOR %d KEY%s" % [dname, _coop_district_wave, _coop_district_wave_total, _coop_district_wave_total, "" if _coop_district_wave_total == 1 else "S"]
+		var mall_next := _mall_complex()
+		if _active_district == "mall" and mall_next != null:
+			toast = "%s  •  WAVE %d/%d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [mall_next.cell_name(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)).to_upper(), _coop_district_wave, _coop_district_wave_total]
+		var twist_text := Neighborhood.plot_twist_name(str(data.get("twist", "")))
+		if twist_text != "":
+			toast += "  •  " + twist_text
+		hud.show_toast(toast, 2.6)
+	audio.play("wave", 1.0)
+	_send_mp_state()
+
+
+func _coop_on_clear(data: Dictionary) -> void:
+	_coop_phase = "pick"
+	_coop_waiting_picks = true
+	wave = int(data.get("wave", wave))
+	_active_district = str(data.get("district", _active_district))
+	var plot_wave := maxi(1, int(data.get("plot_wave", 1)))
+	var plot_waves := maxi(1, int(data.get("plot_waves", 1)))
+	_coop_district_wave = plot_wave
+	_coop_district_wave_total = plot_waves
+	if int(data.get("keys_dropped", 0)) > 0:
+		_district_state[_active_district] = "cleared"
+	var mall_clear := _mall_complex()
+	if mall_clear != null and _active_district == "mall":
+		mall_clear.apply_progress(int(data.get("mall_cleared", plot_wave)))
+	_coop_open_pick(wave, _active_district, plot_wave, plot_waves)
+
+
+## Co-op: nearest living player node (local kid or a remote kid) to `from`.
+## Used by rival kids and the mall Santa so they chase every player, not only
+## the host. Returns null when every player is down.
+func _coop_nearest_player_node(from: Vector3) -> Node3D:
+	# Solo Story Mode has no mp_players roster: the only living target is the kid.
+	if not is_multiplayer:
+		if player != null and is_instance_valid(player) and not downed and player.active:
+			return player
+		return null
+	var best: Node3D = null
+	var best_dist := 1.0e9
+	for id: int in _sorted_peer_ids():
+		var node: Node3D = null
+		if id == my_peer_id:
+			if downed or player == null or not player.active:
+				continue
+			node = player
+		else:
+			var rec: Dictionary = mp_players.get(id, {})
+			if bool(rec.get("downed", false)):
+				continue
+			var remote := rec.get("node") as RemotePlayer
+			if remote == null or not is_instance_valid(remote) or remote.downed:
+				continue
+			node = remote
+		var d := Vector2(node.global_position.x - from.x, node.global_position.z - from.z).length()
+		if d < best_dist:
+			best_dist = d
+			best = node
+	return best
+
+
+## The host's peer id whose kid was aimed at, or a point near the local kid.
+func _coop_pick_target_pos(fallback: Vector3) -> Vector3:
+	var alive: Array[int] = []
+	for id: int in _sorted_peer_ids():
+		var rec: Dictionary = mp_players.get(id, {})
+		if not bool(rec.get("downed", false)):
+			alive.append(id)
+	if alive.is_empty():
+		return fallback if my_peer_id != 1 else player.global_position + Vector3(0.0, 1.0, 0.0)
+	var pick := alive[_rng.randi() % alive.size()]
+	if pick == my_peer_id and not downed:
+		return player.global_position + Vector3(0.0, 1.0, 0.0)
+	var rec: Dictionary = mp_players[pick]
+	return (rec.get("pos", fallback) as Vector3) + Vector3(0.0, 1.0, 0.0)
+
+
+## Rival kid's lob: host picks a target player, spawns the arc on every peer.
+func _on_coop_rival_throw(origin: Vector3, target_pos: Vector3, speed: float, _enemy: Enemy) -> void:
+	if not is_coop or state != GameState.PLAYING or match_over:
+		return
+	var aim := _coop_pick_target_pos(target_pos)
+	_spawn_coop_lob(origin, aim, speed, 1, 1.0)
+	if match_sync != null:
+		match_sync.broadcast_data("coop_lob", {"origin": origin, "target": aim, "speed": speed, "damage": 1, "radius": 1.0})
+
+
+## Santa's heavy lob: 2 damage, bigger snowball.
+func _on_coop_santa_throw(origin: Vector3, target_pos: Vector3, speed: float) -> void:
+	if not is_coop or state != GameState.PLAYING or match_over:
+		return
+	var aim := _coop_pick_target_pos(target_pos)
+	_spawn_coop_lob(origin, aim, speed, 2, 1.35)
+	if match_sync != null:
+		match_sync.broadcast_data("coop_lob", {"origin": origin, "target": aim, "speed": speed, "damage": 2, "radius": 1.35})
+
+
+func _spawn_coop_lob(origin: Vector3, target: Vector3, speed: float, damage: int, radius_scale: float) -> void:
+	if state != GameState.PLAYING:
+		return
+	var to := target - origin
+	var flat := Vector2(to.x, to.z)
+	if flat.length() < 0.05:
+		return
+	var flight := clampf(flat.length() / maxf(speed, 1.0), 0.55, 1.30)
+	var target_y := maxf(0.95, target.y)
+	var vy := (target_y - origin.y + 0.5 * Snowball.GRAVITY * flight * flight) / flight
+	var vel := Vector3(flat.x / flight, vy, flat.y / flight)
+	_spawn_snowball("enemy", "lob", origin, vel.normalized(), vel.length(), 0, true, {"damage": damage, "radius_scale": radius_scale})
+	audio.play("throw", 0.82)
+
+
+## Host: rival kid KO'd in co-op. Credit the peer whose snowball landed last.
+func _on_coop_rival_defeated(enemy: Enemy, pos: Vector3) -> void:
+	var attacker := enemy.last_attacker_peer
+	if attacker <= 0 or not mp_players.has(attacker):
+		attacker = my_peer_id
+	if mp_players.has(attacker):
+		var rec: Dictionary = mp_players[attacker]
+		rec["kos"] = int(rec.get("kos", 0)) + 1
+	if attacker == my_peer_id:
+		kos += 1
+		score = kos * 100 + _coop_santa_hits * 25
+		hud.show_toast("MALL COP DOWN!  +100" if enemy is MallCop else "RIVAL KO!  +100", 1.6)
+	elif match_sync != null:
+		match_sync.broadcast_event("coop_ko", attacker, 1)
+	audio.play("ko")
+	_replay_add_event("hit", {"peer": attacker, "victim": 0, "v": pos + Vector3(0.0, 0.8, 0.0), "value": 2})
+	_spawn_puff(pos + Vector3(0.0, 0.7, 0.0))
+	_spawn_money(pos)
+	if not is_multiplayer and player != null and not downed:
+		_maybe_drop_heart(pos)
+
+
+## Host: a snowball hit Santa. Credit the thrower's score.
+func _on_santa_hit(attacker_peer: int, damage: int, _hp_left: int) -> void:
+	if not is_coop:
+		return
+	var attacker := attacker_peer
+	if attacker <= 0 or not mp_players.has(attacker):
+		attacker = my_peer_id
+	if mp_players.has(attacker):
+		var rec: Dictionary = mp_players[attacker]
+		rec["santa_hits"] = int(rec.get("santa_hits", 0)) + damage
+	_replay_add_event("hit", {"peer": attacker, "victim": -1, "v": santa.global_position + Vector3(0.0, 1.2, 0.0), "value": 1})
+	if attacker == my_peer_id:
+		_coop_santa_hits += damage
+		score = kos * 100 + _coop_santa_hits * 25
+	elif match_sync != null:
+		match_sync.broadcast_event("coop_santa_hit", attacker, damage)
+
+
+## Host: the mall Santa is down. Work out everyone's run score and tell the team.
+func _on_santa_defeated(pos: Vector3) -> void:
+	if not is_coop or _coop_win_sent:
+		return
+	_coop_win_sent = true
+	_coop_phase = "done"
+	# Publish the knocked-out Santa snapshot first so client puppets play the
+	# defeat animation before the result screen opens.
+	_coop_broadcast_state()
+	_spawn_puff(pos + Vector3(0.0, 1.2, 0.0), Color("ffd166"))
+	audio.play("win")
+	var scores: Dictionary = {}
+	var mvp := -1
+	var best := -1
+	for id: int in _sorted_peer_ids():
+		var rec: Dictionary = mp_players[id]
+		var s := int(rec.get("kos", 0)) * 100 + int(rec.get("santa_hits", 0)) * 25 + int(rec.get("hearts", 0)) * 10 + 500
+		scores[id] = s
+		if s > best:
+			best = s
+			mvp = id
+	if mvp < 0:
+		mvp = my_peer_id
+	_coop_mvp = mvp
+	_coop_win_scores = scores
+	_coop_win_timer = COOP_WIN_DELAY
+	_coop_win_pending = true
+	if match_sync != null:
+		match_sync.broadcast_data("coop_win", {"scores": scores, "mvp": mvp, "delay": COOP_WIN_DELAY})
+
+
+## Client: host sent the final run scores.
+func _coop_on_win(data: Dictionary) -> void:
+	_coop_phase = "done"
+	_coop_win_sent = true
+	_coop_win_scores.clear()
+	var raw: Variant = data.get("scores", {})
+	if raw is Dictionary:
+		for key: Variant in (raw as Dictionary).keys():
+			_coop_win_scores[int(key)] = int((raw as Dictionary)[key])
+	_coop_mvp = int(data.get("mvp", -1))
+	_coop_win_timer = float(data.get("delay", COOP_WIN_DELAY))
+	_coop_win_pending = true
+
+
+func _finish_coop_win() -> void:
+	if _coop_ended:
+		return
+	_coop_ended = true
+	var mine := int(_coop_win_scores.get(my_peer_id, kos * 100 + _coop_santa_hits * 25 + 500))
+	score = mine
+	var team_total := 0
+	for key: Variant in _coop_win_scores.keys():
+		team_total += int(_coop_win_scores[key])
+	var mvp_rec: Dictionary = mp_players.get(_coop_mvp, {})
+	var mvp_name := str(mvp_rec.get("name", "Player"))
+	var detail := ""
+	if is_multiplayer:
+		detail = "YOUR SCORE %d  •  TEAM SCORE %d  •  MVP %s" % [mine, team_total, mvp_name.to_upper()]
+	else:
+		detail = "FINAL SCORE %d  •  MALL SANTA DEFEATED" % mine
+	_finish_match("SANTA DEFEATED!", detail, true, false)
+
+
+## Data messages from MatchSync: co-op and versus-round control messages live
+## here, next to the Play of the Game clip choice.
+func _on_mp_data(sender: int, kind: String, data: Dictionary) -> void:
+	if not is_multiplayer:
+		return
+	if kind == "potg":
+		_on_potg_data(sender, data)
+		return
+	if is_coop:
+		_coop_on_data(sender, kind, data)
+		return
+	match kind:
+		"round_cards":
+			if sender == 1 and my_peer_id != 1:
+				_apply_round_cards(data)
+		"round_start":
+			if sender == 1 and my_peer_id != 1:
+				_sync_round_wins(data)
+				_on_round_start(int(data.get("round", _round_number + 1)))
+		"card_picked":
+			if my_peer_id == 1 and _round_waiting_cards:
+				_round_picks[sender] = true
+		"round_final":
+			if sender == 1 and my_peer_id != 1:
+				_sync_round_wins(data)
+
+
+func _coop_on_data(sender: int, kind: String, data: Dictionary) -> void:
+	if my_peer_id == 1:
+		# The host's own broadcasts come back locally: ignore them here and
+		# only accept client messages (picks, gate requests, beds).
+		if sender == 1:
+			return
+		if kind == "coop_pick" and _coop_waiting_picks:
+			_coop_picks_done[sender] = true
+		elif kind == "coop_shop_buy":
+			_host_apply_shop_purchase(sender, int(data.get("index", -1)))
+		elif kind == "coop_interact":
+			_coop_interact_from(sender)
+		elif kind == "coop_bed":
+			_on_coop_bed(sender, int(data.get("index", -1)))
+		return
+	if sender != 1:
+		return
+	match kind:
+		"coop_seed":
+			_coop_apply_seed(int(data.get("seed", 0)))
+		"coop_state":
+			_on_coop_state(data)
+		"coop_next":
+			_coop_on_next(data)
+		"coop_shop_bought":
+			_on_coop_shop_bought(data)
+		"coop_clear":
+			_coop_on_clear(data)
+		"coop_lob":
+			_spawn_coop_lob(
+				data.get("origin", Vector3.ZERO) as Vector3,
+				data.get("target", Vector3.ZERO) as Vector3,
+				float(data.get("speed", 8.0)),
+				int(data.get("damage", 1)),
+				float(data.get("radius", 1.0))
+			)
+		"coop_win":
+			_coop_on_win(data)
+
+
+## Host: a client pressed A near a gate or the mall doors.
+func _coop_interact_from(sender: int) -> void:
+	if _coop_phase != "explore":
+		return
+	var rec: Dictionary = mp_players.get(sender, {})
+	var pos: Vector3 = rec.get("pos", Vector3.ZERO) as Vector3
+	if _try_interact_at(pos, sender):
+		_coop_broadcast_state()
 
 
 func _finish_match(title: String, detail: String, win: bool, announce: bool = true) -> void:
 	if match_over:
 		return
 	match_over = true
+	_round_active = false
+	_round_waiting_cards = false
+	_coop_waiting_picks = false
+	_close_death_replay()
+	if upgrade_overlay.is_open():
+		upgrade_overlay.close()
 	player.set_active(false)
 	_set_scoreboard(false)
 	hud.set_cover(false)
 	hud.set_down(false)
 	audio.play("win" if win else "game_over")
-	_finalize_replay({"result_title": title, "result_detail": detail, "win": win, "winner_peer": _potg_winner_peer(), "score": score, "kos": kos, "distance": distance})
-	var note := "Replay saved  •  Play of the Game coming up..." if _replay_saved else "Play of the Game coming up..."
+	if not is_multiplayer:
+		# Solo result screens (tutorial, solo Santa Hunt, Story Mode): no
+		# replay, no victory cinematic and no Play of the Game. Start plays
+		# again right away.
+		hud.show_match_over(title, detail, score, win, "")
+		hud.set_result_prompt("PRESS START TO PLAY AGAIN")
+		return
+	var winner_peer := _potg_winner_peer()
+	_finalize_replay({"result_title": title, "result_detail": detail, "win": win, "winner_peer": winner_peer, "score": score, "kos": kos, "distance": distance})
+	var note := "Replay saved  •  Victory ceremony coming up..." if _replay_saved else "Victory ceremony coming up..."
 	hud.show_match_over(title, detail, score, win, note)
 	if announce and not _match_over_sent and match_sync != null:
 		_match_over_sent = true
 		var winner := _match_winner()
 		match_sync.broadcast_event("match_over", int(winner.get("team", GameModes.TEAM_NONE)), int(winner.get("id", -1)))
-	_begin_potg_flow()
+	# The winner's cinematic plays first; the Play of the Game opens after it.
+	_begin_victory_flow(title, detail)
+
+
+# -- Victory cinematic ---------------------------------------------------------
+
+## Peer whose kid gets the victory animation: the champion in versus, the run
+## MVP in co-op.
+func _victory_peer() -> int:
+	if is_coop:
+		return _coop_mvp
+	if mp_players.is_empty():
+		return -1
+	if is_team_mode:
+		var winning_team := int(_match_winner().get("team", GameModes.TEAM_NONE))
+		var best := -1
+		var best_kos := -1
+		for id: int in _sorted_peer_ids():
+			if _team_of(id) != winning_team:
+				continue
+			var k := int((mp_players[id] as Dictionary).get("kos", 0))
+			if k > best_kos:
+				best_kos = k
+				best = id
+		if best >= 0:
+			return best
+		return _sorted_peer_ids()[0]
+	return int(_match_winner().get("id", -1))
+
+
+func _victory_meta(title: String, detail: String) -> Dictionary:
+	var winner_peer := _victory_peer()
+	if winner_peer < 0 or not mp_players.has(winner_peer):
+		winner_peer = _potg_winner_peer()
+	if winner_peer < 0 or not mp_players.has(winner_peer):
+		winner_peer = my_peer_id
+	var rec: Dictionary = mp_players.get(winner_peer, {})
+	var subtitle := "MATCH WINNER"
+	if is_coop:
+		subtitle = "SANTA HUNT MVP"
+	elif is_team_mode:
+		var wteam := int(rec.get("team", GameModes.TEAM_NONE))
+		if wteam >= 0:
+			subtitle = "%s TEAM  •  MATCH WINNER" % GameModes.team_name(wteam)
+	if detail != "":
+		subtitle += "  •  " + detail
+	return {
+		"name": str(rec.get("name", "Player")),
+		"color_index": int(rec.get("color", _color_index_of(winner_peer))),
+		"team": int(rec.get("team", GameModes.TEAM_NONE)),
+		"title": "VICTORY",
+		"subtitle": subtitle,
+		"clip": "",
+	}
+
+
+func _begin_victory_flow(title: String, detail: String) -> void:
+	var meta := _victory_meta(title, detail)
+	if _victory_cinematic != null and is_instance_valid(_victory_cinematic):
+		UiModal.pop(_victory_cinematic.get("_root") as Control)
+		_victory_cinematic.queue_free()
+	_victory_cinematic = VictoryCinematic.new()
+	_victory_cinematic.name = "VictoryCinematic"
+	add_child(_victory_cinematic)
+	_victory_cinematic.finished.connect(_on_victory_finished)
+	_victory_cinematic.start(meta)
+
+
+func _on_victory_finished(_skipped: bool) -> void:
+	_victory_cinematic = null
+	if not match_over:
+		return
+	if not _potg_flow_active:
+		_begin_potg_flow()
+	# The result buttons are usable again until the Play of the Game opens (or
+	# right away when there is no replay to recap).
+	if _potg_overlay == null:
+		hud.focus_result_default()
 
 
 # -- Replays and Play of the Game ---------------------------------------------
@@ -1879,8 +4466,8 @@ func _finalize_replay(result: Dictionary) -> void:
 	else:
 		map_title_text = GameMaps.display_name(map_id)
 	_replay_data = _replay_recorder.finalize({
-		"map_id": map_id,
-		"map_name": map_title_text,
+		"map_id": "coop" if is_coop else map_id,
+		"map_name": "Snowball Street" if is_coop else map_title_text,
 		"game_mode": game_mode,
 		"is_multiplayer": is_multiplayer,
 		"score": score,
@@ -1937,6 +4524,14 @@ func _begin_potg_flow() -> void:
 	if not is_multiplayer:
 		return
 	if _replay_data == null or _replay_data.duration <= 0.01:
+		# No usable replay: do not dead-end on the result screen. The host still
+		# returns everyone to the lobby after the result countdown.
+		var net0 := _net()
+		var real0 := is_multiplayer and net0 != null and bool(net0.get("in_match"))
+		if real0 and bool(net0.get("is_host")):
+			_potg_flow_active = false
+			_return_timer = RESULT_LOBBY_RETURN_DELAY
+			hud.set_result_prompt("RETURNING TO LOBBY...")
 		return
 	_potg_flow_active = true
 	_potg_info_ready = false
@@ -1977,8 +4572,8 @@ func _broadcast_potg() -> void:
 	})
 
 
-func _on_mp_data(sender: int, kind: String, data: Dictionary) -> void:
-	if kind != "potg" or not is_multiplayer or _replay_data == null:
+func _on_potg_data(sender: int, data: Dictionary) -> void:
+	if not is_multiplayer or _replay_data == null:
 		return
 	var net := _net()
 	if net != null and bool(net.get("is_host")):
@@ -2003,14 +4598,21 @@ func _on_mp_data(sender: int, kind: String, data: Dictionary) -> void:
 	if not _potg_flow_active:
 		_potg_flow_active = true
 		_potg_elapsed = 0.0
-	_potg_info_ready = true
-	_potg_start_delay = maxf(0.15, POTG_DELAY - _potg_elapsed)
+		_potg_info_ready = true
+		_potg_start_delay = maxf(0.15, POTG_DELAY - _potg_elapsed)
+	else:
+		_potg_info_ready = true
+		if _potg_start_delay > 0.15:
+			_potg_start_delay = 0.15
 
 
 func _update_potg_flow(delta: float) -> void:
+	if _victory_cinematic != null and is_instance_valid(_victory_cinematic):
+		return
 	if _return_timer >= 0.0 and not _lobby_returning:
 		if not pause_menu.is_open():
 			_return_timer -= delta
+			_update_result_return_prompt()
 			if _return_timer <= 0.0:
 				_return_timer = -1.0
 				_request_return_to_lobby()
@@ -2029,6 +4631,17 @@ func _update_potg_flow(delta: float) -> void:
 		_potg_start_delay -= delta
 		if _potg_start_delay <= 0.0:
 			_open_potg_overlay()
+
+
+## Host: show the seconds left before the automatic return to the lobby. The
+## result screen still lets the host press PLAY AGAIN or MAIN MENU meanwhile.
+func _update_result_return_prompt() -> void:
+	if _return_timer < 0.0 or not is_multiplayer:
+		return
+	var net := _net()
+	if net == null or not bool(net.get("in_match")) or not bool(net.get("is_host")):
+		return
+	hud.set_result_prompt("RETURNING TO LOBBY IN %d s..." % maxi(1, ceili(_return_timer)))
 
 
 func _open_potg_overlay() -> void:
@@ -2051,18 +4664,20 @@ func _on_potg_finished(skipped: bool) -> void:
 	var real_net_match := is_multiplayer and net != null and bool(net.get("in_match"))
 	if real_net_match:
 		if bool(net.get("is_host")):
-			_return_timer = POTG_RETURN_SKIP_DELAY if skipped else POTG_RETURN_DELAY
-			hud.set_result_prompt("RETURNING TO LOBBY...")
-			hud.set_result_note("Next round starts from the same lobby — pick a map or mode and go again!")
+			_return_timer = RESULT_LOBBY_RETURN_DELAY
+			hud.set_result_prompt("RETURNING TO LOBBY IN %d s..." % int(RESULT_LOBBY_RETURN_DELAY))
+			hud.set_result_note("PLAY AGAIN returns to the lobby for the next round  •  MAIN MENU leaves the session")
 		else:
 			hud.set_result_prompt("WAITING FOR HOST...")
-			hud.set_result_note("You will go back to the lobby with everyone after the recap.")
+			hud.set_result_note("PLAY AGAIN asks the host to return everyone to the lobby now.")
+		hud.focus_result_default()
 		return
 	hud.set_result_prompt("PRESS START TO PLAY AGAIN" if not is_multiplayer else "PRESS START FOR OPTIONS")
 	if _replay_saved:
 		hud.set_result_note("Replay saved to your replays folder. Watch it or render highlights from Replays on the main menu.")
 	elif _replay_data != null:
 		hud.set_result_note("Replay recorded for this session (could not be saved to disk on this platform).")
+	hud.focus_result_default()
 
 
 func _request_return_to_lobby() -> void:
@@ -2084,6 +4699,9 @@ func _go_to_lobby_scene() -> void:
 		return
 	_lobby_returning = true
 	_cancel_potg_flow()
+	_close_death_replay()
+	if upgrade_overlay != null and upgrade_overlay.is_open():
+		upgrade_overlay.close()
 	if pause_menu.is_open():
 		pause_menu.close()
 	if _replay_recorder != null:
@@ -2099,6 +4717,11 @@ func _go_to_lobby_scene() -> void:
 func _cancel_potg_flow() -> void:
 	_potg_flow_active = false
 	_return_timer = -1.0
+	if _victory_cinematic != null and is_instance_valid(_victory_cinematic):
+		if _victory_cinematic.finished.is_connected(_on_victory_finished):
+			_victory_cinematic.finished.disconnect(_on_victory_finished)
+		_victory_cinematic.queue_free()
+	_victory_cinematic = null
 	if _potg_overlay != null and is_instance_valid(_potg_overlay):
 		if _potg_overlay.finished.is_connected(_on_potg_finished):
 			_potg_overlay.finished.disconnect(_on_potg_finished)
@@ -2113,6 +4736,8 @@ func _send_mp_state() -> void:
 	var state_data := {
 		"pos": player.global_position,
 		"yaw": yaw,
+		"cards": player.cards.duplicate(),
+		"max_hearts": player.max_hearts,
 		"crouched": player.crouched,
 		"aiming": player.aiming,
 		"jumping": player.jumping,
@@ -2149,6 +4774,8 @@ func _send_mp_state() -> void:
 		rec["carrying"] = carrying
 		rec["on_hill"] = on_hill
 		rec["hill_points"] = hill_points
+		rec["cards"] = player.cards.duplicate()
+		rec["max_hearts"] = player.max_hearts
 
 
 func _on_mp_state(peer_id: int, state: Dictionary) -> void:
@@ -2180,16 +4807,25 @@ func _on_mp_state(peer_id: int, state: Dictionary) -> void:
 	rec["on_hill"] = bool(state.get("on_hill", false))
 	rec["hill_points"] = float(state.get("hill_points", 0.0))
 	rec["input"] = int(state.get("input", 0))
+	var raw_cards: Variant = state.get("cards", null)
+	if raw_cards is Array:
+		rec["cards"] = (raw_cards as Array).duplicate()
+	rec["max_hearts"] = int(state.get("max_hearts", rec.get("max_hearts", Player.MAX_HEARTS)))
 
 
 func _on_mp_throw(peer_id: int, mode_name: String, origin: Vector3, dir: Vector3) -> void:
 	if state != GameState.PLAYING or match_over or not _mp_sync_enabled:
 		return
-	var ball := _spawn_snowball("p%d" % peer_id, mode_name, origin, dir, 14.0, peer_id, true)
+	var mods: Dictionary = {}
+	if peer_id == my_peer_id:
+		mods = player.snowball_mods()
+	elif mp_players.has(peer_id):
+		mods = Upgrades.snowball_mods((mp_players[peer_id] as Dictionary).get("cards", []))
+	var ball := _spawn_snowball("p%d" % peer_id, mode_name, origin, dir, 14.0, peer_id, true, mods)
 	if ball == null:
 		return
 	_replay_add_event("throw", {"peer": peer_id, "v": origin, "v2": dir.normalized(), "mode": mode_name, "speed": _replay_throw_speed(mode_name)})
-	if ball.mode == Snowball.Mode.HOMING:
+	if ball.mode == Snowball.Mode.HOMING and not is_coop:
 		# Every peer picks the nearest kid to the throw that is not the thrower
 		# (the local kid is a candidate when the throw comes from another peer).
 		ball.target_node = _nearest_homing_target(peer_id, origin)
@@ -2236,12 +4872,14 @@ func _on_ball_struck_local(ball: Snowball, dealt: bool) -> void:
 		match_sync.broadcast_hit(ball.owner_peer, my_peer_id, ball.global_position, ko)
 
 
+
+
 func _on_local_down() -> void:
 	downed = true
 	_respawn_timer = MP_RESPAWN_TIME
 	player.set_active(false)
 	hud.set_cover(false)
-	hud.set_down(true, _respawn_timer)
+	hud.set_down(true, _respawn_timer, not is_multiplayer)
 	hud.show_toast("You were snowed in!  Respawning...", 2.0)
 	if carrying >= 0:
 		# A downed flag carrier drops the flag back at its base.
@@ -2249,10 +4887,46 @@ func _on_local_down() -> void:
 		_set_carried_local_rec()
 	on_hill = false
 	_send_mp_state()
+	_open_death_replay()
+
+
+## Show the HOW YOU DIED recap of the last seconds before this knockout while
+## the 10 s respawn timer runs. 1v1 (two players) may skip the timer itself.
+func _open_death_replay() -> void:
+	_close_death_replay()
+	# Solo Santa Hunt keeps the skippable respawn countdown, but solo runs record
+	# no replay, so there is no HOW YOU DIED recap to show.
+	if not is_multiplayer:
+		return
+	var respawn_skippable := mp_players.size() <= 2
+	var clip: ReplayData = null
+	if _replay_recorder != null:
+		clip = _replay_recorder.build_clip(4.5, {
+			"map_id": "coop" if is_coop else map_id,
+			"map_name": _match_map_label(),
+			"game_mode": game_mode,
+			"is_multiplayer": true,
+			"players": _replay_players_meta(),
+			"result_title": "HOW YOU DIED",
+			"result_detail": "%s was snowed in" % str(_local_rec().get("name", "Player")),
+			"winner_peer": my_peer_id,
+			"win": false,
+		})
+	_death_overlay = DeathReplayOverlay.new()
+	_death_overlay.name = "DeathReplayOverlay"
+	add_child(_death_overlay)
+	_death_overlay.finished.connect(_on_death_replay_finished)
+	_death_overlay.start(clip, {"peer": my_peer_id, "respawn_skippable": respawn_skippable, "respawn_left": _respawn_timer})
 
 
 func _on_mp_hit(attacker: int, victim: int, pos: Vector3, ko: bool) -> void:
 	_replay_add_event("hit", {"peer": attacker, "victim": victim, "v": pos, "value": 2 if ko else 1})
+	if is_coop:
+		# Co-op lobs are enemy fire (attacker 0): victim-side states already
+		# carry the damage, so this is only the shared splat feedback.
+		_spawn_puff(pos + Vector3(0.0, 0.6, 0.0))
+		audio.play("block", 1.05)
+		return
 	# Remove the attacker's balls near the impact so every screen agrees.
 	for i in range(snowballs.size() - 1, -1, -1):
 		var ball := snowballs[i]
@@ -2294,6 +4968,9 @@ func _on_mp_peer_left(peer_id: int, player_name_text: String) -> void:
 		if node != null and is_instance_valid(node):
 			node.queue_free()
 		mp_players.erase(peer_id)
+	_round_losers.erase(peer_id)
+	_round_picks.erase(peer_id)
+	_coop_picks_done.erase(peer_id)
 	hud.set_player_count(mp_players.size())
 	hud.show_toast("%s left the match." % player_name_text, 2.0)
 	_refresh_flag_looks()
@@ -2321,6 +4998,7 @@ func _build_scoreboard_rows() -> Array[Dictionary]:
 		var rec: Dictionary = mp_players[id]
 		var rec_kos := int(rec.get("kos", 0))
 		var team := int(rec.get("team", GameModes.TEAM_NONE))
+		var row_score := rec_kos * 100 + int(rec.get("santa_hits", 0)) * 25 if is_coop else rec_kos * 100
 		rows.append({
 			"id": id,
 			"name": str(rec.get("name", "Player")),
@@ -2329,9 +5007,10 @@ func _build_scoreboard_rows() -> Array[Dictionary]:
 			"kos": rec_kos,
 			"downs": int(rec.get("downs", 0)),
 			"hearts": int(rec.get("hearts", 0)),
+			"max_hearts": int(rec.get("max_hearts", Player.MAX_HEARTS)),
 			"distance": float(rec.get("distance", 0.0)),
 			"hill_points": float(rec.get("hill_points", 0.0)),
-			"score": rec_kos * 100,
+			"score": row_score,
 			"is_me": id == my_peer_id,
 		})
 	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:

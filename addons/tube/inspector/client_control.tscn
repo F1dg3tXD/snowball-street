@@ -1,87 +1,87 @@
-[gd_scene load_steps=3 format=3 uid="uid://c3p410vwblsb3"]
+[gd_scene format=3 uid="uid://c3p410vwblsb3"]
 
 [ext_resource type="Script" uid="uid://dadtx2xi0157" path="res://addons/tube/inspector/client_control.gd" id="1_xtewr"]
 [ext_resource type="Theme" uid="uid://bcibt73qths3g" path="res://addons/tube/inspector/theme.tres" id="1_y7bgu"]
 
-[node name="ClientControl" type="MarginContainer"]
+[node name="ClientControl" type="MarginContainer" unique_id=1976153764]
 offset_right = 245.0
 offset_bottom = 77.0
 theme = ExtResource("1_y7bgu")
 script = ExtResource("1_xtewr")
 metadata/_tab_index = 0
 
-[node name="VBoxContainer" type="VBoxContainer" parent="."]
+[node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=1482578191]
 layout_mode = 2
 
-[node name="ClientContainer" type="HBoxContainer" parent="VBoxContainer"]
+[node name="ClientContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=1238419379]
 layout_mode = 2
 
-[node name="Label" type="Label" parent="VBoxContainer/ClientContainer"]
+[node name="Label" type="Label" parent="VBoxContainer/ClientContainer" unique_id=74558026]
 custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 theme_type_variation = &"LabelH3"
 text = "Client"
 
-[node name="ClientLabel" type="Label" parent="VBoxContainer/ClientContainer"]
+[node name="ClientLabel" type="Label" parent="VBoxContainer/ClientContainer" unique_id=597495758]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_type_variation = &"LabelH2"
 text_overrun_behavior = 3
 
-[node name="ContextContainer" type="HBoxContainer" parent="VBoxContainer"]
+[node name="ContextContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=1339254852]
 visible = false
 layout_mode = 2
 
-[node name="Label" type="Label" parent="VBoxContainer/ContextContainer"]
+[node name="Label" type="Label" parent="VBoxContainer/ContextContainer" unique_id=274809048]
 custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 theme_type_variation = &"LabelH3"
 text = "Context"
 
-[node name="ContextLabel" type="Label" parent="VBoxContainer/ContextContainer"]
+[node name="ContextLabel" type="Label" parent="VBoxContainer/ContextContainer" unique_id=1489927788]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_type_variation = &"LabelH2"
 text_overrun_behavior = 3
 
-[node name="AppIdContainer" type="HBoxContainer" parent="VBoxContainer"]
+[node name="AppIdContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=906175042]
 layout_mode = 2
 
-[node name="Label" type="Label" parent="VBoxContainer/AppIdContainer"]
+[node name="Label" type="Label" parent="VBoxContainer/AppIdContainer" unique_id=1335061091]
 custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 theme_type_variation = &"LabelH3"
 text = "App ID"
 
-[node name="AppIdLabel" type="Label" parent="VBoxContainer/AppIdContainer"]
+[node name="AppIdLabel" type="Label" parent="VBoxContainer/AppIdContainer" unique_id=601695139]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_type_variation = &"LabelH2"
 text_overrun_behavior = 3
 
-[node name="RootNodeContainer" type="HBoxContainer" parent="VBoxContainer"]
+[node name="RootNodeContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=539648374]
 layout_mode = 2
 
-[node name="Label" type="Label" parent="VBoxContainer/RootNodeContainer"]
+[node name="Label" type="Label" parent="VBoxContainer/RootNodeContainer" unique_id=1949507749]
 custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 theme_type_variation = &"LabelH3"
 text = "Root node"
 
-[node name="RootNodeLabel" type="Label" parent="VBoxContainer/RootNodeContainer"]
+[node name="RootNodeLabel" type="Label" parent="VBoxContainer/RootNodeContainer" unique_id=2094354726]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_type_variation = &"LabelH2"
 text_overrun_behavior = 3
 
-[node name="NatContainer" type="HBoxContainer" parent="VBoxContainer"]
+[node name="NatContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=1483381671]
 layout_mode = 2
 
-[node name="NATDetectionButton" type="Button" parent="VBoxContainer/NatContainer"]
+[node name="NATDetectionButton" type="Button" parent="VBoxContainer/NatContainer" unique_id=526184453]
 custom_minimum_size = Vector2(180, 0)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -89,7 +89,7 @@ tooltip_text = "Reload"
 theme_type_variation = &"FlatButton"
 text = "NAT hole punching"
 
-[node name="NATDetectionLabel" type="Label" parent="VBoxContainer/NatContainer"]
+[node name="NATDetectionLabel" type="Label" parent="VBoxContainer/NatContainer" unique_id=525370959]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
@@ -97,10 +97,10 @@ theme_type_variation = &"LabelH2"
 text = "Unknow"
 text_overrun_behavior = 3
 
-[node name="UPNPContainer" type="HBoxContainer" parent="VBoxContainer"]
+[node name="UPNPContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=1959172315]
 layout_mode = 2
 
-[node name="UPNPPortMappingButton" type="Button" parent="VBoxContainer/UPNPContainer"]
+[node name="UPNPPortMappingButton" type="Button" parent="VBoxContainer/UPNPContainer" unique_id=402448931]
 custom_minimum_size = Vector2(180, 0)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -108,7 +108,7 @@ tooltip_text = "Reload"
 theme_type_variation = &"FlatButton"
 text = "UPnP port mapping"
 
-[node name="UPNPPortMappingLabel" type="Label" parent="VBoxContainer/UPNPContainer"]
+[node name="UPNPPortMappingLabel" type="Label" parent="VBoxContainer/UPNPContainer" unique_id=808229973]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3

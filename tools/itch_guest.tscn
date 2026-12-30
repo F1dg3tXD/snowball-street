@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://b466lrgg5oeh6"]
 
-[ext_resource type="Script" path="res://tools/itch_guest.gd" id="1_guest"]
+[ext_resource type="Script" uid="uid://c3gea0igp0syi" path="res://tools/itch_guest.gd" id="1_guest"]
 
-[node name="ItchGuest" type="Node"]
+[node name="ItchGuest" type="Node" unique_id=38737708]
 script = ExtResource("1_guest")

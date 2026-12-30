@@ -125,6 +125,22 @@ func _build_static_world() -> void:
 	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ground)
 
+	# Solid snow surface on the world layer (layer 1): ragdolls land, bounce and
+	# slide on it, and snowballs stop on it. The top face sits at y = 0, the
+	# level the kid feet stand on; the snowy plane is sunk 4 cm below it.
+	var ground_body := StaticBody3D.new()
+	ground_body.name = "Ground"
+	ground_body.collision_layer = 1
+	ground_body.collision_mask = 0
+	var ground_shape := BoxShape3D.new()
+	ground_shape.size = Vector3(160.0, 1.0, far_len)
+	var ground_col := CollisionShape3D.new()
+	ground_col.name = "GroundShape"
+	ground_col.shape = ground_shape
+	ground_col.position = Vector3(0.0, -0.5, far_mid)
+	ground_body.add_child(ground_col)
+	add_child(ground_body)
+
 	GameVisuals.box(self, Vector3(road_width, 0.06, far_len), Vector3(0.0, -0.035, far_mid), road_color, Vector3.ZERO, "Road")
 	if bool(config.get("tracks", false)):
 		# Subtle slushy tyre tracks.
@@ -159,6 +175,20 @@ func _build_segment(index: int) -> void:
 			_build_street_scenery(seg)
 
 	_place_covers(seg, index, center_z)
+	_apply_scenery_ranges(seg)
+
+
+## Distance culling: scenery fades out past 80 m from the camera (gone by
+## 95 m) while the lane stays streamed 150 m ahead. With frustum culling and
+## the house occluders this keeps the drawn instance count low on weak GPUs.
+func _apply_scenery_ranges(seg: Node3D) -> void:
+	for node: Node in seg.find_children("*", "GeometryInstance3D", true, false):
+		var gi := node as GeometryInstance3D
+		if gi == null:
+			continue
+		gi.visibility_range_end = 95.0
+		gi.visibility_range_end_margin = 15.0
+		gi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 
 
 func _build_center_marks(seg: Node3D, index: int) -> void:
@@ -197,6 +227,7 @@ func _build_street_scenery(seg: Node3D) -> void:
 		var wall_index := _rng.randi() % MapProps.HOUSE_WALLS.size()
 		var roof_index := _rng.randi() % MapProps.HOUSE_ROOFS.size()
 		var house := MapProps.build_house(wall_index, roof_index)
+		house.name = "House_L" if side < 0.0 else "House_R"
 		house.position = Vector3(side * (SCENERY_X + _rng.randf_range(-0.3, 0.5)), 0.0, house_z)
 		house.rotation.y = side * PI * 0.5
 		seg.add_child(house)
@@ -335,6 +366,13 @@ func _place_covers(seg: Node3D, index: int, center_z: float) -> void:
 		var pos := _pick_cover_pos(center_z)
 		if pos.x < 9000.0:
 			_add_cover(seg, center_z, pos, kind)
+	# One knock-over physics prop per segment most of the time: mobile cover
+	# the player can shove, jump on or (with Do U Lift) wear as a shield.
+	if _rng.randf() < 0.8:
+		var prop := PhysicsProp.new()
+		prop.setup(PhysicsProp.Kind.TRASHCAN if _rng.randf() < 0.5 else PhysicsProp.Kind.BOX)
+		prop.position = Vector3(_rng.randf_range(-3.6, 3.6), 0.03, _rng.randf_range(-4.2, 4.2))
+		seg.add_child(prop)
 
 
 func _weighted_cover_kind() -> Cover.Kind:

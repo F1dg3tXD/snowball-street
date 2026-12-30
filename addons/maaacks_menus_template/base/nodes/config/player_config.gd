@@ -6,9 +6,23 @@ extends Object
 const CONFIG_FILE_LOCATION := "user://player_config.cfg"
 
 static var config_file : ConfigFile
+## Optional path for tests and tools. Empty uses CONFIG_FILE_LOCATION, so
+## normal play keeps writing the player's real player_config.cfg.
+static var config_path_override := ""
+
+static func config_path() -> String:
+	return config_path_override if config_path_override != "" else CONFIG_FILE_LOCATION
+
+## Point PlayerConfig at another file (empty string goes back to the real
+## player config) and forget the cached file so the next call loads it.
+static func use_config_path(path: String) -> void:
+	if config_path_override == path:
+		return
+	config_path_override = path
+	config_file = null
 
 static func _save_config_file() -> void:
-	var save_error : int = config_file.save(CONFIG_FILE_LOCATION)
+	var save_error : int = config_file.save(config_path())
 	if save_error:
 		push_error("save config file failed with error %d" % save_error)
 
@@ -16,9 +30,9 @@ static func load_config_file() -> void:
 	if config_file != null:
 		return
 	config_file = ConfigFile.new()
-	var load_error : int = config_file.load(CONFIG_FILE_LOCATION)
+	var load_error : int = config_file.load(config_path())
 	if load_error:
-		var save_error : int = config_file.save(CONFIG_FILE_LOCATION)
+		var save_error : int = config_file.save(config_path())
 		if save_error:
 			push_error("save config file failed with error %d" % save_error)
 

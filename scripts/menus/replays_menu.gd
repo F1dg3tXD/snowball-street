@@ -7,8 +7,9 @@ extends Control
 ## are deleted when the list opens. Each replay shows its map, mode, date,
 ## duration, result and auto-generated highlights. From here the player can:
 ##   - Watch Replay: open the Overwatch-style replay viewer
-##   - Save Replay Copy: copy the replay file to a folder they choose (desktop)
-##     or download the file (web), so the copy never expires
+##   - Save Replay Copy: copy the replay file into Documents/SnowballStreet/
+##     Replays (desktop, no folder picker needed) or download it (web), so the
+##     copy never expires
 ##   - Delete Replay
 ##   - Open Replays Folder (desktop only)
 ## Built as a main-menu sub-menu: hide() closes it back to the main menu.
@@ -31,7 +32,6 @@ var _save_button: Button
 var _delete_button: Button
 var _open_folder_button: Button
 var _back_button: Button
-var _file_dialog: FileDialog
 var _nav: MenuInput
 
 
@@ -52,7 +52,6 @@ func _ready() -> void:
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	_build()
-	_build_file_dialog()
 	_nav = MenuInput.new()
 	_nav.name = "ReplaysNav"
 	add_child(_nav)
@@ -61,6 +60,7 @@ func _ready() -> void:
 	_nav.set_enabled(true)
 	_refresh_list()
 
+	UiScale.scale_screen_root(self)
 
 func _ring_controls() -> Array:
 	var out: Array = []
@@ -194,24 +194,6 @@ func _build() -> void:
 	page.add_child(hint)
 
 
-func _build_file_dialog() -> void:
-	_file_dialog = FileDialog.new()
-	_file_dialog.name = "SaveReplayCopyDialog"
-	_file_dialog.title = "Save Replay Copy"
-	_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
-	_file_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	_file_dialog.filters = PackedStringArray(["*.res ; Snowball Street replay (*.res)"])
-	_file_dialog.use_native_dialog = false
-	_file_dialog.min_size = Vector2i(900, 600)
-	_file_dialog.file_selected.connect(_on_save_path_chosen)
-	_file_dialog.canceled.connect(_on_save_dialog_canceled)
-	add_child(_file_dialog)
-	# Pad B / Esc on the open dialog close it and keep the menu open.
-	DialogBack.attach(_file_dialog, Callable(self, "_close_save_dialog"))
-
-
-# -- List / selection ----------------------------------------------------------
-
 func _refresh_list(keep_path: String = "") -> void:
 	var removed := ReplayStore.purge_expired()
 	_replays = ReplayStore.list_replays()
@@ -320,7 +302,7 @@ func _show_details(data: ReplayData) -> void:
 	if OS.has_feature("web"):
 		_detail_note.text = "Web version: use Save Replay Copy to download this replay file. Video rendering is not available on the web."
 	else:
-		_detail_note.text = "Replay file: %s\nSave Replay Copy keeps a copy in a folder you choose, so it will not be deleted after 30 days." % str(_selected_path)
+		_detail_note.text = "Replay file: %s\nSave Replay Copy saves a copy to %s, so it will not be deleted after 30 days." % [str(_selected_path), ReplayStore.exports_dir_absolute()]
 
 
 func _fmt(seconds: float) -> String:
@@ -372,14 +354,17 @@ func _on_save_copy_pressed() -> void:
 		JavaScriptBridge.download_buffer(bytes, fname, "application/octet-stream")
 		_set_status("Downloading %s..." % fname)
 		return
-	_file_dialog.current_file = ReplayStore.default_export_name(_selected_data, _selected_path)
-	var docs := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
-	if docs != "":
-		_file_dialog.current_dir = docs
-	_nav.set_enabled(false)
-	_file_dialog.popup_centered(Vector2i(920, 600))
+	# Desktop: copy straight into a fixed exports folder, no folder picker.
+	var result := ReplayStore.save_copy_export(_selected_path, _selected_data)
+	if bool(result.get("ok", false)):
+		_set_status("Saved a copy to %s (it will not expire)." % str(result.get("path", "")))
+	else:
+		_set_status("Save failed: %s" % str(result.get("error", "Unknown error")), true)
+	if _save_button != null and is_inside_tree():
+		_save_button.grab_focus.call_deferred()
 
 
+## Tests / scripts: save a copy to an explicit path.
 func _on_save_path_chosen(path: String) -> void:
 	_nav.set_enabled(true)
 	if _selected_path == "":
@@ -391,18 +376,6 @@ func _on_save_path_chosen(path: String) -> void:
 		_set_status("Save failed: %s" % str(result.get("error", "Unknown error")), true)
 	if _save_button != null and is_inside_tree():
 		_save_button.grab_focus.call_deferred()
-
-
-func _on_save_dialog_canceled() -> void:
-	_nav.set_enabled(true)
-	if _save_button != null and is_inside_tree():
-		_save_button.grab_focus.call_deferred()
-
-
-func _close_save_dialog() -> void:
-	if _file_dialog != null and _file_dialog.visible:
-		_file_dialog.hide()
-	_on_save_dialog_canceled()
 
 
 func _on_delete_pressed() -> void:
@@ -437,9 +410,7 @@ func _cancel() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _chosen or (_file_dialog != null and _file_dialog.visible):
-		# While the Save Replay Copy dialog is open, DialogBack closes it on
-		# pad B / Esc; nothing else in the menu reacts.
+	if _chosen:
 		return
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()

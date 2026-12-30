@@ -1,14 +1,10 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://c571jfooldofu"]
 
-[ext_resource type="Script" path="res://scripts/cover.gd" id="1_t0va2"]
-[ext_resource type="PackedScene" path="res://ent/hill.tscn" id="2_uedng"]
-[ext_resource type="Script" path="res://ent/hill.gd" id="3_a4vyx"]
-[ext_resource type="PackedScene" path="res://ent/flag.tscn" id="4_27q5k"]
-[ext_resource type="Script" path="res://ent/flag.gd" id="5_6jhv0"]
-[ext_resource type="PackedScene" path="res://ent/team_spawn.tscn" id="6_gh2n5"]
-[ext_resource type="Script" path="res://ent/team_spawn.gd" id="7_xu18r"]
-[ext_resource type="PackedScene" path="res://ent/ffa_spawn.tscn" id="8_tdlb2"]
-[ext_resource type="Script" path="res://ent/ffa_spawn.gd" id="9_v80i7"]
+[ext_resource type="Script" uid="uid://c5kgotvxnxhjv" path="res://scripts/cover.gd" id="1_t0va2"]
+[ext_resource type="PackedScene" uid="uid://bwagqh1xux7gp" path="res://ent/hill.tscn" id="2_uedng"]
+[ext_resource type="PackedScene" uid="uid://diio776im6554" path="res://ent/flag.tscn" id="4_27q5k"]
+[ext_resource type="PackedScene" uid="uid://g4rstso755v6" path="res://ent/team_spawn.tscn" id="6_gh2n5"]
+[ext_resource type="PackedScene" uid="uid://dkun301kplyrb" path="res://ent/ffa_spawn.tscn" id="8_tdlb2"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_elkm0"]
 size = Vector3(72, 1, 72)
@@ -4121,73 +4117,56 @@ script = ExtResource("1_t0va2")
 
 [node name="Entities" type="Node3D" parent="." unique_id=186149745]
 
-[node name="Hill" type="Area3D" parent="Entities" unique_id=1050845559 instance=ExtResource("2_uedng")]
-script = ExtResource("3_a4vyx")
+[node name="Hill" parent="Entities" unique_id=1050845559 instance=ExtResource("2_uedng")]
 
-[node name="FlagRed" type="Area3D" parent="Entities" unique_id=1491512894 instance=ExtResource("4_27q5k")]
+[node name="FlagRed" parent="Entities" unique_id=1491512894 instance=ExtResource("4_27q5k")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15, 0, 0)
-script = ExtResource("5_6jhv0")
 
-[node name="FlagBlue" type="Area3D" parent="Entities" unique_id=1116535868 instance=ExtResource("4_27q5k")]
+[node name="FlagBlue" parent="Entities" unique_id=1116535868 instance=ExtResource("4_27q5k")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 0, 0)
-script = ExtResource("5_6jhv0")
 team = 1
 
-[node name="TeamSpawnRed1" type="Area3D" parent="Entities" unique_id=409170908 instance=ExtResource("6_gh2n5")]
+[node name="TeamSpawnRed1" parent="Entities" unique_id=409170908 instance=ExtResource("6_gh2n5")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15, 0, 3.6)
-script = ExtResource("7_xu18r")
 
-[node name="TeamSpawnBlue1" type="Area3D" parent="Entities" unique_id=221626801 instance=ExtResource("6_gh2n5")]
+[node name="TeamSpawnBlue1" parent="Entities" unique_id=221626801 instance=ExtResource("6_gh2n5")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 0, 3.6)
-script = ExtResource("7_xu18r")
 team = 1
 
-[node name="TeamSpawnRed2" type="Area3D" parent="Entities" unique_id=70169957 instance=ExtResource("6_gh2n5")]
+[node name="TeamSpawnRed2" parent="Entities" unique_id=70169957 instance=ExtResource("6_gh2n5")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15, 0, -3.6)
-script = ExtResource("7_xu18r")
 
-[node name="TeamSpawnBlue2" type="Area3D" parent="Entities" unique_id=256021864 instance=ExtResource("6_gh2n5")]
+[node name="TeamSpawnBlue2" parent="Entities" unique_id=256021864 instance=ExtResource("6_gh2n5")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 0, -3.6)
-script = ExtResource("7_xu18r")
 team = 1
 
-[node name="TeamSpawnRed3" type="Area3D" parent="Entities" unique_id=1495020896 instance=ExtResource("6_gh2n5")]
+[node name="TeamSpawnRed3" parent="Entities" unique_id=1495020896 instance=ExtResource("6_gh2n5")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.8, 0, 0)
-script = ExtResource("7_xu18r")
 
-[node name="TeamSpawnBlue3" type="Area3D" parent="Entities" unique_id=1542824840 instance=ExtResource("6_gh2n5")]
+[node name="TeamSpawnBlue3" parent="Entities" unique_id=1542824840 instance=ExtResource("6_gh2n5")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17.8, 0, 0)
-script = ExtResource("7_xu18r")
 team = 1
 
-[node name="FfaSpawn1" type="Area3D" parent="Entities" unique_id=1445896980 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn1" parent="Entities" unique_id=1445896980 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.5, 0, 0)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn2" type="Area3D" parent="Entities" unique_id=320849949 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn2" parent="Entities" unique_id=320849949 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.131728, 0, 8.131728)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn3" type="Area3D" parent="Entities" unique_id=1346850402 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn3" parent="Entities" unique_id=1346850402 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7.041719e-16, 0, 11.5)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn4" type="Area3D" parent="Entities" unique_id=1631075842 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn4" parent="Entities" unique_id=1631075842 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.131728, 0, 8.131728)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn5" type="Area3D" parent="Entities" unique_id=1253926808 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn5" parent="Entities" unique_id=1253926808 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -11.5, 0, 1.4083438e-15)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn6" type="Area3D" parent="Entities" unique_id=1108015339 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn6" parent="Entities" unique_id=1108015339 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.131728, 0, -8.131728)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn7" type="Area3D" parent="Entities" unique_id=51709775 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn7" parent="Entities" unique_id=51709775 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.1125156e-15, 0, -11.5)
-script = ExtResource("9_v80i7")
 
-[node name="FfaSpawn8" type="Area3D" parent="Entities" unique_id=1519079678 instance=ExtResource("8_tdlb2")]
+[node name="FfaSpawn8" parent="Entities" unique_id=1519079678 instance=ExtResource("8_tdlb2")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.131728, 0, -8.131728)
-script = ExtResource("9_v80i7")

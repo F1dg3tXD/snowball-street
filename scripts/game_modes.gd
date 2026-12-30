@@ -4,10 +4,13 @@ extends RefCounted
 ## listed in mods/ModHelp.txt (MapTypes): infinite, arena, koth, ctf, tdm, ffa.
 ##
 ## Solo modes:  infinite (endless streamed street), arena (waves in an arena),
-##              tutorial (guided practice in the Training Yard map).
+##              tutorial (guided practice in the Training Yard map) and coop
+##              (Santa Hunt: "The Stolen Charity Fund" on a generated
+##              neighborhood, with the full story, in solo or co-op).
 ## Multiplayer: ffa (free for all), tdm (team deathmatch), koth (king of the
-##              hill), ctf (capture the flag). All multiplayer modes play on the
-##              finite free-area arena scenes stored in res://maps.
+##              hill), ctf (capture the flag) and coop (co-op Santa Hunt, a
+##              generated neighborhood run; the host shares its seed). Versus
+##              modes play on the finite free-area arena scenes in res://maps.
 
 const INFINITE := "infinite"
 const ARENA := "arena"
@@ -16,23 +19,33 @@ const KOTH := "koth"
 const CTF := "ctf"
 const TDM := "tdm"
 const FFA := "ffa"
+const COOP := "coop"
+## Legacy id from before Story Mode and Santa Hunt were merged into COOP.
+## It is no longer a listed mode; normalize() maps it to COOP.
+const STORY := "story"
 
 ## The six arena map modes from mods/ModHelp.txt (used for mods and maps).
 const ALL: Array[String] = [INFINITE, ARENA, KOTH, CTF, TDM, FFA]
 ## Every mode the game knows, including the solo-only Tutorial.
-const KNOWN: Array[String] = [TUTORIAL, INFINITE, ARENA, KOTH, CTF, TDM, FFA]
-const SOLO_MODES: Array[String] = [INFINITE, ARENA, TUTORIAL]
-const MULTIPLAYER_MODES: Array[String] = [FFA, TDM, KOTH, CTF]
+const KNOWN: Array[String] = [TUTORIAL, INFINITE, ARENA, KOTH, CTF, TDM, FFA, COOP]
+const SOLO_MODES: Array[String] = [INFINITE, ARENA, TUTORIAL, COOP]
+const MULTIPLAYER_MODES: Array[String] = [FFA, TDM, KOTH, CTF, COOP]
+## Versus modes are played in rounds; after each round the losing players pick
+## upgrade cards and the round winners get nothing.
+const VERSUS_MODES: Array[String] = [FFA, TDM, KOTH, CTF]
+## Rounds a player or team must win to take a versus match.
+const ROUNDS_TO_WIN := 2
 
 const TEAM_NONE := -1
 const TEAM_RED := 0
 const TEAM_BLUE := 1
 
-## Score targets that end a multiplayer match.
-const FFA_KO_TARGET := 10
-const TDM_KO_TARGET := 20
-const KOTH_TARGET := 20.0
-const CTF_CAPTURE_TARGET := 3
+## Per-round score targets for versus matches (best of 3 rounds; the round
+## targets used by Main are ROUND_TARGET_FFA/TDM/KOTH/CTF with the same values).
+const FFA_KO_TARGET := 3
+const TDM_KO_TARGET := 8
+const KOTH_TARGET := 10.0
+const CTF_CAPTURE_TARGET := 1
 
 ## Largest multiplayer lobby. Every player gets one of these palettes, picked
 ## from the player's sorted peer index so all peers show the same colours.
@@ -51,11 +64,12 @@ const PLAYER_PALETTES: Array[Dictionary] = [
 const DESCRIPTIONS := {
 	INFINITE: "Endless streamed street. Survive waves of rival kids and run as far as you can.",
 	ARENA: "Free-area arena survival. Fight waves of rival kids around the whole map.",
-	TUTORIAL: "Learn the controls step by step in a quiet training yard: move, jump, cover, throw, aim, homing shot and lob.",
-	FFA: "Every player for themselves. First to 10 knockouts wins.",
-	TDM: "Red against blue. First team to 20 knockouts wins.",
-	KOTH: "Hold the hill. Stand alone on the hill to score; first to 20 wins.",
-	CTF: "Steal the other team's flag and bring it home. First team to 3 captures wins.",
+	TUTORIAL: "Coach Frost teaches you the controls step by step in a quiet training yard: move, jump, cover, throw, aim, homing shot and lob.",
+	FFA: "Every player for themselves. Best of 3 rounds; first to 3 knockouts takes a round. Losers pick a modifier card.",
+	TDM: "Red against blue. Best of 3 rounds; first team to 8 knockouts takes a round. Losers pick a modifier card.",
+	KOTH: "Hold the hill. Stand alone on the hill to score; first to 10 s takes a round in a best-of-3. Losers pick a modifier card.",
+	CTF: "Steal the other team's flag and bring it home. Best of 3 rounds; first team to 1 capture takes a round. Losers pick a modifier card.",
+	COOP: "Solo Santa Hunt: The Stolen Charity Fund. Clear districts, take giant keys, open gates, talk to three witnesses, find Santa's hidden hideout and bring the charity fund back from the Mall Santa and his Mall Cops. Solo play runs the full story; in co-op the host shares the map seed and the team hunts Santa and his Mall Cops together.",
 }
 
 
@@ -67,6 +81,8 @@ static func is_id(id: String) -> bool:
 static func normalize(id: String, multiplayer: bool = false) -> String:
 	if multiplayer:
 		return id if MULTIPLAYER_MODES.has(id) else FFA
+	if id == STORY:
+		return COOP
 	return id if SOLO_MODES.has(id) else INFINITE
 
 
@@ -76,6 +92,10 @@ static func is_team_mode(id: String) -> bool:
 
 static func is_multiplayer_mode(id: String) -> bool:
 	return MULTIPLAYER_MODES.has(id)
+
+
+static func is_versus_mode(id: String) -> bool:
+	return VERSUS_MODES.has(id)
 
 
 static func display_name(id: String) -> String:
@@ -94,6 +114,8 @@ static func display_name(id: String) -> String:
 			return "King of the Hill"
 		CTF:
 			return "Capture the Flag"
+		COOP, STORY:
+			return "Santa Hunt"
 	return id.capitalize()
 
 
@@ -113,11 +135,14 @@ static func short_name(id: String) -> String:
 			return "KOTH"
 		CTF:
 			return "CTF"
+		COOP, STORY:
+			return "SANTA HUNT"
 	return id.to_upper()
 
 
 static func description(id: String) -> String:
-	return str(DESCRIPTIONS.get(id, ""))
+	var key := COOP if id == STORY else id
+	return str(DESCRIPTIONS.get(key, ""))
 
 
 ## Score needed to win (knockouts / hill seconds / captures). 0 = endless mode.
@@ -145,6 +170,8 @@ static func round_title(id: String) -> String:
 			return "HOLD THE HILL  •  %d s TO WIN" % int(KOTH_TARGET)
 		CTF:
 			return "CAPTURE THE FLAG  •  FIRST TO %d" % CTF_CAPTURE_TARGET
+		COOP, STORY:
+			return "FIND AND DEFEAT MALL SANTA"
 		ARENA:
 			return "ARENA SURVIVAL"
 		INFINITE:
@@ -204,6 +231,10 @@ static func required_features(id: String) -> Array[String]:
 			return ["hill"]
 		CTF:
 			return ["flag_red", "flag_blue", "team_spawn_red", "team_spawn_blue"]
+		COOP:
+			# Santa Hunt builds its own neighborhood instead of loading the map's
+			# arena scene, so it needs no map entities and runs on any map.
+			return []
 	return []
 
 

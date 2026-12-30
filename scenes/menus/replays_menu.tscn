@@ -1,8 +1,8 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://b48tcpdkcvi0"]
 
-[ext_resource type="Script" path="res://scripts/menus/replays_menu.gd" id="1_replays"]
+[ext_resource type="Script" uid="uid://ds0nwbyii54mp" path="res://scripts/menus/replays_menu.gd" id="1_replays"]
 
-[node name="ReplaysMenu" type="Control"]
+[node name="ReplaysMenu" type="Control" unique_id=614206590]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0

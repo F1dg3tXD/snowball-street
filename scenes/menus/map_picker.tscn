@@ -1,8 +1,8 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://ct3nw32wakope"]
 
-[ext_resource type="Script" path="res://scripts/menus/map_picker.gd" id="1_picker"]
+[ext_resource type="Script" uid="uid://dg7ey7mo1mm8t" path="res://scripts/menus/map_picker.gd" id="1_picker"]
 
-[node name="MapPicker" type="Control"]
+[node name="MapPicker" type="Control" unique_id=878110661]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0

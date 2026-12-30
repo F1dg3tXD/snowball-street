@@ -33,6 +33,9 @@ const OUTLINE_HOMING := Color("4c1d95")
 var team := "player"
 var owner_peer := 0
 var is_multiplayer := false
+## Co-op Santa Hunt: player-team balls hit rivals and Santa (also on the host
+## for remote peers' throws) and enemy lobs hit the local kid on every peer.
+var coop_mode := false
 var mode: Mode = Mode.NORMAL
 var direction := Vector3(0.0, 0.0, -1.0)
 var speed := 14.0
@@ -46,6 +49,11 @@ var target_node: Node3D = null
 var _shadow_node: MeshInstance3D = null
 var radius := 0.2
 var life := 2.4
+## Damage dealt to rivals, the training dummy, Santa and (multiplayer) players.
+## Upgrades and versus modifier cards raise it.
+var damage := 1
+## Homing turn rate multiplier (the Lasting Homing upgrade sharpens it).
+var homing_turn_scale := 1.0
 var active := true
 var outline_color := OUTLINE_PLAYER
 
@@ -225,7 +233,7 @@ func _local_peer_id() -> int:
 func _steer_homing(delta: float) -> void:
 	var target_pos := Vector3.ZERO
 	var has_target := false
-	if is_multiplayer:
+	if is_multiplayer and not coop_mode:
 		if target_node == null or not is_instance_valid(target_node):
 			target_node = _nearest_remote_player()
 		if target_node != null and is_instance_valid(target_node):
@@ -247,7 +255,8 @@ func _steer_homing(delta: float) -> void:
 		return
 	var desired := to_target.normalized()
 	var angle := direction.signed_angle_to(desired, Vector3.UP)
-	direction = direction.rotated(Vector3.UP, clampf(angle, -HOMING_TURN_RATE * delta, HOMING_TURN_RATE * delta)).normalized()
+	var turn := HOMING_TURN_RATE * homing_turn_scale
+	direction = direction.rotated(Vector3.UP, clampf(angle, -turn * delta, turn * delta)).normalized()
 
 
 ## A homing target is valid while it is still in the tree and not knocked out.
@@ -267,7 +276,7 @@ func _valid_homing_target(node: Variant) -> Node3D:
 func _pick_homing_target() -> Node3D:
 	var best: Node3D = null
 	var best_score := 1.0e9
-	for group_name: String in ["enemies", TrainingDummy.GROUP]:
+	for group_name: String in ["enemies", "santa_boss", "coop_enemy_views", TrainingDummy.GROUP]:
 		for node: Node in get_tree().get_nodes_in_group(group_name):
 			var candidate := _valid_homing_target(node)
 			if candidate == null:
@@ -323,21 +332,50 @@ func _update_trail() -> void:
 # -- Targets ------------------------------------------------------------------
 
 func _check_targets() -> void:
-	if is_multiplayer:
+	if is_multiplayer and not coop_mode:
 		# Multiplayer is player-vs-player and self-authoritative: each peer only
 		# applies damage to its own local player for balls thrown by other peers.
 		if owner_peer == _local_peer_id():
 			return
 		_check_player_target()
 		return
-	if team == "player":
+	# Co-op: every player-team ball ("player" or "p<peer>") hurts rival kids and
+	# Santa; rival / Santa lobs ("enemy") hurt the local kid on every peer.
+	if team == "player" or (coop_mode and team.begins_with("p")):
 		for node: Node in get_tree().get_nodes_in_group("enemies"):
 			var enemy := node as Enemy
 			if enemy == null or enemy.is_knocked_out():
 				continue
 			# Rival kids are about 1.75 m tall: a high arc can fly over them.
 			if _hits_body(enemy.global_position, 0.05, 1.75):
-				enemy.take_hit(1, direction)
+				if owner_peer > 0:
+					enemy.last_attacker_peer = owner_peer
+				enemy.take_hit(damage, direction)
+				_splat(global_position, false)
+				return
+		# Co-op boss: the mall Santa (and his client-side view node).
+		for node: Node in get_tree().get_nodes_in_group("santa_boss"):
+			if not node.has_method("take_hit") or not (node is Node3D):
+				continue
+			if node.has_method("is_knocked_out") and bool(node.call("is_knocked_out")):
+				continue
+			var boss_pos := (node as Node3D).global_position
+			if _hits_body(boss_pos, 0.05, 3.2):
+				if owner_peer > 0:
+					node.set("last_attacker_peer", owner_peer)
+				node.call("take_hit", damage, direction)
+				_splat(global_position, false)
+				return
+		# Client-side co-op rival views: visual only, the host applies damage.
+		for node: Node in get_tree().get_nodes_in_group("coop_enemy_views"):
+			if not (node is Node3D) or bool(node.get("gone")):
+				continue
+			if bool(node.get("down")):
+				continue
+			var hostile_value: Variant = node.get("hostile")
+			if hostile_value != null and not bool(hostile_value):
+				continue
+			if _hits_body((node as Node3D).global_position, 0.05, 1.75):
 				_splat(global_position, false)
 				return
 		# The tutorial training dummy takes every hit and never goes down.
@@ -346,7 +384,7 @@ func _check_targets() -> void:
 			if dummy == null or dummy.is_knocked_out():
 				continue
 			if _hits_body(dummy.global_position, TrainingDummy.HIT_BOTTOM, TrainingDummy.HIT_TOP):
-				dummy.take_hit(1, direction)
+				dummy.take_hit(damage, direction)
 				_splat(global_position, false)
 				return
 	else:
@@ -376,7 +414,7 @@ func _check_player_target() -> void:
 		return
 	# Cover/invulnerability/jumping makes take_hit() return false: the ball
 	# still splats harmlessly on the player instead of dealing damage.
-	var dealt := target_player.take_hit(1)
+	var dealt := target_player.take_hit(damage, direction)
 	if is_multiplayer:
 		struck_local.emit(self, dealt)
 	_splat(global_position, not dealt)

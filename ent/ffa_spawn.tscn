@@ -1,6 +1,6 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene format=3 uid="uid://dkun301kplyrb"]
 
-[ext_resource type="Script" path="res://ent/ffa_spawn.gd" id="1_script"]
+[ext_resource type="Script" uid="uid://dqe3n23cy7kv" path="res://ent/ffa_spawn.gd" id="1_script"]
 
 [sub_resource type="CylinderShape3D" id="shape_pad"]
 height = 0.2
@@ -17,20 +17,21 @@ top_radius = 0.75
 bottom_radius = 0.75
 height = 0.04
 
-[node name="FfaSpawn" type="Area3D"]
+[node name="FfaSpawn" type="Area3D" unique_id=15748319]
 script = ExtResource("1_script")
 
-[node name="Shape" type="CollisionShape3D" parent="."]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=793008271]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 shape = SubResource("shape_pad")
 
-[node name="Pad" type="MeshInstance3D" parent="."]
+[node name="Pad" type="MeshInstance3D" parent="." unique_id=2008241606]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
 cast_shadow = 0
 mesh = SubResource("mesh_pad")
 
-[node name="Label" type="Label3D" parent="."]
+[node name="Label" type="Label3D" parent="." unique_id=898353239]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
+pixel_size = 0.006
 billboard = 1
 no_depth_test = true
 modulate = Color(0.6, 0.93, 1, 1)
@@ -38,4 +39,3 @@ outline_modulate = Color(0.05, 0.12, 0.25, 1)
 text = "SPAWN"
 font_size = 44
 outline_size = 10
-pixel_size = 0.006

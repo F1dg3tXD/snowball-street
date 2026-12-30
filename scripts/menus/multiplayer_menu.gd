@@ -61,7 +61,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit = true
 	Game.mode = Game.Mode.MULTIPLAYER
 
-	MenuBackdrop.create(self, 2)
+	MenuBackdrop.create(self, 2 if OS.has_feature("mobile") else 1)
 	var dim := ColorRect.new()
 	dim.name = "Dim"
 	dim.color = Color(0.03, 0.07, 0.17, 0.66)
@@ -96,6 +96,7 @@ func _ready() -> void:
 		_show_lobby()
 	else:
 		_show_setup()
+	UiScale.scale_screen_root(self)
 
 
 # -- Construction -------------------------------------------------------------

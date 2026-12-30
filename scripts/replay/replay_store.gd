@@ -21,6 +21,9 @@ const SECONDS_KEPT := DAYS_KEPT * 24 * 60 * 60
 ## Tests point this at a temp folder so they never touch the real replays.
 static var dir_override := ""
 static var highlights_dir_override := ""
+## Tests point this at a temp folder so Save Replay Copy never writes to the
+## player's real Documents folder.
+static var exports_dir_override := ""
 
 
 static func is_web() -> bool:
@@ -49,6 +52,25 @@ static func replays_dir_absolute() -> String:
 
 static func highlights_dir_absolute() -> String:
 	var dir_path := highlights_dir()
+	if dir_path == "":
+		return ""
+	return ProjectSettings.globalize_path(dir_path) if dir_path.begins_with("user://") else dir_path
+
+
+## Folder for Save Replay Copy files. The whole game is playable with
+## D-pad + A/B + Start/Select (no folder picker), so copies go straight to
+## Documents/SnowballStreet/Replays on desktop (user://exports as fallback).
+static func exports_dir() -> String:
+	if exports_dir_override != "":
+		return exports_dir_override
+	var docs := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+	if docs != "":
+		return docs.path_join("SnowballStreet").path_join("Replays")
+	return "user://exports"
+
+
+static func exports_dir_absolute() -> String:
+	var dir_path := exports_dir()
 	if dir_path == "":
 		return ""
 	return ProjectSettings.globalize_path(dir_path) if dir_path.begins_with("user://") else dir_path
@@ -199,6 +221,30 @@ static func default_export_name(data: ReplayData, source_path: String = "") -> S
 	if data != null and data.replay_id != "":
 		return "snowball_street_replay_%s.res" % data.replay_id
 	return "snowball_street_replay.res"
+
+
+## Save Replay / Save Replay Copy without a file dialog: copies the replay
+## into exports_dir() under its default export name (a numeric suffix is added
+## when a file with that name already exists). Returns {ok, path, error}.
+static func save_copy_export(source_path: String, data: ReplayData) -> Dictionary:
+	if source_path == "":
+		return {"ok": false, "path": "", "error": "No replay file to copy."}
+	var dir_path := exports_dir()
+	if not ensure_dir(dir_path):
+		return {"ok": false, "path": "", "error": "Could not create the exports folder."}
+	var file_name := default_export_name(data, source_path)
+	var target := dir_path.path_join(file_name)
+	if FileAccess.file_exists(target):
+		var base := file_name.get_basename()
+		var ext := file_name.get_extension()
+		var n := 2
+		while FileAccess.file_exists(dir_path.path_join("%s_%d.%s" % [base, n, ext])):
+			n += 1
+		target = dir_path.path_join("%s_%d.%s" % [base, n, ext])
+	var result := copy_replay(source_path, target)
+	if bool(result.get("ok", false)):
+		return {"ok": true, "path": target, "error": ""}
+	return {"ok": false, "path": target, "error": str(result.get("error", "Unknown error"))}
 
 
 static func export_bytes_to_path(path: String) -> PackedByteArray:

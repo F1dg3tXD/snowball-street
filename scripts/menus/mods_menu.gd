@@ -49,6 +49,7 @@ func _ready() -> void:
 	_nav.get_ring = Callable(self, "_nav_ring")
 	_nav.on_back = Callable(self, "_cancel")
 	_focus_selected.call_deferred()
+	UiScale.scale_screen_root(self)
 
 
 ## Controller ring: every mod row, the footer actions and Back.
@@ -59,7 +60,6 @@ func _nav_ring() -> Array:
 			out.append(_buttons[id])
 	out.append_array([_play_button, _export_button, _open_button, _back_button])
 	return out
-
 
 func _build() -> void:
 	var dim := ColorRect.new()

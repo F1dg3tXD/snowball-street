@@ -27,12 +27,15 @@ var _timer_label: Label
 var _skip_hint: Label
 var _skip_button: Button
 var _built := false
+var _root: Control
 
 
 func _ready() -> void:
 	layer = 38
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build()
+	if _root != null:
+		UiScale.wrap_layer(self, _root)
 
 
 func _build() -> void:
@@ -41,9 +44,10 @@ func _build() -> void:
 	_built = true
 	var root := Control.new()
 	root.name = "PotgRoot"
+	_root = root
 	add_child(root)
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 	# The replay picture.
 	var container := SubViewportContainer.new()
@@ -168,6 +172,8 @@ func start(replay: ReplayData, info: Dictionary) -> void:
 	_title_label.text = title.to_upper()
 	_name_label.text = "BY  " + replay.player_name(peer).to_upper()
 	_reason_label.text = str(info.get("reason", "")).to_upper()
+	if _root != null:
+		UiModal.push(_root)
 	if _skip_button != null:
 		_skip_button.grab_focus.call_deferred()
 
@@ -202,6 +208,8 @@ func _fmt(seconds: float) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not UiModal.is_top(_root):
+		return
 	if _done or _elapsed < SKIP_GRACE:
 		return
 	if event is InputEventKey and (event as InputEventKey).echo:
@@ -228,6 +236,8 @@ func _finish(skipped: bool) -> void:
 	_done = true
 	if _playback != null:
 		_playback.playing = false
+	if _root != null:
+		UiModal.pop(_root)
 	finished.emit(skipped)
 	queue_free()
 
@@ -250,3 +260,8 @@ func title_text() -> String:
 
 func is_done() -> bool:
 	return _done
+
+
+func _exit_tree() -> void:
+	if _root != null:
+		UiModal.pop(_root)

@@ -5,3 +5,6 @@
 .freebuff/
 build/
 /itch/
+
+# Blender source files (not shipped; exported assets live in models/)
+/src/

@@ -1,10 +1,18 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene format=3 uid="uid://g4rstso755v6"]
 
-[ext_resource type="Script" path="res://ent/team_spawn.gd" id="1_script"]
+[ext_resource type="Script" uid="uid://rr31350mno6r" path="res://ent/team_spawn.gd" id="1_script"]
 
 [sub_resource type="CylinderShape3D" id="shape_pad"]
 height = 0.2
 radius = 0.8
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_jko5t"]
+albedo_color = Color(0.9019608, 0.22352941, 0.27450982, 1)
+metallic_specular = 0.25
+roughness = 0.55
+emission_enabled = true
+emission = Color(0.9019608, 0.22352941, 0.27450982, 1)
+emission_energy_multiplier = 0.3
 
 [sub_resource type="StandardMaterial3D" id="mat_pad"]
 transparency = 1
@@ -17,25 +25,26 @@ top_radius = 0.75
 bottom_radius = 0.75
 height = 0.04
 
-[node name="TeamSpawn" type="Area3D"]
+[node name="TeamSpawn" type="Area3D" unique_id=1581852303]
 script = ExtResource("1_script")
 
-[node name="Shape" type="CollisionShape3D" parent="."]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=388951459]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 shape = SubResource("shape_pad")
 
-[node name="Pad" type="MeshInstance3D" parent="."]
+[node name="Pad" type="MeshInstance3D" parent="." unique_id=1972953916]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
+material_override = SubResource("StandardMaterial3D_jko5t")
 cast_shadow = 0
 mesh = SubResource("mesh_pad")
 
-[node name="Label" type="Label3D" parent="."]
+[node name="Label" type="Label3D" parent="." unique_id=1638009329]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
+pixel_size = 0.006
 billboard = 1
 no_depth_test = true
-modulate = Color(1, 0.62, 0.65, 1)
+modulate = Color(0.9411765, 0.53411764, 0.5647059, 1)
 outline_modulate = Color(0.2, 0.05, 0.08, 1)
 text = "RED SPAWN"
 font_size = 44
 outline_size = 10
-pixel_size = 0.006

@@ -37,6 +37,7 @@ func _ready() -> void:
 	_nav.custom_move = Callable(self, "_move_grid")
 	_nav.on_back = Callable(self, "close_keyboard")
 	_nav.enabled = false
+	UiScale.scale_screen_root(self)
 
 
 ## Open the keyboard for `edit`. mode "session" allows A-Z and 1-9 only and
@@ -52,6 +53,7 @@ func open_for(edit: LineEdit, title: String, mode: String = "name", max_len: int
 	_refresh_preview()
 	visible = true
 	move_to_front()
+	UiModal.push(self)
 	if _nav != null:
 		_nav.set_enabled(true)
 	if not _buttons.is_empty():
@@ -91,6 +93,7 @@ func close_keyboard() -> void:
 	if not visible:
 		return
 	visible = false
+	UiModal.pop(self)
 	if _nav != null:
 		_nav.set_enabled(false)
 	if _edit != null and is_instance_valid(_edit):
@@ -103,6 +106,10 @@ func close_keyboard() -> void:
 
 func current_text() -> String:
 	return _text
+
+
+func _exit_tree() -> void:
+	UiModal.pop(self)
 
 
 func _unhandled_input(event: InputEvent) -> void:

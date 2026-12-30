@@ -33,10 +33,12 @@ func _ready() -> void:
 	layer = 40
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build()
+	UiScale.wrap_layer(self, _root)
 	visible = false
 	_nav = MenuInput.new()
 	_nav.name = "PauseNav"
-	add_child(_nav)
+	# Child of the modal root so the nav belongs to the modal that is in focus.
+	_root.add_child(_nav)
 	_nav.get_ring = Callable(self, "_nav_ring")
 	_nav.on_back = Callable(self, "close")
 	_nav.set_enabled(false)
@@ -57,6 +59,7 @@ func open(is_multiplayer: bool) -> void:
 	_restart_button.visible = not _multiplayer
 	_main_button.text = "Leave Match" if _multiplayer else "Main Menu"
 	visible = true
+	UiModal.push(_root)
 	if _nav != null:
 		_nav.set_enabled(true)
 	_resume_button.grab_focus()
@@ -67,6 +70,7 @@ func close() -> void:
 		return
 	_close_options()
 	visible = false
+	UiModal.pop(_root)
 	if _nav != null:
 		_nav.set_enabled(false)
 	closed.emit()
@@ -105,6 +109,8 @@ func _collect_focusables(node: Node, out: Array) -> void:
 
 func _close_options() -> void:
 	if _options_window != null and is_instance_valid(_options_window):
+		if _options_window is Control:
+			UiModal.pop(_options_window as Control)
 		_options_window.queue_free()
 	_options_window = null
 
@@ -247,9 +253,11 @@ func _open_options() -> void:
 	if packed == null:
 		return
 	_options_window = packed.instantiate()
-	add_child(_options_window)
+	_root.add_child(_options_window)
 	if _options_window.has_signal("closed"):
 		_options_window.connect("closed", _on_options_closed)
+	if _options_window is Control:
+		UiModal.push(_options_window as Control)
 	if _nav != null:
 		_nav.set_enabled(false)
 	var options_nav := MenuInput.new()
@@ -262,6 +270,8 @@ func _open_options() -> void:
 
 func _close_options_window() -> void:
 	if _options_window != null and is_instance_valid(_options_window):
+		if _options_window is Control:
+			UiModal.pop(_options_window as Control)
 		_options_window.call("close")
 
 

@@ -3,7 +3,8 @@ SNOWBALL STREET
 
 Snowball Street is my first, and probably last, fully AI generated game.
 
-It is a small 3D snowball fight game made in Godot 4.7.2. You play a kid in
+It is a small 3D snowball fight game made in Godot 4.8 (started on 4.7.2;
+upgraded in round 13). You play a kid in
 a red coat. You run through snowy streets and arenas, hide behind snowbanks,
 cars and bins, and throw snowballs at rival kids. You can play alone or with
 up to 8 players over the internet.
@@ -21,42 +22,205 @@ WHAT IS IN THE GAME
   waves; a new wave starts only after you clear the current one.
 - Solo Arena Survival: fight in a walled neighborhood arena, on the three
   built-in maps or a mod map. Waves are cleared the same way.
+- Roguelike upgrades: after every cleared wave (solo and co-op) the game
+  pauses and offers 3 upgrade cards. Pick one: BIG HOMING SNOWBALL, LASTING
+  HOMING, ALL SNOWBALLS HOMING, +1 HEART, +1 DAMAGE, +1 RESISTANCE, SWAP JUMP
+  FOR DASH, BIGGER SNOWBALLS, QUICK BOOTS, QUICK THROWS, FAST HOMING
+  CHARGE, SECOND WIND (heal a heart at each wave picker) or QUICK DASH
+  (faster recharge and longer dash once Dash is owned). Cards stack and apply
+  at once.
 - Tutorial (Training Yard): a guided practice level in seven steps - move,
   jump, take cover, throw, aim over the shoulder, homing shot and the B + A
   lob - against a training dummy that takes any hit and never goes down.
-  Solo runs and the tutorial do not record replays; the result screen just
-  asks for Start to play again.
+  Coach Frost teaches each step with Dialogue Manager speech bubbles that
+  show the real input icons (D-pad, A, B, Start, Select) for the active
+  controller or keyboard.
+- Solo Santa Hunt (Co-op mode, now with the full story): the Mall Santa
+  stole the Snowball Street charity fund and went into hiding like the
+  wanted felon he is. Three witnesses (Milo in South Gate, Rosa in Maple Row
+  Center, Sam in Station Square) give clues in their own districts. Clear
+  district waves, take the giant keys, open the branching gates, slide open
+  the mall doors and corner Santa at the mall; only then does he come out
+  behind his Mall Cops (44 story HP). The run rolls its own map seed and
+  uses the Dialogue Manager plugin with letterboxed cinematic balloons
+  (Start skips, A advances, B skips typing), then ends with "CHARITY FUND
+  RECOVERED!". Story Mode is merged into this one mode. Multiplayer co-op
+  uses the same builder and gated rules; the host shares the map seed and
+  game state with the clients.
+- Solo respawn skip: when the kid is knocked out in solo Santa Hunt, the
+  countdown shows "A / ENTER: SKIP"; press A or Enter to respawn at once.
+- Gated roguelike neighborhood: 7 districts (South Gate, Maple Row West /
+  Center / East, Cedar Lane, Station Square and Snowball Mall) separated by
+  gates. Each district plot runs several rival waves (2 in South Gate and
+  Maple Row, 3 in Cedar Lane and Station Square): each cleared wave offers
+  an upgrade, the next wave brings one more rival, and clearing the last
+  wave drops one comically large key per wave (the keys are labelled 1/N and
+  spare keys carry over). Each plot also gets a seed-picked twist: heavy
+  rivals (+1 HP, slower throws) or rapid rivals (-1 HP, faster throws). One
+  key opens one gate (the mall front gate is free; the sliding mall doors
+  need one key). Closed gates block the whole opening and a gate opens
+  toward whichever side you stand on. Santa hides in a seed-picked district,
+  with a 55% chance the mall (inside the mall building), so you must explore
+  and may have to follow the trail board if the mall is empty.
+- Mall Cops: 3 Mall Cops guard Santa in the boss fight. While any cop is
+  standing Santa takes only half damage; knock them all out to break his
+  guard.
+- Save houses: each run has only 2 save houses, picked in 2 different hunt
+  districts from the run seed (not one per district), and smaller plain
+  houses fill other spots. Save houses are the ones with chimney smoke and a
+  warm yellow light at the front door. Walk in to save; if you are knocked
+  out (also in Story Mode) you wake up in that bed and keep every upgrade you
+  collected.
+- Snowball Mall: a huge seeded 3-floor complex (94 x 125 m) with four combat
+  shop cells on floors 0, 1 and 2, a floor-1 upgrade-card shop and Santa's
+  Grotto boss room on floor 2. Clearing each shop's rival wave unlocks the
+  next sliding glass door. Stairs, an escalator and an elevator join the
+  floors. Every new run reshuffles the cells, sides, sizes, shop names, decor
+  and cover. Opening the mall doors starts a 4-wave mall district.
+- Rival money and the mall shop: knocked-out rivals drop $2-$5 coins. Walk
+  over a coin to add it to the shared run money. The floor-1 shop cell sells
+  three seeded upgrade cards for $18, $27 and $36; each card is bought once
+  per run. In online co-op the host owns the shared money and validates
+  purchases for every player.
+- Do U Lift: a one-time upgrade card. Tap A near a trash can or box to wear
+  it as a shield that blocks all hits until it breaks. Trash cans have 6
+  shield HP; boxes have 4 and get wet from the snow (ambient snow and every
+  blocked hit add wetness; at 100% the box breaks on its own). A broken prop
+  is used up, so find another one.
+- Jump onto cars and cover: a descending jump that reaches the top of a car,
+  snowbank, bench, gift stack or other live cover lands on top instead of
+  being pushed off at ground level. Walk off to drop down.
+- Knock-over physics props: trash cans and cardboard boxes in the districts,
+  Infinite Run and the mall can be pushed, knocked over and broken by
+  snowballs. While intact they block snowballs and give cover.
+- UI scale: menus, overlays, pickers, keyboards, options windows and popups
+  are scaled to 84% so they fit compactly; the in-game HUD keeps its compact
+  bottom strip from round 22.
+- Healing past 5 hearts: extra +1 HEART cards now heal all the way to the
+  upgraded maximum (6, 7, ...) instead of stopping at 5.
+- Day/night sky: the custom GunSword sky shader gives Snowball Street a day
+  and night cycle. The sun and moon are named DirectionalLight3D lights
+  (Sun first = shader LIGHT0, Moon second = LIGHT1) aimed so the shader's
+  light direction is right (not flipped). The moon has its own 2-day lunar
+  orbit (0.5 = full moon at start), so new moon at noon lines it up with
+  the sun and the shader can draw a solar eclipse. Street lights turn on at
+  night, rivals and Mall Cops glow red, allies glow green and save houses
+  glow warm yellow.
+- Indoor roofs: when the kid walks into a save house, its roof, snow cap and
+  chimney hide; when the kid walks into Snowball Mall, the mall roof band
+  hides, so the player stays visible indoors. Walking out shows them again.
+- Jump collider: the player's collider capsule rises with the kid model
+  through the jump arc and comes back to the feet on landing, so it always
+  matches the visual mesh.
+- Level picker: only maps compatible with the selected mode are shown
+  (Infinite Run: the three street maps; Arena Survival: arena-capable maps
+  and mods; Tutorial: Training Yard only; Santa Hunt: every installed map).
+  The panel is clamped to the screen width (752 px at an 800 px viewport,
+  1180 px cap), follows the card count (650 px floor), the mode description
+  wraps and the card strip scrolls horizontally.
+- Solo runs, the tutorial and Santa Hunt do not record replays; the result
+  screen just asks for Start to play again.
 - Multiplayer (2 to 8 players, WebRTC, no server to host): Free for All,
-  Team Deathmatch, King of the Hill and Capture the Flag. Every player gets
-  their own colour. In team modes the coat uses the team colour and the hat
-  and scarf keep the player colour. After a round everyone goes back into the
-  same lobby to play the next one. The host can pick a mod map; its .pck is
-  sent to every player automatically when the round starts (web players
-  cannot use mod maps). A player who already has a mod with the same name
-  but different files is told to update or remove it instead of playing on
-  different maps.
+  Team Deathmatch, King of the Hill, Capture the Flag and Co-op: Santa Hunt.
+  Every player gets their own colour. In team modes the coat uses the team
+  colour and the hat and scarf keep the player colour. Versus modes are best
+  of 3 rounds (FFA round 3 KOs, TDM 8 team KOs, KOTH 10 s on the hill, CTF
+  1 capture). After each round the losers pick one of 3 modifier cards (the
+  round winners get no card and see a waiting panel). After a match everyone
+  goes back into the same lobby to play the next one. The host can pick a
+  mod map; its .pck is sent to every player automatically when the round
+  starts (web players cannot use mod maps). A player who already has a mod
+  with the same name but different files is told to update or remove it
+  instead of playing on different maps.
+- Co-op Santa Hunt: the team crosses the gated neighborhood (seeded layout:
+  road, houses, save houses, mall, cover, gates), clears every rival wave of
+  a district plot to get an upgrade per wave and one giant key per wave,
+  opens one gate at a time, and
+  searches for Santa's hideout (mall highest chance). In the mall, opening
+  the sliding doors starts the 4-wave mall district; clearing all four shop
+  cells opens Santa's Grotto on floor 2. In solo/online Santa Hunt the last
+  mall wave starts the Mall Santa and his Mall Cops there; in Story Mode the
+  confrontation starts inside the unlocked floor-2 boss room. In other
+  hideouts clearing the hideout district starts the boss fight. The run ends
+  with a score (100 per rival KO, 25 per
+  Santa damage, 10 per heart left, +500 win bonus), a team total and an MVP.
+- Victory cinematic: at the end of a full game the winner gets a cinematic
+  with their name and "VICTORY" in the UI and one of 5 Blender victory
+  animations (Wave, Jump, Spin, Dance, Flex), with confetti and an orbiting
+  camera. A/B/Enter/Esc/click skips it. The Play of the Game replay only
+  opens after this cinematic.
+- Death replay and respawn: in multiplayer a downed kid goes limp and stays
+  a ragdoll until respawn. The respawn timer is 10 seconds and a HOW YOU DIED
+  replay shows the last 4.5 seconds before the knockout. The replay can
+  always be skipped. With 1v1 (2 players or fewer) skipping the replay also
+  skips the timer and respawns at once; with more than 2 players the timer
+  keeps running. In solo Santa Hunt there is no replay, and A or Enter skips
+  the respawn timer.
+- Menus: only the menu in focus takes input. A sub-menu, dialog, picker or
+  keyboard blocks the mouse and controller input to the menu behind it until
+  it is dismissed. Options, Credits and Pause -> Options open as centered
+  windows (1120x660, credits 1040x640) instead of stretched full-screen
+  panels, the Controller tab no longer blows up to 12000 px, and the 3D menu
+  backdrop renders at full desktop resolution.
 - Throws: tap B for a normal throw, double-tap B for a homing snowball, hold
   B to aim over the shoulder (left/right looks, up/down tilts the throw).
   Hold A too to sidestep while aiming; up/down then changes how far the lob
   lands (the aim dots show where it comes down).
 - Cover, crouching, jumping, health hearts, a full pause menu, options,
   sound volume, gamepad support and a scoreboard.
-- Play of the Game: every multiplayer round records a replay (all players'
-  inputs, at 20 Hz). At the end the best 10-30 second highlight plays like
-  Overwatch's Play of the Game. Replays are saved as Godot Resources in
-  replays/ inside the user folder and are deleted automatically after 30
-  days. Solo runs have no replay and no recap.
+- Play of the Game: every multiplayer match records a replay (all players'
+  inputs, at 20 Hz). At the end of the full game, after the victory
+  cinematic, the best 10-30 second highlight plays like Overwatch's Play of
+  the Game. Replays are saved as Godot Resources in replays/ inside the user
+  folder and are deleted automatically after 30 days. Solo runs have no
+  replay and no recap.
 - Replays menu: watch a saved multiplayer replay in a spectator viewer (follow any player,
   Player / Follow / Fly cameras, scrub, speeds, Mark In / Mark Out), render a
   highlight clip to an AVI video up to 1080p at 60 fps (only clips of up to
-  30 seconds; not on web), or use Save Replay (Copy) to keep a copy in a
-  folder you choose so it never expires. On web, Save Replay downloads the
-  replay file.
+  30 seconds; not on web), or use Save Replay (Copy) to keep a copy in
+  Documents/SnowballStreet/Replays so it never expires. On web, Save Replay
+  downloads the replay file.
 - Controllers: every menu can be used with the D-pad, A and B (the keyboard
   A / B keys X / K and Z / J also work in menus; text fields keep their
-  letters). Options > Controller has an Auto / Xbox / Nintendo face-button
-  layout (Nintendo pads have A and B swapped). Multiplayer name / session
-  fields have a Type button that opens an on-screen keyboard.
+  letters). Options tabs change with Select (Shift), the replay viewer fly
+  camera rises with Select and falls with A, and the upgrade card picker
+  shows D-pad left/right and A with input icons. Options > Controller has an
+  Auto / Xbox / Nintendo face-button layout (Nintendo pads have A and B
+  swapped). Multiplayer name / session fields have a Type button that opens
+  an on-screen keyboard.
+- The kid: one rigged 3D model (models/kid.glb, 26,858 triangles in a body
+  mesh and a head mesh with Blink/Smile/Angry facial blend shapes, 25-bone
+  skeleton, 8 actions with looping idle/run/crouch/aim and 1024 baked diffuse,
+  normal and roughness maps). It is built from separate clean all-quad parts
+  (garments, fur trims, hair, eyes, boots with laces...), each with its own
+  real material (wool, knit, fur, leather, skin, eyes) baked down into the
+  atlas; six palette materials tint the atlas.
+  The player, every rival and the menu kids use it, recoloured per palette; an
+  animation blend tree mixes idle, run, crouch, aim, jump, throw, hit and
+  knockout. Going down turns the kid into a physics ragdoll: 22 bodies with
+  colliders fitted to the body parts (head, torso, arms, legs, boots, scarf
+  tails) launch away from the snowball, tumble, bounce and lie on the snow. The
+  ground is solid in every map, and kids can walk into and shove a downed body
+  while it is still on screen. The Blender source scripts are in the
+  git-ignored src/ folder (not
+  in the repo). For weak hardware the game uses Godot 4.8 texture streaming,
+  distance culling, house occlusion culling, a two-split sun shadow, and the
+  Compatibility renderer with no MSAA on Android/mobile devices.
+- The kid also has 5 victory animations (Wave, Jump, Spin, Dance, Flex) made
+  in Blender and used by the victory cinematic.
+- The mall Santa: a second Blender character built with the same clean quad
+  part and baked-texture technique as the kid (73 parts, 11,728 quads, baked
+  diffuse/normal/roughness maps, same material names), with red coat, white
+  fur trim, hat and beard. He is the final boss of Co-op Santa Hunt and uses
+  the same rig and animation blend tree.
+- Mall Cop: a Blender character built like Santa (25-bone rig, same material
+  names, baked maps, idle/run/crouch/jump/aim/throw/hit/knockout and 5
+  victory clips), with a navy security coat, hat and yellow scarf. He guards
+  Santa in the boss fight and takes half of Santa's damage for him.
+- Giant key, gate and mall sliding doors: Blender props made the same way,
+  with baked maps. The key spins over a cleared district, the gate has rigged
+  left/right leaves that swing open with an Open clip, and the mall doors
+  slide apart with their own Open/Close clips.
 - Mobile and touch web browsers get on-screen touch controls (joystick, A, B,
   Select, Start) that appear while playing the map. Hold B and slide the same
   thumb onto A to hold both (aim, then lob or sidestep); lifting the finger
@@ -76,8 +240,7 @@ WHAT IS IN THE GAME
 
 HOW TO RUN IT
 -------------
-You need Godot 4.7.2 (standard build; Windows, macOS or Linux) with .NET
-not needed.
+You need Godot 4.8 (standard build; Windows, macOS or Linux), no .NET needed.
 
   godot --path .                 # play the game
   godot --headless --path . --import   # first time after a fresh download
@@ -146,8 +309,9 @@ Replays live in the user folder under replays/:
   macOS:   ~/Library/Application Support/snowball_street/replays
 Rendered highlight clips (default) go to highlights/ beside it. Replays older
 than 30 days are deleted when the game starts (main menu) and when the Replays
-menu opens. Save Replay Copy writes a copy where you choose; that copy does not
-expire and can be shared (put a shared .res file in replays/ to watch it).
+menu opens. Save Replay Copy writes a copy to Documents/SnowballStreet/Replays
+(no folder dialog); that copy does not expire and can be shared (put a shared
+.res file in replays/ to watch it).
 
 MORE
 ----

@@ -8,20 +8,24 @@ extends Control
 ##     (0.25x - 4x), jump 5 s, step frames
 ##   - follow any recorded player (the view shows their recorded inputs),
 ##     switch cameras between Player (chest cam), Follow (snowball cam) and
-##     Fly (free camera: left stick/WASD, right stick or right-drag mouse,
-##     E/Q or LB/RB up/down, wheel changes speed)
+##     Fly (free camera on D-pad + A/B + Start/Select: D-pad moves, hold B +
+##     D-pad looks, Select rises, A falls, Start cycles speed, tap B exits;
+##     right stick / right mouse / wheel also work)
 ##   - jump between the auto-generated highlights (Play of the Game first) and
 ##     watch a clip
 ##   - mark any 10-30 second clip with Mark In / Mark Out
 ##   - render that clip to an AVI video up to 1080p 60 fps (disabled on web)
-##   - Save Replay: copies the replay file to a folder the player picks on
-##     desktop (so it does not expire after 30 days); downloads it on web.
-## Traversable with controller (D-pad/left stick + A + B through MenuInput).
+##   - Save Replay: copies the replay file into Documents/SnowballStreet/
+##     Replays on desktop (no folder picker needed, so it does not expire
+##     after 30 days); downloads it on web.
+## Traversable with D-pad + A/B + Select (MenuInput); Select also switches
+## the focused player outside the fly camera.
 
 const SPEED_VALUES: Array[float] = [0.25, 0.5, 1.0, 2.0, 4.0]
 const CAM_LABELS: Array[String] = ["Player", "Follow", "Fly"]
 const CAM_MODES: Array[int] = [ReplayPlayback.CamMode.PLAYER, ReplayPlayback.CamMode.FOLLOW, ReplayPlayback.CamMode.FLY]
 const FRAME_STEP := 1.0 / 30.0
+const FLY_SPEEDS: Array[float] = [6.0, 14.0, 28.0, 48.0]
 
 var _replay: ReplayData
 var _source_path := ""
@@ -36,6 +40,9 @@ var _speed_index := 2
 var _clip_start := 0.0
 var _clip_end := 0.0
 var _clip_playing := false
+## True while B was held together with the D-pad in the fly camera (a look,
+## not a tap-to-exit).
+var _fly_b_looked := false
 var _updating_slider := false
 var _rendering := false
 var _toast_time := 0.0
@@ -83,7 +90,6 @@ var _progress_overlay: Control
 var _progress_title: Label
 var _progress_label: Label
 var _progress_bar: ProgressBar
-var _file_dialog: FileDialog
 
 
 func _ready() -> void:
@@ -96,7 +102,8 @@ func _ready() -> void:
 	_renderer.progress.connect(_on_render_progress)
 	_build_stage()
 	_build_ui()
-	_build_file_dialog()
+	if _ui_root != null and _ui_root.get_parent() is CanvasLayer:
+		UiScale.wrap_layer(_ui_root.get_parent() as CanvasLayer, _ui_root)
 	_nav = MenuInput.new()
 	_nav.name = "ViewerNav"
 	add_child(_nav)
@@ -201,7 +208,7 @@ func _build_ui() -> void:
 	_input_label.clip_text = true
 	top_row.add_child(_input_label)
 
-	_hint_label = MenuStyle.label("Pad: D-pad move • A pick • B back • LB/RB switch player    |    Keys: P play/pause • [ ] seek 5 s • , . step frame • Tab/F camera/player • M mark in • O mark out • H play clip", 14, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+	_hint_label = MenuStyle.label("Pad: D-pad move • A pick • B back • Select switch player    |    Keys: P play/pause • [ ] seek 5 s • , . step frame • Tab/F camera/player • M mark in • O mark out • H play clip", 14, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
 	_hint_label.name = "HintLabel"
 	_ui_root.add_child(_hint_label)
 	_hint_label.anchor_right = 1.0
@@ -444,24 +451,6 @@ func _build_progress() -> void:
 	col.add_child(MenuStyle.label("B / Esc: cancel rendering", 16, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 
 
-func _build_file_dialog() -> void:
-	_file_dialog = FileDialog.new()
-	_file_dialog.name = "SaveReplayDialog"
-	_file_dialog.title = "Save Replay Copy"
-	_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
-	_file_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	_file_dialog.filters = PackedStringArray(["*.res ; Snowball Street replay (*.res)"])
-	_file_dialog.use_native_dialog = false
-	_file_dialog.min_size = Vector2i(900, 600)
-	_file_dialog.file_selected.connect(_on_save_path_chosen)
-	_file_dialog.canceled.connect(_on_save_dialog_canceled)
-	add_child(_file_dialog)
-	# While the dialog (an embedded Window) has focus it gets the input itself:
-	# pad B / Esc close the dialog instead of leaving the viewer. Z and J stay
-	# typing keys inside the file name field.
-	DialogBack.attach(_file_dialog, Callable(self, "_on_viewer_b_to_back"))
-
-
 # -- Loading -------------------------------------------------------------------
 
 func _show_empty(message: String) -> void:
@@ -553,13 +542,23 @@ func _process(delta: float) -> void:
 
 
 func _update_fly(delta: float) -> void:
-	var mv := Input.get_vector("dpad_left", "dpad_right", "dpad_up", "dpad_down")
+	var dpad := Input.get_vector("dpad_left", "dpad_right", "dpad_up", "dpad_down")
 	var vertical := 0.0
-	if Input.is_action_pressed("ui_page_up") or Input.is_physical_key_pressed(KEY_E):
+	# Gameboy/NES controls: Select rises, A falls while the fly camera is on
+	# (menu navigation is disabled in fly mode, so A is free to move).
+	if Input.is_action_pressed("select"):
 		vertical += 1.0
-	if Input.is_action_pressed("ui_page_down") or Input.is_physical_key_pressed(KEY_Q):
+	if Input.is_action_pressed("button_a"):
 		vertical -= 1.0
+	# Hold B + D-pad looks around. A tap of B (no look) leaves the fly camera
+	# in _unhandled_input.
+	var mv := dpad
 	var look := Vector2.ZERO
+	if Input.is_action_pressed("button_b"):
+		mv = Vector2.ZERO
+		look = dpad
+		if dpad.length() > 0.1:
+			_fly_b_looked = true
 	if not Input.get_connected_joypads().is_empty():
 		var rx := Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
 		var ry := Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
@@ -567,8 +566,23 @@ func _update_fly(delta: float) -> void:
 			rx = 0.0
 		if absf(ry) < 0.2:
 			ry = 0.0
-		look = Vector2(rx, ry)
+		look += Vector2(rx, ry)
 	_playback.fly_move(Vector3(mv.x, vertical, -mv.y), look, delta)
+
+
+## Start in the fly camera cycles through the fly speeds.
+func _cycle_fly_speed() -> void:
+	if _playback == null:
+		return
+	var next: float = FLY_SPEEDS[0]
+	for i in FLY_SPEEDS.size():
+		if _playback.fly_speed < FLY_SPEEDS[i] - 0.01:
+			next = FLY_SPEEDS[i]
+			break
+		if i == FLY_SPEEDS.size() - 1:
+			next = FLY_SPEEDS[0]
+	_playback.fly_speed = next
+	_show_toast("Fly speed %.0f" % _playback.fly_speed, 1.4)
 
 
 func _refresh_time_ui() -> void:
@@ -711,7 +725,8 @@ func _set_cam_mode(index: int, grab_focus: bool) -> void:
 		_playback.set_camera_mode(mode, false)
 		_nav.set_enabled(false)
 		get_viewport().gui_release_focus()
-		_show_toast("FLY CAMERA — Stick/WASD: move  •  Right stick or hold right mouse: look  •  E/Q or LB/RB: rise/fall  •  Wheel: speed  •  B: exit", 6.0)
+		_fly_b_looked = false
+		_show_toast("FLY CAMERA — D-pad: move  •  Hold B + D-pad: look  •  Select: rise  •  A: fall  •  Start: speed  •  Tap B: exit", 6.0)
 	else:
 		_playback.set_camera_mode(mode, true)
 		if not _rendering:
@@ -914,14 +929,19 @@ func _on_save_pressed() -> void:
 		JavaScriptBridge.download_buffer(bytes, fname, "application/octet-stream")
 		_show_toast("Downloading %s..." % fname, 3.0)
 		return
-	_file_dialog.current_file = ReplayStore.default_export_name(_replay, _source_path)
-	var docs := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
-	if docs != "":
-		_file_dialog.current_dir = docs
-	_nav.set_enabled(false)
-	_file_dialog.popup_centered(Vector2i(920, 600))
+	# Desktop: copy straight into the fixed exports folder (no file dialog, the
+	# viewer stays usable with D-pad + A/B + Start/Select).
+	var result := ReplayStore.save_copy_export(_source_path, _replay)
+	if not bool(result.get("ok", false)):
+		_show_toast("Save failed: %s" % str(result.get("error", "Unknown error")), 4.0)
+	else:
+		_last_copy_path = str(result.get("path", ""))
+		_show_toast("Saved a copy to %s  (this copy will not expire)" % _last_copy_path, 5.5)
+	if _save_button != null and is_inside_tree():
+		_save_button.grab_focus.call_deferred()
 
 
+## Tests / scripts: save a copy to an explicit path.
 func _on_save_path_chosen(path: String) -> void:
 	_nav.set_enabled(true)
 	if _replay == null:
@@ -936,25 +956,10 @@ func _on_save_path_chosen(path: String) -> void:
 		_save_button.grab_focus.call_deferred()
 
 
-func _on_save_dialog_canceled() -> void:
-	_nav.set_enabled(true)
-	if _save_button != null and is_inside_tree() and _replay != null:
-		_save_button.grab_focus.call_deferred()
-
-
 # -- Input and navigation ------------------------------------------------------
-
-func _close_save_dialog() -> void:
-	if _file_dialog != null and _file_dialog.visible:
-		_file_dialog.hide()
-	_on_save_dialog_canceled()
-
 
 func _on_viewer_b_to_back() -> void:
 	if _rendering or _modal.visible:
-		return
-	if _file_dialog != null and _file_dialog.visible:
-		_close_save_dialog()
 		return
 	if _playback != null and _playback.camera_mode == ReplayPlayback.CamMode.FLY:
 		_set_cam_mode(0, true)
@@ -984,10 +989,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _renderer != null:
 				_renderer.cancel_requested = true
 		return
-	if _file_dialog != null and _file_dialog.visible:
-		# The open dialog gets the input itself; DialogBack closes it on pad
-		# B / Esc. Nothing behind it reacts while it is open.
-		return
 	if _modal.visible:
 		if event is InputEventKey and event.is_action_pressed("ui_cancel"):
 			get_viewport().set_input_as_handled()
@@ -1009,23 +1010,41 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 	if event is InputEventKey and (event as InputEventKey).echo:
 		return
-	# Esc / Start / B: leave fly camera first, otherwise go back to the menu.
+	# Fly camera on D-pad + A/B + Start/Select: Start cycles fly speed, hold B +
+	# D-pad looks (in _update_fly), tap B or Esc leaves the fly camera.
+	if _playback != null and _playback.camera_mode == ReplayPlayback.CamMode.FLY:
+		if event is InputEventJoypadButton and (event as InputEventJoypadButton).button_index == JOY_BUTTON_START and (event as InputEventJoypadButton).pressed:
+			get_viewport().set_input_as_handled()
+			_cycle_fly_speed()
+			return
+		if event is InputEventKey and (event as InputEventKey).pressed and ((event as InputEventKey).keycode == KEY_ENTER or (event as InputEventKey).keycode == KEY_KP_ENTER):
+			get_viewport().set_input_as_handled()
+			_cycle_fly_speed()
+			return
+		if event.is_action_pressed("button_b"):
+			get_viewport().set_input_as_handled()
+			return
+		if event.is_action_released("button_b"):
+			get_viewport().set_input_as_handled()
+			if not _fly_b_looked:
+				_set_cam_mode(0, true)
+			_fly_b_looked = false
+			return
+		if event.is_action_pressed("ui_cancel"):
+			get_viewport().set_input_as_handled()
+			_set_cam_mode(0, true)
+			return
+	# Esc / Start / B: go back to the menu.
 	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("button_b"):
 		get_viewport().set_input_as_handled()
-		if _playback != null and _playback.camera_mode == ReplayPlayback.CamMode.FLY:
-			_set_cam_mode(0, true)
-		else:
-			_on_back_pressed()
+		_on_back_pressed()
 		return
 	if _replay == null:
 		return
-	# LB / RB switch the focused player (unless flying, where they rise/fall).
+	# Select switches the focused player (outside the fly camera, where Select
+	# rises and A falls).
 	if _playback.camera_mode != ReplayPlayback.CamMode.FLY:
-		if event.is_action_pressed("ui_page_up"):
-			get_viewport().set_input_as_handled()
-			_change_player(-1)
-			return
-		if event.is_action_pressed("ui_page_down"):
+		if event.is_action_pressed("select"):
 			get_viewport().set_input_as_handled()
 			_change_player(1)
 			return

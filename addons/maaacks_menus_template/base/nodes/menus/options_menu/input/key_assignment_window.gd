@@ -120,6 +120,17 @@ func _process_input_event(event : InputEvent) -> void:
 		delay_timer.start()
 		input_text_edit.placeholder_text = CONFIRM_INPUT_TEXT
 
+## Capture pad and keyboard presses anywhere in the open window, so controller
+## buttons can be rebound even though a LineEdit only reports key and mouse
+## input. The focused LineEdit's gui_input still covers mouse clicks.
+func _input(event : InputEvent) -> void:
+	if not visible or not listening or delay_timer == null or not is_inside_tree():
+		return
+	if event is InputEventMouse or event is InputEventMouseMotion:
+		return
+	if _should_process_input_event(event):
+		_process_input_event(event)
+
 func _on_input_text_edit_gui_input(event) -> void:
 	input_text_edit.set_deferred("text", "")
 	_process_input_event(event)

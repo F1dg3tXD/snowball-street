@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://dpsnww5ojppgd"]
 
-[ext_resource type="Script" path="res://tools/compile_check.gd" id="1_cc"]
+[ext_resource type="Script" uid="uid://cpmvsgkjfntn2" path="res://tools/compile_check.gd" id="1_cc"]
 
-[node name="CompileCheck" type="Node"]
+[node name="CompileCheck" type="Node" unique_id=1343811224]
 script = ExtResource("1_cc")

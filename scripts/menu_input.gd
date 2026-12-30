@@ -118,8 +118,20 @@ func _parent_hidden() -> bool:
 func _input(event: InputEvent) -> void:
 	if not enabled or not is_inside_tree() or _parent_hidden():
 		return
+	# A modal in focus (sub-menu, options, card picker, replay, cinematic...)
+	# takes every input until it is dismissed; screens behind it stay silent.
+	if UiModal.blocks(self):
+		return
 	if event is InputEventAction or event is InputEventMouse:
 		return
+	# A Controls rebind field that is listening for a new input keeps pad
+	# presses too, so controller buttons can be bound. Normal text fields
+	# (player name, session ID) keep their keys in _handle_key, while pad B
+	# and the D-pad still step back out of the field as before.
+	if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+		if (focus_owner is LineEdit or focus_owner is TextEdit) and _rebind_field_capturing(focus_owner as Control):
+			return
 	if event is InputEventJoypadButton:
 		_handle_joy_button(event as InputEventJoypadButton)
 		return
@@ -137,6 +149,17 @@ func _handle_key(kev: InputEventKey) -> void:
 		return
 	_try_back(kev)
 	_try_confirm(kev)
+
+
+## True when the focused field sits inside a Controls key-assignment window
+## that is currently listening for a new input.
+func _rebind_field_capturing(control: Control) -> bool:
+	var node: Node = control
+	while node != null:
+		if node.has_method("_process_input_event") and bool(node.get("listening")):
+			return true
+		node = node.get_parent()
+	return false
 
 
 ## Calls on_back for a B game action press (pad or keyboard) that is not Esc

@@ -21,15 +21,20 @@ signal throw_requested(direction: Vector3, mode: String, origin: Vector3)
 signal aiming_changed(aiming: bool)
 signal homing_denied
 signal jumped
+signal dashed
 signal crouched_changed(crouched: bool)
 signal hit_taken(hearts_left: int)
 signal cover_changed(in_cover: bool)
+signal shield_changed(kind: String, hp: int, max_hp: int, wetness: float)
+signal shield_broken(kind: String)
 
 const WALK_SPEED := 6.2
 const RUN_SPEED := 9.5
 const CROUCH_SPEED := 3.3
 const JUMP_DURATION := 0.72
 const JUMP_HEIGHT := 2.25
+## Height of the capsule collider centre above the kid's feet (standing).
+const BODY_CENTER_Y := 0.66
 const COVER_RANGE := 1.15
 const MAX_HEARTS := 5
 const START_POS := Vector3(0.0, 0.0, 4.0)
@@ -44,6 +49,19 @@ const AIM_DISTANCE_DEFAULT := 14.0
 ## Metres per second the A + B arc distance grows or shrinks while held.
 const AIM_DISTANCE_RATE := 11.0
 const RESPAWN_INVULN := 2.6
+const DASH_SPEED := 23.0
+const DASH_DURATION := 0.24
+const DASH_COOLDOWN := 0.65
+## "Do U Lift" worn shield durability. Trash cans soak more hits than boxes;
+## boxes also get wet from the snow and fall apart once soaked.
+const SHIELD_TRASHCAN_HP := 6
+const SHIELD_BOX_HP := 4
+const SHIELD_BOX_HIT_WETNESS := 0.30
+const SHIELD_BOX_WET_RATE := 0.055
+## Physics layers the standing kid scans: world and props (1), rival kids (4)
+## and ragdoll bodies (16, `KidRagdoll.LAYER`), so the kid can walk into a
+## downed body while it is still on screen.
+const BODY_MASK := 1 | 4 | KidRagdoll.LAYER
 const PAWN_SCENE := preload("res://scenes/player_pawn.tscn")
 
 var active := false
@@ -64,6 +82,39 @@ var strafe_holding := false
 ## Solo: a hit grants 1.7 s of invulnerability. Multiplayer turns this off so
 ## only a respawn (spawn protection) is invulnerable.
 var hit_grants_invuln := true
+## Roguelike upgrades (Upgrades.compute): cards picked after waves (solo and
+## co-op) and modifier cards picked between versus rounds (losers only).
+var cards: Array[String] = []
+var max_hearts := MAX_HEARTS
+var snowball_damage := 1
+var hit_resistance := 0
+var dash_enabled := false
+var all_homing := false
+var homing_big := false
+var homing_life_bonus := 0.0
+var homing_turn_scale := 1.0
+var homing_cooldown_scale := 1.0
+var throw_cooldown_scale := 1.0
+var move_speed_scale := 1.0
+var snowball_radius_scale := 1.0
+var dash_cooldown_scale := 1.0
+var dash_duration_scale := 1.0
+## Dash (the upgrade that swaps double-tap A jump for a quick dodge dash).
+var dashing := false
+var dash_t := 0.0
+var dash_cooldown := 0.0
+var dash_dir := Vector3.ZERO
+## "Do U Lift" upgrade and the currently worn shield (empty = none).
+var lift_enabled := false
+var shield_kind := ""
+var shield_hp := 0
+var shield_max_hp := 0
+var shield_wetness := 0.0
+## Optional provider(pos, current_y) -> floor height (Neighborhood/Mall).
+## Street and arena runs leave it uncalled and stand on y = 0.
+var surface_provider: Callable = Callable()
+## Cover or physics prop the kid is standing on top of after a jump.
+var standing_cover: Node = null
 ## Palette index picked from the sorted peer index (0-7).
 var color_index := 0
 ## True in the streamed infinite lane: the kid stays inside the street bounds.
@@ -82,11 +133,12 @@ var current_velocity := Vector3.ZERO
 var aim_camera: FollowCamera = null
 
 var _pawn: PlayerPawn
+var _body_shape: CollisionShape3D
 var _visual: Node3D
 var _shadow: MeshInstance3D
-var _throw_arm: Node3D
 var _held_ball: MeshInstance3D
 var _cover_label: Label3D
+var _ally_light: OmniLight3D = null
 var _aim_dots: Array[MeshInstance3D] = []
 
 var _det_a := ButtonDetector.new()
@@ -96,23 +148,34 @@ var _det_b := ButtonDetector.new()
 ## does not count as an A tap that toggles crouch.
 var _a_swallow := false
 var _time := 0.0
+var _last_move_dir := Vector3.ZERO
 var _throw_anim := 0.0
-var _bob_phase := 0.0
 var _land_squash := 0.0
+## Set when a jump ends so the next physics frame can push the kid out of a
+## solid collider if the landing spot is inside low cover.
+var _landing_resolve_pending := false
+var _jump_start_pos := Vector3.ZERO
+var _lift_label: Label3D
+var _near_lift_prop: PhysicsProp = null
+var _shield_visual: Node3D
+var _shield_trash: Node3D
+var _shield_box: Node3D
+var _shield_emit_timer := 0.0
 
 
 func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 2
-	collision_mask = 1 | 4
+	collision_mask = BODY_MASK
 	var shape := CapsuleShape3D.new()
 	shape.radius = 0.36
 	shape.height = 1.25
 	var cs := CollisionShape3D.new()
 	cs.name = "BodyShape"
 	cs.shape = shape
-	cs.position = Vector3(0.0, 0.66, 0.0)
+	cs.position = Vector3(0.0, BODY_CENTER_Y, 0.0)
 	add_child(cs)
+	_body_shape = cs
 
 	# The kid model is the reusable PlayerPawn scene (same pawn as remotes).
 	_pawn = PAWN_SCENE.instantiate() as PlayerPawn
@@ -120,7 +183,6 @@ func _ready() -> void:
 	add_child(_pawn)
 	_visual = _pawn.visual
 	_shadow = _pawn.shadow
-	_throw_arm = _pawn.throw_arm
 	_held_ball = _pawn.held_ball
 
 	_cover_label = Label3D.new()
@@ -136,6 +198,48 @@ func _ready() -> void:
 	_cover_label.position = Vector3(0.0, 2.45, 0.0)
 	_cover_label.visible = false
 	add_child(_cover_label)
+
+	_lift_label = Label3D.new()
+	_lift_label.name = "LiftLabel"
+	_lift_label.text = "A: LIFT"
+	_lift_label.font_size = 40
+	_lift_label.pixel_size = 0.0056
+	_lift_label.outline_size = 12
+	_lift_label.modulate = Color("ffd166")
+	_lift_label.outline_modulate = Color("2a1a05")
+	_lift_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_lift_label.no_depth_test = true
+	_lift_label.position = Vector3(0.0, 2.2, 0.0)
+	_lift_label.visible = false
+	add_child(_lift_label)
+
+	# Worn shield visuals follow the kid model (hidden until "Do U Lift").
+	_shield_visual = Node3D.new()
+	_shield_visual.name = "WornShield"
+	_shield_visual.position = Vector3(0.0, 0.92, 0.0)
+	_shield_visual.visible = false
+	_visual.add_child(_shield_visual)
+	_shield_trash = Node3D.new()
+	_shield_trash.name = "WornTrashcan"
+	_shield_trash.scale = Vector3(0.82, 0.62, 0.82)
+	_shield_trash.position = Vector3(0.0, -0.34, 0.0)
+	_shield_visual.add_child(_shield_trash)
+	PhysicsProp.add_trashcan_visual(_shield_trash)
+	_shield_box = Node3D.new()
+	_shield_box.name = "WornBox"
+	_shield_box.scale = Vector3(0.88, 0.82, 0.88)
+	_shield_box.position = Vector3(0.0, -0.54, 0.0)
+	_shield_visual.add_child(_shield_box)
+	PhysicsProp.add_box_visual(_shield_box)
+
+	# Friendly glow: the player is an ally, so green light under the kid.
+	_ally_light = OmniLight3D.new()
+	_ally_light.name = "AllyLight"
+	_ally_light.light_color = StoryNpc.ALLY_LIGHT_COLOR
+	_ally_light.light_energy = 1.0
+	_ally_light.omni_range = 4.0
+	_ally_light.position = Vector3(0.0, 1.2, 0.0)
+	add_child(_ally_light)
 
 	# Dotted aim trajectory: bright yellow dots floating just above the street.
 	var dot_mat := GameVisuals.mat(Color("ffb703"), 0.35, 1.1)
@@ -160,8 +264,12 @@ func _ready() -> void:
 	reset_state()
 
 
+func ally_light() -> OmniLight3D:
+	return _ally_light
+
+
 func reset_state() -> void:
-	hearts = MAX_HEARTS
+	hearts = max_hearts
 	crouched = false
 	running = false
 	downed = false
@@ -178,6 +286,11 @@ func reset_state() -> void:
 	invuln_time = 0.0
 	jumping = false
 	jump_t = 0.0
+	dashing = false
+	dash_t = 0.0
+	dash_cooldown = 0.0
+	dash_dir = Vector3.ZERO
+	_last_move_dir = Vector3.ZERO
 	throw_cooldown = 0.0
 	homing_cooldown = 0.0
 	last_throw_mode = ""
@@ -185,17 +298,26 @@ func reset_state() -> void:
 	current_velocity = Vector3.ZERO
 	_throw_anim = 0.0
 	_land_squash = 0.0
-	_bob_phase = 0.0
+	_landing_resolve_pending = false
+	standing_cover = null
+	_clear_shield_silent()
+	if _lift_label != null:
+		_lift_label.visible = false
 	_det_a.reset()
 	_det_b.reset()
 	position = START_POS
+	collision_layer = 2
+	collision_mask = BODY_MASK
 	_visual.visible = true
 	_visual.position = Vector3.ZERO
 	_visual.rotation = Vector3.ZERO
 	_visual.scale = Vector3.ONE
+	if _body_shape != null:
+		_body_shape.position.y = BODY_CENTER_Y
 	_shadow.position = Vector3(0.0, 0.03, 0.0)
 	_shadow.scale = Vector3.ONE
-	_throw_arm.rotation.x = 0.0
+	_pawn.stop_ragdoll()
+	_pawn.reset_anim()
 	_held_ball.visible = false
 	_cover_label.visible = false
 	for dot in _aim_dots:
@@ -206,6 +328,8 @@ func set_active(value: bool) -> void:
 	active = value
 	if not value:
 		running = false
+		dashing = false
+		dash_t = 0.0
 		if aiming:
 			aiming = false
 			aiming_changed.emit(false)
@@ -223,6 +347,8 @@ func set_active(value: bool) -> void:
 			aim_camera.set_strafe_active(false)
 		_held_ball.visible = false
 		_cover_label.visible = false
+		if _lift_label != null:
+			_lift_label.visible = false
 		for dot in _aim_dots:
 			dot.visible = false
 
@@ -251,13 +377,24 @@ func on_game_paused() -> void:
 ## Put the kid at a spawn point and face a direction (arena maps, restarts).
 func set_spawn(pos: Vector3, look_dir: Vector3) -> void:
 	position = pos
+	standing_cover = null
 	velocity = Vector3.ZERO
 	current_velocity = Vector3.ZERO
+	# A spawn/seed teleport ends any jump in progress, so the visual and its
+	# collider start on the feet at the new spot instead of finishing the old
+	# jump arc there.
+	jumping = false
+	jump_t = 0.0
+	_land_squash = 0.0
+	_landing_resolve_pending = false
 	var flat := Vector3(look_dir.x, 0.0, look_dir.z)
 	facing = flat.normalized() if flat.length() > 0.01 else Vector3(0.0, 0.0, -1.0)
 	aim_dir = facing
 	if _visual != null:
+		_visual.position.y = 0.0
 		_visual.rotation.y = atan2(-facing.x, -facing.z)
+	if _body_shape != null:
+		_body_shape.position.y = BODY_CENTER_Y
 
 
 ## Where a thrown snowball leaves the kid: the snowball in the throw hand.
@@ -302,8 +439,67 @@ static func arc_direction(flat_dir: Vector3, distance: float, from_height: float
 ## Restore hearts from a health pickup. Returns the number of hearts gained.
 func heal(amount: int) -> int:
 	var before := hearts
-	hearts = mini(MAX_HEARTS, hearts + amount)
+	hearts = mini(max_hearts, hearts + amount)
 	return hearts - before
+
+
+## Clear every upgrade / modifier card and return to the base stats.
+func reset_upgrades() -> void:
+	cards.clear()
+	_refresh_upgrade_stats()
+	hearts = max_hearts
+
+
+## Add a card (Upgrades id) and recompute all upgrade stats.
+func apply_upgrade(id: String) -> void:
+	if not Upgrades.has_card(id):
+		return
+	cards.append(id)
+	_refresh_upgrade_stats()
+	# +1 heart heals one heart right away (and the new maximum allows it).
+	if id == "heart":
+		hearts = mini(max_hearts, hearts + 1)
+		hit_taken.emit(hearts)
+
+
+func has_upgrade(id: String) -> bool:
+	return cards.has(id)
+
+
+func _refresh_upgrade_stats() -> void:
+	var s := Upgrades.compute(cards)
+	max_hearts = int(s["max_hearts"])
+	snowball_damage = int(s["snowball_damage"])
+	hit_resistance = int(s["hit_resistance"])
+	dash_enabled = bool(s["dash_enabled"])
+	all_homing = bool(s["all_homing"])
+	homing_big = bool(s["homing_big"])
+	homing_life_bonus = float(s["homing_life_bonus"])
+	homing_turn_scale = float(s["homing_turn_scale"])
+	homing_cooldown_scale = float(s["homing_cooldown_scale"])
+	throw_cooldown_scale = float(s["throw_cooldown_scale"])
+	move_speed_scale = float(s["move_speed_scale"])
+	snowball_radius_scale = float(s["snowball_radius_scale"])
+	dash_cooldown_scale = float(s["dash_cooldown_scale"])
+	dash_duration_scale = float(s["dash_duration_scale"])
+	lift_enabled = bool(s.get("lift_enabled", false))
+	if not lift_enabled and shield_kind != "":
+		_break_shield()
+	hearts = mini(hearts, max_hearts)
+
+
+## Cooldown total for the homing shot gauge (HUD).
+func homing_cooldown_total() -> float:
+	return HOMING_COOLDOWN * homing_cooldown_scale
+
+
+## Modifiers for this player's snowballs (same shape as Upgrades.snowball_mods).
+func snowball_mods() -> Dictionary:
+	return Upgrades.snowball_mods(cards)
+
+
+func is_dashing() -> bool:
+	return dashing
 
 
 func is_airborne() -> bool:
@@ -314,16 +510,52 @@ func is_protected() -> bool:
 	return active and crouched and in_cover
 
 
+## Drop a crouch (used when the shop modal opens on an A tap).
+func cancel_crouch() -> void:
+	if crouched:
+		crouched = false
+		crouched_changed.emit(false)
+
+
+## Ignore the current A press until the button is released. Main calls this
+## when A skipped the respawn countdown, so the same press cannot crouch or
+## start another A action on the first frame back.
+func swallow_a_press() -> void:
+	_a_swallow = true
+
+
 ## Bring a downed multiplayer player back with full hearts.
 func revive() -> void:
-	hearts = MAX_HEARTS
+	hearts = max_hearts
 	downed = false
+	jumping = false
+	jump_t = 0.0
+	dashing = false
+	dash_t = 0.0
+	dash_dir = Vector3.ZERO
 	invuln_time = RESPAWN_INVULN
 	active = true
 	velocity = Vector3.ZERO
 	current_velocity = Vector3.ZERO
+	_landing_resolve_pending = false
+	standing_cover = null
+	_clear_shield_silent()
 	_det_a.reset()
 	_det_b.reset()
+	# Rise from the ragdoll: stop the physics and put the kid back together.
+	# Keep the facing yaw (set_spawn() sets it before revive() in multiplayer).
+	_pawn.stop_ragdoll()
+	collision_layer = 2
+	collision_mask = BODY_MASK
+	_visual.visible = true
+	_visual.position = Vector3.ZERO
+	_visual.rotation.x = 0.0
+	_visual.rotation.z = 0.0
+	_visual.scale = Vector3.ONE
+	if _body_shape != null:
+		_body_shape.position.y = BODY_CENTER_Y
+	_shadow.position = Vector3(0.0, 0.03, 0.0)
+	_shadow.scale = Vector3.ONE
 
 
 func _physics_process(delta: float) -> void:
@@ -336,6 +568,11 @@ func _physics_process(delta: float) -> void:
 		invuln_time = maxf(0.0, invuln_time - delta)
 	if _throw_anim > 0.0:
 		_throw_anim = maxf(0.0, _throw_anim - delta / 0.28)
+	if dash_cooldown > 0.0:
+		dash_cooldown = maxf(0.0, dash_cooldown - delta)
+	if _landing_resolve_pending:
+		_landing_resolve_pending = false
+		_resolve_landing_overlap()
 
 	# Feed both button state machines every frame, even when inactive, so a
 	# button held across a pause/restart cannot fire a stale tap or hold.
@@ -393,32 +630,63 @@ func _physics_process(delta: float) -> void:
 		if aim_camera != null and is_instance_valid(aim_camera):
 			aim_camera.set_strafe_active(false)
 
-	# Jump arc timer: the visual jumps while the physics body stays grounded,
-	# so cover still blocks movement and the shadow stays on the street.
+	if move_vec.length() > 0.1 and not aiming:
+		_last_move_dir = Vector3(move_vec.x, 0.0, move_vec.z).normalized()
+
+	# Dash upgrade: a quick burst along the movement direction (or the facing
+	# direction when standing still). It replaces the double-tap A jump.
+	if dashing:
+		dash_t += delta / (DASH_DURATION * dash_duration_scale)
+		if dash_t >= 1.0:
+			dashing = false
+			dash_t = 0.0
+			dash_dir = Vector3.ZERO
+
+	# Jump arc timer: the kid model and its collider rise together while the
+	# body root stays on the ground plane, so the shadow stays on the street.
+	var jump_prev_feet := global_position.y + (_jump_curve() if jumping else 0.0)
 	if jumping:
 		jump_t += delta / JUMP_DURATION
 		if jump_t >= 1.0:
 			jump_t = 1.0
 			jumping = false
 			_land_squash = 1.0
+			_landing_resolve_pending = true
 
-	var speed := WALK_SPEED
+	var speed := WALK_SPEED * move_speed_scale
 	if aiming:
 		speed = AIM_STRAFE_SPEED
 	elif crouched and not jumping:
-		speed = CROUCH_SPEED
+		speed = CROUCH_SPEED * move_speed_scale
 	elif running and not crouched:
-		speed = RUN_SPEED
+		speed = RUN_SPEED * move_speed_scale
 	elif jumping and running:
-		speed = RUN_SPEED
+		speed = RUN_SPEED * move_speed_scale
 
 	if can_control:
-		velocity = Vector3(move_vec.x * speed, 0.0, move_vec.z * speed)
+		var intended_velocity := Vector3(move_vec.x * speed, 0.0, move_vec.z * speed)
+		if dashing:
+			var dash_falloff := 1.0 - 0.45 * dash_t
+			intended_velocity = dash_dir * DASH_SPEED * dash_falloff * move_speed_scale
+		velocity = intended_velocity
 		move_and_slide()
+		# Stepping onto a low ragdoll limb can slide the capsule upward. Keep the
+		# kid on the floor provider's height (mall floors / ramps), on top of a
+		# car or cover after a jump, or on the street at y = 0.
+		if jumping:
+			_check_cover_landing(jump_prev_feet)
+		if not jumping:
+			_apply_ground_support()
+		# move_and_slide() zeroes velocity along a contact normal (a head-on
+		# hit into a body stops the slide), so pass the intended walk vector.
+		_push_ragdolls(delta, intended_velocity)
 		if lane_bounds:
 			global_position.x = clampf(global_position.x, -6.45, 6.45)
 			global_position.z = minf(global_position.z, 12.0)
-		if move_vec.length() > 0.01:
+		if dashing:
+			facing = dash_dir
+			aim_dir = facing
+		elif move_vec.length() > 0.01:
 			if not aiming:
 				facing = Vector3(move_vec.x, 0.0, move_vec.z).normalized()
 				aim_dir = facing
@@ -429,18 +697,47 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		current_velocity = Vector3.ZERO
 
+	_update_shield(delta)
+	_update_lift_status()
 	_update_cover_status()
 	_animate(delta)
+
+
+## Walking into a downed ragdoll nudges it: a gentle push along the walk
+## direction (at the body centre, so nothing whips) moves the body ahead of
+## the kid instead of it acting like a rock. Capped well below walk speed.
+func _push_ragdolls(delta: float, walk_velocity: Vector3) -> void:
+	var flat := Vector3(walk_velocity.x, 0.0, walk_velocity.z)
+	if flat.length() < 0.2:
+		return
+	var dir := flat.normalized()
+	var want := flat.length() * 0.3
+	for i in get_slide_collision_count():
+		var col := get_slide_collision(i)
+		var body := col.get_collider() as RigidBody3D
+		if body == null:
+			continue
+		var is_prop := body.is_in_group(PhysicsProp.GROUP)
+		if (body.collision_layer & KidRagdoll.LAYER) == 0 and not is_prop:
+			continue
+		var target_want := want * (1.8 if is_prop else 1.0)
+		var along := body.linear_velocity.dot(dir)
+		if along >= target_want:
+			continue
+		var dv := minf(target_want - along, 6.0 * delta)
+		body.apply_impulse(dir * body.mass * dv)
 
 
 func _update_cover_status() -> void:
 	var now_in_cover := false
 	if active and crouched and not jumping and not downed:
 		for node: Node in get_tree().get_nodes_in_group("cover"):
-			var cover := node as Cover
-			if cover == null or not cover.is_alive():
+			if not _cover_alive(node):
 				continue
-			if cover.distance_xz(global_position) <= COVER_RANGE:
+			var node_3d := node as Node3D
+			if node_3d == null or absf(node_3d.global_position.y - global_position.y) > 2.2:
+				continue
+			if float(node.call("distance_xz", global_position)) <= COVER_RANGE:
 				now_in_cover = true
 				break
 	if now_in_cover != in_cover:
@@ -453,6 +750,9 @@ func _update_cover_status() -> void:
 func _on_a_tapped() -> void:
 	if not active or jumping or downed:
 		return
+	if lift_enabled and not has_shield() and _near_lift_prop != null and is_instance_valid(_near_lift_prop) and _near_lift_prop.is_liftable():
+		_wear_shield(_near_lift_prop)
+		return
 	crouched = not crouched
 	crouched_changed.emit(crouched)
 
@@ -463,7 +763,27 @@ func _on_a_double_tapped() -> void:
 	if crouched:
 		crouched = false
 		crouched_changed.emit(false)
-	_start_jump()
+	if dash_enabled:
+		_start_dash()
+	else:
+		_start_jump()
+
+
+## Card upgrade: double-tap A becomes a dash instead of a jump.
+func _start_dash() -> void:
+	if dashing or dash_cooldown > 0.0 or aiming:
+		return
+	if jumping:
+		_landing_resolve_pending = true
+	dashing = true
+	dash_t = 0.0
+	dash_cooldown = DASH_COOLDOWN * dash_cooldown_scale
+	jumping = false
+	jump_t = 0.0
+	dash_dir = _last_move_dir if _last_move_dir.length() > 0.1 else facing
+	dash_dir = Vector3(dash_dir.x, 0.0, dash_dir.z).normalized()
+	facing = dash_dir
+	dashed.emit()
 
 
 func _on_a_hold_started() -> void:
@@ -484,7 +804,50 @@ func _start_jump() -> void:
 		return
 	jumping = true
 	jump_t = 0.0
+	_jump_start_pos = global_position
+	_pawn.play_jump()
 	jumped.emit()
+
+
+## Keep the grounded capsule out of solid world geometry after a jump. The
+## raised capsule can clear low cover (snowbanks, cars, gift stacks, bins)
+## while the kid is in the air; if the landing spot is inside that cover, move
+## the kid to the nearest free spot (or back to where the jump started).
+func _resolve_landing_overlap() -> void:
+	if _body_shape == null or _body_shape.shape == null or not is_inside_tree():
+		return
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return
+	if _can_stand_at(space, global_position):
+		return
+	var dirs: Array[Vector3] = []
+	for i in 16:
+		var angle := float(i) * TAU / 16.0
+		dirs.append(Vector3(cos(angle), 0.0, sin(angle)))
+	for step in 16:
+		var radius := 0.2 * float(step + 1)
+		for dir: Vector3 in dirs:
+			var candidate := global_position + dir * radius
+			if lane_bounds:
+				candidate.x = clampf(candidate.x, -6.45, 6.45)
+				candidate.z = minf(candidate.z, 12.0)
+			candidate.y = global_position.y
+			if _can_stand_at(space, candidate):
+				global_position = candidate
+				return
+	global_position = _jump_start_pos
+
+
+## True when the standing capsule at pos touches no solid world geometry
+## (layer 1; rivals and ragdolls do not count).
+func _can_stand_at(space: PhysicsDirectSpaceState3D, pos: Vector3) -> bool:
+	var params := PhysicsShapeQueryParameters3D.new()
+	params.shape = _body_shape.shape
+	params.transform = Transform3D(Basis.IDENTITY, Vector3(pos.x, pos.y + BODY_CENTER_Y, pos.z))
+	params.collision_mask = 1
+	params.exclude = [get_rid()]
+	return space.intersect_shape(params, 1).is_empty()
 
 
 # -- B button handlers --------------------------------------------------------
@@ -566,16 +929,17 @@ func _throw(mode: String) -> void:
 		dir = dir.normalized()
 
 	if mode == "homing":
-		homing_cooldown = HOMING_COOLDOWN
+		homing_cooldown = HOMING_COOLDOWN * homing_cooldown_scale
 	match mode:
 		"normal":
-			throw_cooldown = 0.30
+			throw_cooldown = 0.30 * throw_cooldown_scale
 		"aimed":
-			throw_cooldown = 0.35
+			throw_cooldown = 0.35 * throw_cooldown_scale
 		_:
-			throw_cooldown = 0.55
+			throw_cooldown = 0.55 * throw_cooldown_scale
 	last_throw_mode = mode
 	_throw_anim = 1.0
+	_pawn.play_throw()
 	var flat_dir := Vector3(dir.x, 0.0, dir.z)
 	if flat_dir.length() > 0.01:
 		facing = flat_dir.normalized()
@@ -590,10 +954,17 @@ func _throw(mode: String) -> void:
 ## Returns true when damage was applied. False means the player was protected
 ## by cover, was invulnerable (after a hit in solo, or spawn protection after a
 ## multiplayer respawn), was airborne, or is inactive.
-func take_hit(amount: int = 1) -> bool:
-	if not active or downed or invuln_time > 0.0 or is_protected() or is_airborne():
+func take_hit(amount: int = 1, from_dir: Vector3 = Vector3.ZERO) -> bool:
+	if not active or downed:
 		return false
-	hearts = maxi(0, hearts - amount)
+	if has_shield():
+		_absorb_shield_hit(amount)
+		return false
+	if invuln_time > 0.0 or is_protected() or is_airborne() or dashing:
+		return false
+	var dealt := maxi(1, amount - hit_resistance)
+	hearts = maxi(0, hearts - dealt)
+	_pawn.play_hit()
 	# Solo keeps the short hit invulnerability. In multiplayer only a respawn
 	# grants invulnerability (spawn protection), so a hit here adds none.
 	if hit_grants_invuln:
@@ -614,6 +985,23 @@ func take_hit(amount: int = 1) -> bool:
 		_cover_label.visible = false
 		for dot in _aim_dots:
 			dot.visible = false
+		# Go limp: the kid ragdolls away from the snowball (no direction: falls
+		# backward). Normalise the visual first so the skeleton is at unit scale
+		# and upright when the ragdoll captures its bone world poses. The dead
+		# body leaves the standing collision layers and mask so neither rivals nor
+		# the kid's own ragdoll hit the empty standing capsule; the ragdoll bodies
+		# are the physical body now.
+		_visual.scale = Vector3.ONE
+		_visual.position = Vector3.ZERO
+		_visual.rotation.x = 0.0
+		_visual.rotation.z = 0.0
+		_landing_resolve_pending = false
+		if _body_shape != null:
+			_body_shape.position.y = BODY_CENTER_Y
+		collision_layer = 0
+		collision_mask = 0
+		var launch := KidRagdoll.knock_launch(from_dir, -facing, KidRagdoll.KNOCK_SPEED, KidRagdoll.KNOCK_LIFT)
+		_pawn.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
 	return true
 
 
@@ -621,69 +1009,67 @@ func take_hit(amount: int = 1) -> bool:
 
 func _animate(delta: float) -> void:
 	if downed:
-		# Knocked-out pose: tip over onto the snow.
-		_visual.rotation.z = lerp_angle(_visual.rotation.z, 1.45, 1.0 - exp(-9.0 * delta))
-		_visual.rotation.x = lerp_angle(_visual.rotation.x, 0.0, 1.0 - exp(-9.0 * delta))
-		_visual.position.y = lerpf(_visual.position.y, 0.24, 1.0 - exp(-9.0 * delta))
-		_visual.scale = _visual.scale.lerp(Vector3.ONE, 1.0 - exp(-10.0 * delta))
+		# Knocked out: the ragdoll drives the skeleton. Keep the ground shadow
+		# under the tumbling body and hide the throw hand and aim helpers.
 		_visual.visible = true
-		_shadow.scale = Vector3.ONE
-		_throw_arm.rotation.x = 0.0
+		if _body_shape != null:
+			_body_shape.position.y = BODY_CENTER_Y
 		_held_ball.visible = false
 		_cover_label.visible = false
 		for dot: MeshInstance3D in _aim_dots:
 			dot.visible = false
+		if is_instance_valid(_shadow):
+			var hip := _pawn.ragdoll_hip_position()
+			_shadow.global_position = Vector3(hip.x, _shadow.global_position.y, hip.z)
+			_shadow.scale = Vector3.ONE
 		return
 
 	var speed_now := current_velocity.length()
 	var moving := active and speed_now > 0.5
 	var stride := clampf(speed_now / WALK_SPEED, 0.0, 1.4)
 
-	# Bob while moving.
-	if moving:
-		_bob_phase += delta * (7.5 + stride * 3.5)
-	var bob := absf(sin(_bob_phase)) * 0.055 * stride if moving else 0.0
+	# Blend tree: Idle <-> Run by speed, plus the Crouch and Aim loops. The
+	# clips carry the bob, crouch squash and landing squash now.
+	var move_amount := clampf(speed_now / RUN_SPEED, 0.0, 1.0) * 1.15 if moving else 0.0
+	if dashing:
+		move_amount = 1.0
+	_pawn.drive_anim_smooth(clampf(move_amount, 0.0, 1.0), 1.0 if crouched else 0.0, 1.0 if aiming else 0.0, delta)
+	_pawn.set_knockout(0.0)
 
-	# Crouch squash, landing squash and a small idle breathing bounce.
+	# A small extra landing pop on top of the Jump clip.
 	var target_scale := Vector3.ONE
-	if crouched:
-		target_scale = Vector3(1.12, 0.62, 1.12)
 	if _land_squash > 0.0:
 		_land_squash = maxf(0.0, _land_squash - delta * 5.0)
-		var sq := sin(_land_squash * PI) * 0.16
-		target_scale.x += sq * 0.5
-		target_scale.z += sq * 0.5
-		target_scale.y -= sq
-	if not crouched and not jumping:
-		target_scale.y += sin(_time * 2.2) * 0.012
+		var sq := sin(_land_squash * PI) * 0.05
+		target_scale = Vector3(1.0 + sq * 0.5, 1.0 - sq, 1.0 + sq * 0.5)
 	_visual.scale = _visual.scale.lerp(target_scale, 1.0 - exp(-14.0 * delta))
 
 	# Turn the model toward the facing direction.
 	var target_yaw := atan2(-facing.x, -facing.z)
 	_visual.rotation.y = lerp_angle(_visual.rotation.y, target_yaw, 1.0 - exp(-14.0 * delta))
-	# Lean forward while moving.
-	var target_lean := -0.13 * clampf(stride, 0.0, 1.0) if moving else 0.0
-	if aiming:
-		target_lean = -0.04
+	# A small speed lean adds to the lean already baked in the Run clip.
+	var target_lean := -0.04 * clampf(stride, 0.0, 1.0) if moving else 0.0
+	if dashing:
+		target_lean = -0.38
+	elif aiming:
+		target_lean = -0.02
 	_visual.rotation.x = lerp_angle(_visual.rotation.x, target_lean, 1.0 - exp(-10.0 * delta))
 	_visual.rotation.z = lerp_angle(_visual.rotation.z, 0.0, 1.0 - exp(-10.0 * delta))
 
-	# Jump arc: the character rises, the ground shadow stays on the street and
+	# Jump arc: the kid model and its capsule collider rise together while the
+	# Jump clip tucks and lands; the ground shadow stays on the street and
 	# shrinks as the kid gets higher.
 	var jump_h := 0.0
 	if jumping:
 		jump_h = JUMP_HEIGHT * 4.0 * jump_t * (1.0 - jump_t)
-	_visual.position.y = jump_h + bob
+	_visual.position.y = jump_h
+	if _body_shape != null:
+		_body_shape.position.y = BODY_CENTER_Y + jump_h
 	var jump_ratio := jump_h / JUMP_HEIGHT
 	_shadow.position = Vector3(0.0, 0.03, 0.0)
 	_shadow.scale = Vector3.ONE * (1.0 - 0.30 * jump_ratio)
 
-	# Throw arm: raised while aiming (higher with the aim pitch), swings
-	# forward on release. The held snowball marks the throw hand.
-	var arm_angle := (1.15 + aim_pitch * 0.55) if aiming else 0.0
-	if _throw_anim > 0.0:
-		arm_angle += 2.3 * sin((1.0 - _throw_anim) * PI)
-	_throw_arm.rotation.x = arm_angle
+	# The held snowball marks the throw hand.
 	_held_ball.visible = active and (aiming or _throw_anim > 0.45)
 
 	# Hit invulnerability blink.
@@ -719,6 +1105,189 @@ func _animate(delta: float) -> void:
 			dot.scale = Vector3.ONE * s
 		else:
 			dot.visible = false
+
+
+## Height of the current jump arc above the takeoff floor.
+func _jump_curve() -> float:
+	if not jumping:
+		return 0.0
+	return JUMP_HEIGHT * 4.0 * jump_t * (1.0 - jump_t)
+
+
+func has_shield() -> bool:
+	return shield_kind != "" and shield_hp > 0
+
+
+## Wear a nearby physics prop (trash can or box) as a shield. The prop is
+## consumed; the shield lasts until its HP runs out (boxes also soak up snow).
+func _wear_shield(prop: PhysicsProp) -> void:
+	if prop == null or not is_instance_valid(prop) or not prop.is_liftable():
+		return
+	shield_kind = "trashcan" if prop.kind == PhysicsProp.Kind.TRASHCAN else "box"
+	shield_max_hp = SHIELD_TRASHCAN_HP if shield_kind == "trashcan" else SHIELD_BOX_HP
+	shield_hp = shield_max_hp
+	shield_wetness = 0.0
+	prop.take_for_shield()
+	_near_lift_prop = null
+	if _lift_label != null:
+		_lift_label.visible = false
+	_refresh_shield_visual()
+	shield_changed.emit(shield_kind, shield_hp, shield_max_hp, shield_wetness)
+
+
+func _refresh_shield_visual() -> void:
+	if _shield_visual == null:
+		return
+	_shield_visual.visible = has_shield()
+	_shield_visual.rotation = Vector3.ZERO
+	if _shield_trash != null:
+		_shield_trash.visible = shield_kind == "trashcan"
+	if _shield_box != null:
+		_shield_box.visible = shield_kind == "box"
+
+
+func _absorb_shield_hit(amount: int) -> void:
+	if not has_shield():
+		return
+	shield_hp = maxi(0, shield_hp - maxi(1, amount))
+	if shield_kind == "box":
+		shield_wetness = minf(1.0, shield_wetness + SHIELD_BOX_HIT_WETNESS)
+	shield_changed.emit(shield_kind, shield_hp, shield_max_hp, shield_wetness)
+	if shield_hp <= 0 or (shield_kind == "box" and shield_wetness >= 1.0):
+		_break_shield()
+	else:
+		_land_squash = 0.6
+		_pawn.play_hit()
+
+
+func _break_shield() -> void:
+	var lost := shield_kind
+	shield_kind = ""
+	shield_hp = 0
+	shield_max_hp = 0
+	shield_wetness = 0.0
+	_refresh_shield_visual()
+	shield_changed.emit("", 0, 0, 0.0)
+	shield_broken.emit(lost)
+
+
+func _clear_shield_silent() -> void:
+	shield_kind = ""
+	shield_hp = 0
+	shield_max_hp = 0
+	shield_wetness = 0.0
+	_near_lift_prop = null
+	_refresh_shield_visual()
+
+
+func _update_shield(delta: float) -> void:
+	if not has_shield():
+		return
+	if shield_kind == "box":
+		shield_wetness = minf(1.0, shield_wetness + SHIELD_BOX_WET_RATE * delta)
+		_shield_emit_timer += delta
+		if _shield_emit_timer >= 0.2:
+			_shield_emit_timer = 0.0
+			shield_changed.emit(shield_kind, shield_hp, shield_max_hp, shield_wetness)
+		if shield_wetness >= 1.0:
+			_break_shield()
+	if _shield_visual != null and _shield_visual.visible:
+		# Slight wet sag on a box shield.
+		_shield_visual.rotation.z = sin(_time * 18.0) * 0.02 if shield_kind == "box" and shield_wetness > 0.5 else 0.0
+
+
+func _update_lift_status() -> void:
+	if _lift_label == null:
+		return
+	_near_lift_prop = null
+	if not active or downed or not lift_enabled or has_shield():
+		_lift_label.visible = false
+		return
+	var best := 2.0
+	for node: Node in get_tree().get_nodes_in_group(PhysicsProp.GROUP):
+		var prop := node as PhysicsProp
+		if prop == null or not prop.is_liftable():
+			continue
+		if absf(prop.global_position.y - global_position.y) > 1.8:
+			continue
+		var flat := Vector2(prop.global_position.x - global_position.x, prop.global_position.z - global_position.z).length()
+		if flat <= best and flat <= prop.half_extents().length() + 1.35:
+			best = flat
+			_near_lift_prop = prop
+	if _near_lift_prop != null:
+		_lift_label.text = "A: LIFT TRASHCAN" if _near_lift_prop.kind == PhysicsProp.Kind.TRASHCAN else "A: LIFT BOX"
+		_lift_label.visible = true
+	else:
+		_lift_label.visible = false
+
+
+func _cover_alive(node: Node) -> bool:
+	if node == null or not is_instance_valid(node) or not node.has_method("is_alive"):
+		return false
+	return bool(node.call("is_alive"))
+
+
+func _cover_top(node: Node) -> float:
+	if node is Cover:
+		return (node as Cover).global_position.y + (node as Cover).collider_top()
+	if node is PhysicsProp:
+		return (node as PhysicsProp).top_y()
+	return 0.0
+
+
+func _cover_supports_xz(node: Node, point: Vector3, margin: float = 0.0) -> bool:
+	if node is Cover:
+		var cover := node as Cover
+		var he := cover.half_extents()
+		return absf(point.x - cover.global_position.x) <= he.x + margin and absf(point.z - cover.global_position.z) <= he.z + margin
+	if node is PhysicsProp:
+		return (node as PhysicsProp).supports_xz(point, margin)
+	return false
+
+
+## Jumping onto low cover: once the descending feet cross the top of a cover
+## footprint the kid lands on top instead of being pushed out at ground level.
+func _check_cover_landing(prev_feet: float) -> void:
+	if not jumping or jump_t < 0.42:
+		return
+	var new_feet := global_position.y + _jump_curve()
+	var best_node: Node = null
+	var best_top := -1.0e9
+	for node: Node in get_tree().get_nodes_in_group("cover"):
+		if not _cover_alive(node) or not _cover_supports_xz(node, global_position, 0.12):
+			continue
+		var top := _cover_top(node)
+		if top <= global_position.y + 0.06:
+			continue
+		if prev_feet >= top - 0.04 and new_feet <= top + 0.06 and top > best_top:
+			best_top = top
+			best_node = node
+	if best_node == null:
+		return
+	jumping = false
+	jump_t = 0.0
+	standing_cover = best_node
+	global_position.y = best_top
+	_land_squash = 1.0
+	_landing_resolve_pending = false
+	current_velocity = Vector3(velocity.x, 0.0, velocity.z)
+
+
+## Feet height while grounded: the cover top being stood on (if still over its
+## footprint) or the floor provider's walkable height (mall floors / ramps).
+func _apply_ground_support() -> void:
+	if standing_cover != null:
+		if not _cover_alive(standing_cover) or not _cover_supports_xz(standing_cover, global_position, 0.08):
+			standing_cover = null
+		else:
+			global_position.y = _cover_top(standing_cover)
+			return
+	var support := 0.0
+	if surface_provider.is_valid():
+		var raw: Variant = surface_provider.call(Vector3(global_position.x, global_position.y, global_position.z), global_position.y)
+		if raw is float or raw is int:
+			support = maxf(0.0, float(raw))
+	global_position.y = support
 
 
 func aim_v_y() -> float:

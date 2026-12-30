@@ -62,7 +62,7 @@ func _physics_process(_delta: float) -> void:
 	var player := get_tree().get_first_node_in_group("player") as Player
 	if player == null or not player.active or player.downed:
 		return
-	if player.hearts >= Player.MAX_HEARTS:
+	if player.hearts >= player.max_hearts:
 		return
 	var flat := Vector2(player.global_position.x - global_position.x, player.global_position.z - global_position.z).length()
 	if flat <= PICKUP_RANGE + 0.36 and absf(player.global_position.y - _base_y) <= PICKUP_HEIGHT:

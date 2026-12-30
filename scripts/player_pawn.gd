@@ -1,14 +1,14 @@
 class_name PlayerPawn
 extends Node3D
-## Reusable kid pawn: model, ground shadow, throw arm and held snowball. The
-## local Player and every RemotePlayer use this same scene, so the kid is drawn
-## and posed the same in solo and multiplayer. The model is built from
-## primitives (KidVisual). Colours come from GameModes.PLAYER_PALETTES by the
-## player's sorted peer index, so each player has a unique, synced colour.
+## Reusable kid pawn: the rigged GLB model (KidModel), ground shadow and the
+## snowball held in the throw hand. The local Player and every RemotePlayer use
+## this same scene, so the kid looks and animates the same in solo and
+## multiplayer. Colours come from GameModes.PLAYER_PALETTES by the player's
+## sorted peer index, so each player has a unique, synced colour.
 
 var visual: Node3D
+var model: KidModel
 var shadow: MeshInstance3D
-var throw_arm: Node3D
 var held_ball: MeshInstance3D
 ## Palette index (sorted peer index, 0-7) that picks this pawn's colours.
 var color_index := 0
@@ -30,8 +30,8 @@ func ensure_built() -> void:
 	var palette := GameModes.player_palette(0)
 	var rig := KidVisual.build(self, palette["coat"] as Color, palette["hat"] as Color, palette["scarf"] as Color, KidVisual.SKIN_TONES[0], Color("fff4e6"))
 	visual = rig["visual"] as Node3D
+	model = rig["animator"] as KidModel
 	shadow = rig["shadow"] as MeshInstance3D
-	throw_arm = rig["throw_arm"] as Node3D
 	held_ball = rig["held_snowball"] as MeshInstance3D
 	held_ball.visible = false
 	apply_palette(color_index)
@@ -56,16 +56,60 @@ func apply_team(team_id: int) -> void:
 
 
 func _paint(coat: Color, hat: Color, scarf: Color) -> void:
-	_override(["Body", "ThrowArm/RightSleeve", "LeftArm/LeftSleeve"], coat, 0.82)
-	_override(["Hat"], hat, 0.85)
-	_override(["Scarf", "ScarfTail"], scarf, 0.90)
+	model.apply_colors(coat, hat, scarf, KidVisual.SKIN_TONES[0], Color("fff4e6"))
 
 
-func _override(paths: Array[String], color: Color, rough: float) -> void:
-	if visual == null:
-		return
-	var m := GameVisuals.mat(color, rough)
-	for path: String in paths:
-		var mi := visual.get_node_or_null(path) as MeshInstance3D
-		if mi != null:
-			mi.material_override = m
+## Painted colour of a palette part ("coat", "hat", "scarf", "skin").
+func part_color(part: String) -> Color:
+	return model.part_color(part)
+
+
+# -- Blend tree control -------------------------------------------------------
+
+## move 0 = Idle, 1 = Run; crouch and aim 0/1 blend toward their loops.
+func drive_anim(move: float, crouch: float, aim: float) -> void:
+	model.drive_anim(move, crouch, aim)
+
+
+## Eased version of drive_anim() for every-frame calls (see KidModel).
+func drive_anim_smooth(move: float, crouch: float, aim: float, delta: float, rate: float = 1.0) -> void:
+	model.drive_anim_smooth(move, crouch, aim, delta, rate)
+
+
+func play_throw() -> void:
+	model.play_throw()
+
+
+func play_jump() -> void:
+	model.play_jump()
+
+
+func play_hit() -> void:
+	model.play_hit()
+
+
+func set_knockout(amount: float) -> void:
+	model.set_knockout(amount)
+
+
+func reset_anim() -> void:
+	model.reset_anim()
+
+
+# -- Ragdoll ------------------------------------------------------------------
+
+## Knock-out ragdoll: launch velocity (m/s) and base spin (rad/s).
+func start_ragdoll(velocity: Vector3 = Vector3.ZERO, spin: Vector3 = Vector3.ZERO) -> bool:
+	return model.start_ragdoll(velocity, spin)
+
+
+func stop_ragdoll() -> void:
+	model.stop_ragdoll()
+
+
+func is_ragdolled() -> bool:
+	return model.is_ragdolled()
+
+
+func ragdoll_hip_position() -> Vector3:
+	return model.ragdoll_hip_position()

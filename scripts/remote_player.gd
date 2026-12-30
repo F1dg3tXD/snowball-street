@@ -28,19 +28,23 @@ var move_speed := 0.0
 var throw_anim := 0.0
 ## Palette index (sorted peer index) shared by every peer, so colours are synced.
 var color_index := 0
+## A downed remote kid ragdolls on every screen. Replay actors turn this off so
+## scrubbing the timeline always shows the same Knockout clip.
+var ragdoll_enabled := true
 
 var _pawn: PlayerPawn
 var _visual: Node3D
 var _shadow: MeshInstance3D
-var _throw_arm: Node3D
 var _held_ball: MeshInstance3D
 var _name_label: Label3D
 var _tag_color := Color("9fd8ff")
 var _time := 0.0
-var _bob_phase := 0.0
+var _was_jumping := false
+var _ragdoll_down := false
 var _has_state := false
 var _last_pos := Vector3.ZERO
 var _last_state_msec := 0
+var _ally_light: OmniLight3D = null
 
 
 ## Call before adding to the tree. color_index is the player's sorted peer
@@ -59,7 +63,6 @@ func _ready() -> void:
 	_pawn.apply_palette(color_index)
 	_visual = _pawn.visual
 	_shadow = _pawn.shadow
-	_throw_arm = _pawn.throw_arm
 	_held_ball = _pawn.held_ball
 	_held_ball.visible = false
 
@@ -75,6 +78,15 @@ func _ready() -> void:
 	_name_label.no_depth_test = true
 	_name_label.position = Vector3(0.0, 2.25, 0.0)
 	add_child(_name_label)
+
+	# Friendly human players are allies: green glow under the kid.
+	_ally_light = OmniLight3D.new()
+	_ally_light.name = "AllyLight"
+	_ally_light.light_color = StoryNpc.ALLY_LIGHT_COLOR
+	_ally_light.light_energy = 1.15
+	_ally_light.omni_range = 4.4
+	_ally_light.position = Vector3(0.0, 1.2, 0.0)
+	add_child(_ally_light)
 
 	add_to_group("remote_players")
 	name = "RemotePlayer_%d" % peer_id
@@ -169,8 +181,14 @@ func _refresh_name_label() -> void:
 	_name_label.text = text
 
 
+func ally_light() -> OmniLight3D:
+	return _ally_light
+
+
 func play_throw() -> void:
 	throw_anim = 1.0
+	if _pawn != null:
+		_pawn.play_throw()
 
 
 func is_airborne() -> bool:
@@ -195,47 +213,88 @@ func _process(delta: float) -> void:
 		_name_label.modulate = Color("8fa3c4") if downed else _tag_color
 
 	if downed:
-		_visual.rotation.z = lerp_angle(_visual.rotation.z, 1.45, 1.0 - exp(-9.0 * delta))
-		_visual.rotation.x = lerp_angle(_visual.rotation.x, 0.0, 1.0 - exp(-9.0 * delta))
-		_visual.position.y = lerpf(_visual.position.y, 0.24, 1.0 - exp(-9.0 * delta))
-		_visual.scale = _visual.scale.lerp(Vector3.ONE, 1.0 - exp(-10.0 * delta))
 		_visual.visible = true
-		_shadow.scale = Vector3.ONE
-		_throw_arm.rotation.x = 0.0
 		_held_ball.visible = false
+		_was_jumping = false
+		if ragdoll_enabled:
+			# Go limp: the ragdoll falls backward; the shadow and the name tag
+			# follow the tumbling body.
+			if not _ragdoll_down:
+				_ragdoll_down = true
+				_visual.scale = Vector3.ONE
+				_visual.position = Vector3.ZERO
+				_visual.rotation.x = 0.0
+				_visual.rotation.z = 0.0
+				_start_down_ragdoll()
+			var hip := _pawn.ragdoll_hip_position()
+			if is_instance_valid(_shadow):
+				_shadow.global_position = Vector3(hip.x, _shadow.global_position.y, hip.z)
+				_shadow.scale = Vector3.ONE
+			if _name_label != null:
+				_name_label.position = Vector3(hip.x - global_position.x, hip.y - global_position.y + 0.45, hip.z - global_position.z)
+			return
+		# Replay actors keep the Knockout clip so seeking is deterministic.
+		_visual.rotation.z = lerp_angle(_visual.rotation.z, 0.0, 1.0 - exp(-9.0 * delta))
+		_visual.rotation.x = lerp_angle(_visual.rotation.x, 0.0, 1.0 - exp(-9.0 * delta))
+		_visual.position.y = lerpf(_visual.position.y, 0.0, 1.0 - exp(-9.0 * delta))
+		_visual.scale = _visual.scale.lerp(Vector3.ONE, 1.0 - exp(-10.0 * delta))
+		_shadow.scale = Vector3.ONE
+		_pawn.drive_anim(0.0, 0.0, 0.0)
+		_pawn.set_knockout(1.0)
 		return
+
+	if _ragdoll_down:
+		# Back up: stop the ragdoll and hand the skeleton to the blend tree.
+		# Keep the facing yaw; the normal path below turns toward target_yaw.
+		_ragdoll_down = false
+		_pawn.stop_ragdoll()
+		_visual.position = Vector3.ZERO
+		_visual.rotation.x = 0.0
+		_visual.rotation.z = 0.0
+		_visual.scale = Vector3.ONE
+		_shadow.position = Vector3(0.0, 0.03, 0.0)
+		_shadow.scale = Vector3.ONE
+
+	# The Jump one-shot fires when the jump state arrives.
+	if jumping and not _was_jumping:
+		_pawn.play_jump()
+	_was_jumping = jumping
 
 	var moving := move_speed > 0.6
 	var stride := clampf(move_speed / Player.WALK_SPEED, 0.0, 1.4)
-	if moving:
-		_bob_phase += delta * (7.5 + stride * 3.5)
-	var bob := absf(sin(_bob_phase)) * 0.055 * stride if moving else 0.0
+	var move_amount := clampf(move_speed / Player.RUN_SPEED, 0.0, 1.0) * 1.15 if moving else 0.0
+	_pawn.drive_anim_smooth(clampf(move_amount, 0.0, 1.0), 1.0 if crouched else 0.0, 1.0 if aiming else 0.0, delta)
+	_pawn.set_knockout(0.0)
 
-	var target_scale := Vector3.ONE
-	if crouched:
-		target_scale = Vector3(1.12, 0.62, 1.12)
-	_visual.scale = _visual.scale.lerp(target_scale, 1.0 - exp(-14.0 * delta))
+	_visual.scale = _visual.scale.lerp(Vector3.ONE, 1.0 - exp(-14.0 * delta))
 	_visual.rotation.y = lerp_angle(_visual.rotation.y, target_yaw, 1.0 - exp(-14.0 * delta))
-	var target_lean := -0.13 * clampf(stride, 0.0, 1.0) if moving else 0.0
+	var target_lean := -0.04 * clampf(stride, 0.0, 1.0) if moving else 0.0
 	if aiming:
-		target_lean = -0.04
+		target_lean = -0.02
 	_visual.rotation.x = lerp_angle(_visual.rotation.x, target_lean, 1.0 - exp(-10.0 * delta))
 	_visual.rotation.z = lerp_angle(_visual.rotation.z, 0.0, 1.0 - exp(-10.0 * delta))
 
 	var jump_h := 0.0
 	if jumping:
 		jump_h = JUMP_HEIGHT * 4.0 * jump_t * (1.0 - jump_t)
-	_visual.position.y = jump_h + bob
+	_visual.position.y = jump_h
 	var jump_ratio := jump_h / JUMP_HEIGHT
 	_shadow.scale = Vector3.ONE * (1.0 - 0.30 * jump_ratio)
 
-	var arm_angle := 1.15 if aiming else 0.0
-	if throw_anim > 0.0:
-		arm_angle += 2.3 * sin((1.0 - throw_anim) * PI)
-	_throw_arm.rotation.x = arm_angle
 	_held_ball.visible = aiming or throw_anim > 0.45
 
 	if invuln and not downed:
 		_visual.visible = fmod(_time, 0.14) < 0.085
 	else:
 		_visual.visible = true
+
+
+## Local ragdoll launch for a downed remote kid. The knock direction is not
+## sent over the network, so the kid always falls backward.
+func _start_down_ragdoll() -> void:
+	if _pawn == null:
+		return
+	var yaw := _visual.rotation.y
+	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var launch := KidRagdoll.knock_launch(Vector3.ZERO, -forward, KidRagdoll.REMOTE_KNOCK_SPEED, KidRagdoll.REMOTE_KNOCK_LIFT)
+	_pawn.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)

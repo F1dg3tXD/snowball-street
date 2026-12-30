@@ -219,7 +219,7 @@ class MpDriver extends Node:
 		check((hud.get("_map_label") as Label).text.contains("FROZEN PARK"), tag + ": HUD map chip names Frozen Park")
 		check((hud.get("_map_label") as Label).text.contains("FFA") and (hud.get("_map_label") as Label).text.contains("2 PLAYERS"), tag + ": HUD shows the mode and player count")
 		check_eq((hud.get("_wave_label") as Label).text, "FFA", tag + ": HUD round label shows FFA")
-		check((hud.get("_ko_label") as Label).text.contains("FIRST TO 10 KOs"), tag + ": HUD shows the FFA target")
+		check((hud.get("_ko_label") as Label).text.contains("FIRST TO 3 KOs") and (hud.get("_ko_label") as Label).text.contains("ROUND 1"), tag + ": HUD shows the FFA round target (%s)" % (hud.get("_ko_label") as Label).text)
 		check(ResourceLoader.exists(GameMaps.scene_path("park")) and GameMaps.scene_path("park") == "res://maps/park.tscn", tag + ": Frozen Park arena scene lives in res://maps/park.tscn")
 		check_eq((main.get("_ffa_spawns") as Array).size(), 8, tag + ": arena scene delivers 8 free-for-all spawns")
 		var flags: Dictionary = main.get("_flags") as Dictionary
@@ -239,8 +239,8 @@ class MpDriver extends Node:
 		check_eq(mp_players.size(), 2, tag + ": both players are in the match")
 		check_eq(player.color_index, my_index, tag + ": local colour index is the player's sorted peer index")
 		check(int((mp_players[int(main.get("my_peer_id"))] as Dictionary).get("color", -1)) == player.color_index, tag + ": local record stores the synced colour index")
-		var local_body := player.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
-		var local_mat := local_body.material_override as StandardMaterial3D if local_body != null else null
+		var local_pawn := player.get_node_or_null("Pawn") as PlayerPawn
+		var local_mat := local_pawn.model.surface_material("KidCoat") if local_pawn != null and local_pawn.model != null else null
 		check(local_mat != null and local_mat.albedo_color.is_equal_approx(GameModes.player_color(player.color_index)), tag + ": local kid coat matches its synced palette")
 		var remotes := get_tree().get_nodes_in_group("remote_players")
 		check_eq(remotes.size(), 1, tag + ": one remote kid is spawned")
@@ -256,8 +256,8 @@ class MpDriver extends Node:
 				check_eq(remote.color_index, remote_index, tag + ": remote colour index follows the sorted peer order")
 				check(remote.color_index != player.color_index, tag + ": each player gets a different colour index")
 				check(int((mp_players[remote.peer_id] as Dictionary).get("color", -1)) == remote.color_index, tag + ": remote record stores the same colour index")
-				var remote_body := remote.get_node_or_null("Pawn/Visual/Body") as MeshInstance3D
-				var remote_mat := remote_body.material_override as StandardMaterial3D if remote_body != null else null
+				var remote_pawn := remote.get_node_or_null("Pawn") as PlayerPawn
+				var remote_mat := remote_pawn.model.surface_material("KidCoat") if remote_pawn != null and remote_pawn.model != null else null
 				check(remote_mat != null and remote_mat.albedo_color.is_equal_approx(GameModes.player_color(remote.color_index)), tag + ": remote kid coat matches its synced palette")
 				check(local_mat != null and remote_mat != null and not local_mat.albedo_color.is_equal_approx(remote_mat.albedo_color), tag + ": the two players are painted in different colours")
 		check_eq(get_tree().get_nodes_in_group("enemies").size(), 0, tag + ": multiplayer spawns no AI enemies")
@@ -410,14 +410,31 @@ class MpDriver extends Node:
 		check(not player.active, "host: downed kid is inactive")
 		check((hud.get("_down_label") as Control).visible, "host: DOWN banner shows on the host")
 		check_eq(int(mp_players[1].get("downs", 0)), 1, "host: host record counts one down")
+		check(float(main.get("_respawn_timer")) > 8.0 and float(main.get("_respawn_timer")) <= 10.0, "host: respawn timer is about 10 seconds (%s)" % str(main.get("_respawn_timer")))
+		var host_pawn := player.get_node_or_null("Pawn") as PlayerPawn
+		check(host_pawn != null and host_pawn.is_ragdolled(), "host: the downed kid goes limp as a ragdoll")
+		var host_death := main.get("_death_overlay") as DeathReplayOverlay
+		check(host_death != null and host_death.title_text() == "HOW YOU DIED", "host: going down opens the HOW YOU DIED death replay")
+		check(host_death != null and UiModal.any(), "host: the death replay is a modal screen")
+		check(host_death != null and host_death.respawn_skippable(), "host: the respawn timer is skippable in a 1v1 / two-player match")
+		await wait(0.5)
+		check(bool(main.get("downed")) and host_pawn != null and host_pawn.is_ragdolled(), "host: the ragdoll stays until the kid respawns")
+		if host_death != null:
+			if _shots_dir != "":
+				await _shot("15b_mp_host_death_replay.png")
+			host_death.skip_now(true)
+		var host_back_early := await wait_until(func() -> bool: return not bool(main.get("downed")) and player.active, 2.0)
+		check(host_back_early, "host: skipping the 1v1 death replay respawns the kid at once")
+		check(not UiModal.any(), "host: the death replay modal closes on respawn")
+		check(host_pawn != null and not host_pawn.is_ragdolled(), "host: the ragdoll ends when the kid respawns")
 
 		# The attacker's state packet brings the KO count and the +100 score.
 		var scored := await wait_until(func() -> bool: return int(rec_client.get("kos", 0)) == 1 and int(rec_client.get("score", 0)) >= 100, 4.0)
 		check(scored, "host: sees the client's KO count and +100 score (kos=%d score=%d)" % [int(rec_client.get("kos", 0)), int(rec_client.get("score", 0))])
 		check(int(rec_client.get("score", 0)) == int(rec_client.get("kos", 0)) * 100, "host: client score is 100 per KO in an arena match")
 
-		# Respawn after the down timer.
-		var back := await wait_until(func() -> bool: return not bool(main.get("downed")), 7.0)
+		# Respawn after the skipped death replay (1v1 lets the player skip the timer).
+		var back := host_back_early
 		check(back, "host: host kid respawns after the down timer")
 		if back:
 			check(player.active and player.hearts == Player.MAX_HEARTS, "host: respawn refills hearts and re-activates the kid")
@@ -478,14 +495,45 @@ class MpDriver extends Node:
 		check(not pause.is_open() and not get_tree().paused, "host: Escape closes the multiplayer pause menu")
 		check(player.active, "host: closing the menu re-activates the kid")
 
-		# Round 6: match end -> Play of the Game recap -> back to the lobby.
-		print("== host: potg + return to lobby ==")
+		# Versus rounds: round losers pick modifier cards, winners get none.
+		print("== host: versus rounds + modifier cards ==")
 		var host_session := Net.session_id
-		(mp_players[1] as Dictionary)["kos"] = GameModes.FFA_KO_TARGET
-		(mp_players[1] as Dictionary)["score"] = GameModes.FFA_KO_TARGET * 100
+		rec_client["kos"] = 3
+		rec_client["score"] = 300
 		main.call("_evaluate_match_end")
-		await frames(2)
-		check(bool(main.get("match_over")), "host: reaching the FFA KO target ends the match")
+		await frames(3)
+		check(not bool(main.get("match_over")), "host: one FFA round win does not end the best-of-3 match")
+		check_eq(int((main.get("_round_wins") as Dictionary).get(client_id, 0)), 1, "host: the client is credited with round 1")
+		check(bool(main.get("_round_waiting_cards")), "host: the finished round waits for the loser's modifier card")
+		var host_ov := main.get("upgrade_overlay") as UpgradeOverlay
+		check(host_ov != null and host_ov.is_picking(), "host: the round 1 loser (host) gets the modifier card picker")
+		check(not get_tree().paused and not player.active, "host: the losing host is frozen while the shared match keeps running")
+		var host_offers: Array[String] = host_ov.offers() if host_ov != null else []
+		check_eq(host_offers.size(), 3, "host: the losing host is offered 3 modifier cards")
+		var host_pick := host_offers[0] if host_offers.size() > 0 else ""
+		check(host_ov != null and host_ov.choose_index(0), "host: the host picks a modifier card")
+		check(player.cards.has(host_pick), "host: the picked modifier card is applied to the host (%s)" % host_pick)
+		var host_round2 := await wait_until(func() -> bool: return int(main.get("_round_number")) == 2 and bool(main.get("_round_active")) and player.active, 10.0)
+		check(host_round2, "host: round 2 starts after the host picked its modifier card")
+		(main.get("mp_players") as Dictionary)[1]["kos"] = 3
+		main.set("kos", 3)
+		main.call("_send_mp_state")
+		main.call("_evaluate_match_end")
+		check(not bool(main.get("match_over")), "host: round 2 win ties the series 1-1")
+		check_eq(int((main.get("_round_wins") as Dictionary).get(1, 0)), 1, "host: the host is credited with round 2")
+		var host_wait := main.get("upgrade_overlay") as UpgradeOverlay
+		check(bool(main.get("_round_waiting_cards")) and host_wait != null and host_wait.is_open() and not host_wait.is_picking(), "host: the round winner sees the waiting panel, not cards")
+		await frames(3)
+		var host_round3 := await wait_until(func() -> bool: return int(main.get("_round_number")) == 3 and bool(main.get("_round_active")) and player.active, 14.0)
+		check(host_round3, "host: round 3 starts after the client picked its modifier card")
+		# Let the client enter round 3 before the host ends the match.
+		await wait(0.5)
+		(main.get("mp_players") as Dictionary)[1]["kos"] = 3
+		main.set("kos", 3)
+		main.call("_evaluate_match_end")
+		await frames(3)
+		check(bool(main.get("match_over")), "host: winning round 3 wins the best-of-3 FFA match")
+		check((hud.get("_final_details") as Label).text.contains("ROUNDS 2 — 1") and (hud.get("_final_details") as Label).text.contains("Best of 3"), "host: result shows the series score (%s)" % (hud.get("_final_details") as Label).text)
 		check(bool(main.get("_replay_saved")) and main.get("_replay_data") != null, "host: match replay is recorded and saved")
 		var host_replays: Array[Dictionary] = ReplayStore.list_replays()
 		check(not host_replays.is_empty(), "host: replay file exists in the host's replays folder (%d)" % host_replays.size())
@@ -497,8 +545,17 @@ class MpDriver extends Node:
 				check(host_data.events.size() >= 2, "host: replay recorded the throw and hit events (%d events)" % host_data.events.size())
 				check(not host_data.highlights.is_empty(), "host: replay has auto-generated highlights")
 				check(host_data.duration > 0.5, "host: replay has a duration (%.2f s)" % host_data.duration)
+		var host_vc := main.get("_victory_cinematic") as VictoryCinematic
+		check(host_vc != null and host_vc.winner_name().to_upper() == "HOSTKID" and host_vc.title_text() == "VICTORY" and host_vc.clip_name().begins_with("Victory_"), "host: victory cinematic shows HostKid with a victory animation (%s / %s)" % [host_vc.winner_name() if host_vc != null else "?", host_vc.clip_name() if host_vc != null else "?"])
+		check(main.get("_potg_overlay") == null and not bool(main.get("_potg_flow_active")), "host: Play of the Game waits for the victory cinematic")
+		if host_vc != null:
+			if _shots_dir != "":
+				await wait(0.4)
+				await _shot("20a_mp_host_victory.png")
+			host_vc.skip_now()
+		await frames(2)
 		var host_potg_wait := await wait_until(func() -> bool: return main.get("_potg_overlay") != null, 6.0)
-		check(host_potg_wait, "host: Play of the Game overlay opens after the match")
+		check(host_potg_wait, "host: Play of the Game overlay opens after the victory cinematic")
 		var host_potg := main.get("_potg_overlay") as PotgOverlay
 		if host_potg != null:
 				var host_clip := host_potg.clip_end() - host_potg.clip_start()
@@ -511,7 +568,14 @@ class MpDriver extends Node:
 		await frames(3)
 		check(main.get("_potg_overlay") == null, "host: skipping closes the Play of the Game overlay")
 		check((hud.get("_gameover_prompt") as Label).text.contains("RETURNING TO LOBBY"), "host: result overlay says it is returning to the lobby (%s)" % (hud.get("_gameover_prompt") as Label).text)
-		var mp2: Node = await _wait_new_scene(host_match_main_id, "MultiplayerMenu", 8.0)
+		var host_again := hud.get("_play_again_button") as Button
+		var host_menu := hud.get("_menu_button") as Button
+		check(host_again != null and host_again.visible and host_again.text == "PLAY AGAIN" and not host_again.disabled, "host: multiplayer result overlay offers a PLAY AGAIN button")
+		check(host_menu != null and host_menu.visible and host_menu.text == "MAIN MENU" and not host_menu.disabled, "host: multiplayer result overlay offers a MAIN MENU button")
+		# The host waits on the result screen (auto-return takes 20 s); the
+		# client's PLAY AGAIN button asks the host to return everyone now.
+		check((hud.get("_gameover_prompt") as Label).text.contains("RETURNING TO LOBBY IN"), "host: result overlay shows the lobby return countdown (%s)" % (hud.get("_gameover_prompt") as Label).text)
+		var mp2: Node = await _wait_new_scene(host_match_main_id, "MultiplayerMenu", 12.0)
 		check(mp2 != null and mp2.name == "MultiplayerMenu", "host: after the recap the host returns to the lobby, not the main menu")
 		if mp2 == null or mp2.name != "MultiplayerMenu":
 				return
@@ -733,14 +797,21 @@ class MpDriver extends Node:
 		check_eq(int(rec_host.get("downs", 0)), 1, "client: host record counts one down")
 		var down_synced := await wait_until(func() -> bool: return remote.downed, 2.0)
 		check(down_synced, "client: host kid shows the downed state on the client")
+		var remote_pawn := remote.get_node_or_null("Pawn") as PlayerPawn
+		check(remote_pawn != null and remote_pawn.is_ragdolled(), "client: the downed host kid ragdolls on the client")
 		if _shots_dir != "":
 			await wait(0.15)
 			await _shot("16_mp_host_downed.png")
+		await wait(0.3)
+		check(remote.downed and remote_pawn != null and remote_pawn.is_ragdolled(), "client: the remote ragdoll stays until the host respawns")
 
-		# Host respawns after the down timer and the client sees it.
+		# Host skips its 1v1 death replay: the client sees the quick respawn.
 		var host_back := await wait_until(func() -> bool: return not remote.downed, 8.0)
 		check(host_back, "client: host kid respawns (downed clears)")
 		if host_back:
+			check(not UiModal.any(), "client: no death replay modal on the client")
+			var ragdoll_ended := await wait_until(func() -> bool: return remote_pawn != null and not remote_pawn.is_ragdolled(), 1.0)
+			check(ragdoll_ended, "client: the remote ragdoll ends when the host respawns")
 			var hearts_synced := await wait_until(func() -> bool: return int(rec_host.get("hearts", 0)) == Player.MAX_HEARTS, 3.0)
 			check(hearts_synced, "client: respawned host record shows full hearts (%d)" % int(rec_host.get("hearts", 0)))
 			check(remote.hearts == Player.MAX_HEARTS, "client: respawned host kid shows full hearts")
@@ -778,9 +849,31 @@ class MpDriver extends Node:
 		await wait(0.1)
 		check(not pause.is_open() and not get_tree().paused and player.active, "client: Escape closes the menu and re-activates the kid")
 
-		# Round 6: host ends the match -> both save replays, watch PotG, return to lobby together.
-		print("== client: potg + return to lobby ==")
+		# Versus rounds: the client wins round 1 (waiting panel), then loses round 2
+		# and picks a modifier card before round 3 decides the match.
+		print("== client: versus rounds + modifier cards ==")
 		var client_session := Net.session_id
+		var c_ov := main.get("upgrade_overlay") as UpgradeOverlay
+		var c_round1 := await wait_until(func() -> bool: return bool(main.get("_round_waiting_cards")) or (c_ov != null and c_ov.is_open()), 12.0)
+		check(c_round1, "client: the host's round 1 result reaches the client")
+		if c_round1 and c_ov != null and not c_ov.is_picking() and int((main.get("_round_wins") as Dictionary).get(Net.my_id(), 0)) == 1:
+			check(not c_ov.is_picking(), "client: the round 1 winner (client) sees the waiting panel, not cards")
+		var c_pick_open := await wait_until(func() -> bool: return c_ov != null and c_ov.is_picking(), 12.0)
+		check(c_pick_open, "client: the round 2 loser (client) gets the modifier card picker")
+		check_eq(int(main.get("_round_number")), 2, "client: the picker opens for round 2")
+		check((main.get("_round_wins") as Dictionary).get(Net.my_id(), 0) == 1, "client: client is credited with round 1")
+		check(not get_tree().paused and not player.active, "client: the losing client is frozen while picking")
+		var c_offers: Array[String] = c_ov.offers() if c_ov != null else []
+		check_eq(c_offers.size(), 3, "client: the losing client is offered 3 modifier cards")
+		var c_pick := c_offers[0] if c_offers.size() > 0 else ""
+		check(c_ov != null and c_ov.choose_index(0), "client: the client picks a modifier card")
+		await wait(0.3)
+		check(player.cards.has(c_pick), "client: the picked modifier card is applied to the client (%s)" % c_pick)
+		var c_round3 := await wait_until(func() -> bool: return int(main.get("_round_number")) == 3 and bool(main.get("_round_active")) and player.active, 12.0)
+		check(c_round3, "client: round 3 starts after the client picked its modifier card")
+
+		# Host wins round 3 -> both save replays, watch the victory cinematic, watch PotG, return to lobby together.
+		print("== client: victory + potg + return to lobby ==")
 		var ended := await wait_until(func() -> bool: return bool(main.get("match_over")), 12.0)
 		check(ended, "client: host match-over event ends the match on the client")
 		if not ended:
@@ -794,8 +887,17 @@ class MpDriver extends Node:
 				check(client_data.events.size() >= 2, "client: replay recorded the throw and hit events (%d events)" % client_data.events.size())
 				check(not client_data.highlights.is_empty(), "client: replay has auto-generated highlights")
 		var client_match_main_id := main.get_instance_id()
+		var client_vc := main.get("_victory_cinematic") as VictoryCinematic
+		check(client_vc != null and client_vc.winner_name().to_upper() == "HOSTKID" and client_vc.title_text() == "VICTORY" and client_vc.clip_name().begins_with("Victory_"), "client: victory cinematic shows HostKid with a victory animation (%s / %s)" % [client_vc.winner_name() if client_vc != null else "?", client_vc.clip_name() if client_vc != null else "?"])
+		check(main.get("_potg_overlay") == null, "client: Play of the Game overlay stays closed while the victory cinematic runs")
+		if client_vc != null:
+			if _shots_dir != "":
+				await wait(0.4)
+				await _shot("21a_mp_client_victory.png")
+			client_vc.skip_now()
+		await frames(2)
 		var client_potg_wait := await wait_until(func() -> bool: return main.get("_potg_overlay") != null, 9.0)
-		check(client_potg_wait, "client: Play of the Game overlay opens from the host's recap")
+		check(client_potg_wait, "client: Play of the Game overlay opens from the host's recap after the victory cinematic")
 		var client_potg := main.get("_potg_overlay") as PotgOverlay
 		if client_potg != null:
 				var client_clip := client_potg.clip_end() - client_potg.clip_start()
@@ -804,6 +906,19 @@ class MpDriver extends Node:
 				if _shots_dir != "":
 						await wait(0.2)
 						await _shot("21_mp_client_potg.png")
+		var client_again := hud.get("_play_again_button") as Button
+		var client_menu := hud.get("_menu_button") as Button
+		check(client_again != null and client_again.visible and client_again.text == "PLAY AGAIN" and client_menu != null and client_menu.visible and client_menu.text == "MAIN MENU", "client: result overlay offers PLAY AGAIN and MAIN MENU buttons")
+		if client_potg != null and is_instance_valid(client_potg):
+			client_potg.skip_now()
+		await frames(3)
+		check(client_again != null and client_again.has_focus(), "client: PLAY AGAIN has focus after the Play of the Game closes")
+		# Let the host open and finish its own Play of the Game and result-screen
+		# checks first, then press the client's PLAY AGAIN button: it asks the
+		# host to return everyone to the lobby now.
+		await wait(3.0)
+		if client_again != null:
+			client_again.pressed.emit()
 		var mp2: Node = await _wait_new_scene(client_match_main_id, "MultiplayerMenu", 14.0)
 		check(mp2 != null and mp2.name == "MultiplayerMenu", "client: returns to the lobby with the host, not the main menu")
 		if mp2 == null or mp2.name != "MultiplayerMenu":

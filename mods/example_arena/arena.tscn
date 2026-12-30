@@ -1,14 +1,10 @@
-[gd_scene load_steps=24 format=3]
+[gd_scene format=3 uid="uid://cajm6w0c50md7"]
 
-[ext_resource type="Script" path="res://scripts/cover.gd" id="1_cover"]
-[ext_resource type="PackedScene" path="res://ent/hill.tscn" id="2_hill"]
-[ext_resource type="Script" path="res://ent/hill.gd" id="3_hill_script"]
-[ext_resource type="PackedScene" path="res://ent/flag.tscn" id="4_flag"]
-[ext_resource type="Script" path="res://ent/flag.gd" id="5_flag_script"]
-[ext_resource type="PackedScene" path="res://ent/team_spawn.tscn" id="6_team_spawn"]
-[ext_resource type="Script" path="res://ent/team_spawn.gd" id="7_team_spawn_script"]
-[ext_resource type="PackedScene" path="res://ent/ffa_spawn.tscn" id="8_ffa_spawn"]
-[ext_resource type="Script" path="res://ent/ffa_spawn.gd" id="9_ffa_spawn_script"]
+[ext_resource type="Script" uid="uid://c5kgotvxnxhjv" path="res://scripts/cover.gd" id="1_cover"]
+[ext_resource type="PackedScene" uid="uid://bwagqh1xux7gp" path="res://ent/hill.tscn" id="2_hill"]
+[ext_resource type="PackedScene" uid="uid://diio776im6554" path="res://ent/flag.tscn" id="4_flag"]
+[ext_resource type="PackedScene" uid="uid://g4rstso755v6" path="res://ent/team_spawn.tscn" id="6_team_spawn"]
+[ext_resource type="PackedScene" uid="uid://dkun301kplyrb" path="res://ent/ffa_spawn.tscn" id="8_ffa_spawn"]
 
 [sub_resource type="BoxShape3D" id="Shape_ground"]
 size = Vector3(44, 1, 44)
@@ -20,6 +16,15 @@ roughness = 0.95
 [sub_resource type="PlaneMesh" id="Mesh_ground"]
 material = SubResource("Mat_snow")
 size = Vector2(44, 44)
+
+[sub_resource type="CylinderMesh" id="Mesh_ice"]
+top_radius = 5.5
+bottom_radius = 5.5
+height = 0.04
+
+[sub_resource type="StandardMaterial3D" id="Mat_ice"]
+albedo_color = Color(0.66, 0.86, 0.96, 1)
+roughness = 0.25
 
 [sub_resource type="BoxShape3D" id="Shape_wall_x"]
 size = Vector3(40, 3, 1)
@@ -34,15 +39,6 @@ size = Vector3(40, 3, 1)
 [sub_resource type="BoxMesh" id="Mesh_wall_z"]
 material = SubResource("Mat_snow")
 size = Vector3(1, 3, 40)
-
-[sub_resource type="CylinderMesh" id="Mesh_ice"]
-top_radius = 5.5
-bottom_radius = 5.5
-height = 0.04
-
-[sub_resource type="StandardMaterial3D" id="Mat_ice"]
-albedo_color = Color(0.66, 0.86, 0.96, 1)
-roughness = 0.25
 
 [sub_resource type="CylinderMesh" id="Mesh_trunk"]
 top_radius = 0.18
@@ -67,240 +63,220 @@ top_radius = 0.0
 bottom_radius = 1.0
 height = 1.4
 
-[node name="SnowFortArena" type="Node3D"]
+[node name="SnowFortArena" type="Node3D" unique_id=1272513394]
 
-[node name="Ground" type="StaticBody3D" parent="."]
+[node name="Ground" type="StaticBody3D" parent="." unique_id=1912497174]
 collision_mask = 0
 
-[node name="GroundShape" type="CollisionShape3D" parent="Ground"]
+[node name="GroundShape" type="CollisionShape3D" parent="Ground" unique_id=282006363]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("Shape_ground")
 
-[node name="SnowGround" type="MeshInstance3D" parent="."]
+[node name="SnowGround" type="MeshInstance3D" parent="." unique_id=745613716]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
 cast_shadow = 0
 mesh = SubResource("Mesh_ground")
 
-[node name="FrozenPond" type="MeshInstance3D" parent="."]
+[node name="FrozenPond" type="MeshInstance3D" parent="." unique_id=209238948]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.4, 0)
 cast_shadow = 0
 mesh = SubResource("Mesh_ice")
 surface_material_override/0 = SubResource("Mat_ice")
 
-[node name="Boundary" type="StaticBody3D" parent="."]
+[node name="Boundary" type="StaticBody3D" parent="." unique_id=1714343662]
 
-[node name="WallNSShape" type="CollisionShape3D" parent="Boundary"]
+[node name="WallNSShape" type="CollisionShape3D" parent="Boundary" unique_id=1462437161]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, -19)
 shape = SubResource("Shape_wall_x")
 
-[node name="WallSSShape" type="CollisionShape3D" parent="Boundary"]
+[node name="WallSSShape" type="CollisionShape3D" parent="Boundary" unique_id=1462452159]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 19)
 shape = SubResource("Shape_wall_x")
 
-[node name="WallWShape" type="CollisionShape3D" parent="Boundary"]
+[node name="WallWShape" type="CollisionShape3D" parent="Boundary" unique_id=1654823508]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.5, 0)
 shape = SubResource("Shape_wall_z")
 
-[node name="WallEShape" type="CollisionShape3D" parent="Boundary"]
+[node name="WallEShape" type="CollisionShape3D" parent="Boundary" unique_id=1917428795]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.5, 0)
 shape = SubResource("Shape_wall_z")
 
-[node name="SnowWallN" type="MeshInstance3D" parent="."]
+[node name="SnowWallN" type="MeshInstance3D" parent="." unique_id=1075194830]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, -19)
 mesh = SubResource("Mesh_wall_x")
 
-[node name="SnowWallS" type="MeshInstance3D" parent="."]
+[node name="SnowWallS" type="MeshInstance3D" parent="." unique_id=1673743347]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 19)
 mesh = SubResource("Mesh_wall_x")
 
-[node name="SnowWallW" type="MeshInstance3D" parent="."]
+[node name="SnowWallW" type="MeshInstance3D" parent="." unique_id=1879104083]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.5, 0)
 mesh = SubResource("Mesh_wall_z")
 
-[node name="SnowWallE" type="MeshInstance3D" parent="."]
+[node name="SnowWallE" type="MeshInstance3D" parent="." unique_id=2026636157]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.5, 0)
 mesh = SubResource("Mesh_wall_z")
 
-[node name="Pines" type="Node3D" parent="."]
+[node name="Pines" type="Node3D" parent="." unique_id=1197444292]
 
-[node name="Pine1" type="Node3D" parent="Pines"]
+[node name="Pine1" type="Node3D" parent="Pines" unique_id=61832223]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.5, 0, -15.5)
 
-[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine1"]
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine1" unique_id=963573873]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
 mesh = SubResource("Mesh_trunk")
 surface_material_override/0 = SubResource("Mat_trunk")
 
-[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine1"]
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine1" unique_id=855128954]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
 mesh = SubResource("Mesh_pine")
 surface_material_override/0 = SubResource("Mat_pine")
 
-[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine1"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine1" unique_id=324102985]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)
 mesh = SubResource("Mesh_pine_cap")
 surface_material_override/0 = SubResource("Mat_snow")
 
-[node name="Pine2" type="Node3D" parent="Pines"]
+[node name="Pine2" type="Node3D" parent="Pines" unique_id=394347237]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15.5, 0, -15.5)
 
-[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine2"]
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine2" unique_id=41282398]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
 mesh = SubResource("Mesh_trunk")
 surface_material_override/0 = SubResource("Mat_trunk")
 
-[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine2"]
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine2" unique_id=1078614580]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
 mesh = SubResource("Mesh_pine")
 surface_material_override/0 = SubResource("Mat_pine")
 
-[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine2"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine2" unique_id=1683355936]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)
 mesh = SubResource("Mesh_pine_cap")
 surface_material_override/0 = SubResource("Mat_snow")
 
-[node name="Pine3" type="Node3D" parent="Pines"]
+[node name="Pine3" type="Node3D" parent="Pines" unique_id=1550035236]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.5, 0, 15.5)
 
-[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine3"]
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine3" unique_id=249578281]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
 mesh = SubResource("Mesh_trunk")
 surface_material_override/0 = SubResource("Mat_trunk")
 
-[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine3"]
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine3" unique_id=746289614]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
 mesh = SubResource("Mesh_pine")
 surface_material_override/0 = SubResource("Mat_pine")
 
-[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine3"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine3" unique_id=1388034740]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)
 mesh = SubResource("Mesh_pine_cap")
 surface_material_override/0 = SubResource("Mat_snow")
 
-[node name="Pine4" type="Node3D" parent="Pines"]
+[node name="Pine4" type="Node3D" parent="Pines" unique_id=2115177108]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15.5, 0, 15.5)
 
-[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine4"]
+[node name="Trunk" type="MeshInstance3D" parent="Pines/Pine4" unique_id=660515209]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
 mesh = SubResource("Mesh_trunk")
 surface_material_override/0 = SubResource("Mat_trunk")
 
-[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine4"]
+[node name="Leaves" type="MeshInstance3D" parent="Pines/Pine4" unique_id=687429447]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.7, 0)
 mesh = SubResource("Mesh_pine")
 surface_material_override/0 = SubResource("Mat_pine")
 
-[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine4"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 0)
+[node name="SnowCap" type="MeshInstance3D" parent="Pines/Pine4" unique_id=1540398538]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)
 mesh = SubResource("Mesh_pine_cap")
 surface_material_override/0 = SubResource("Mat_snow")
 
-[node name="Covers" type="Node3D" parent="."]
+[node name="Covers" type="Node3D" parent="." unique_id=1163393259]
 
-[node name="Cover_Snowbank_01" type="StaticBody3D" parent="Covers"]
+[node name="Cover_Snowbank_01" type="StaticBody3D" parent="Covers" unique_id=1686208492]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.5, 0, 5.5)
 script = ExtResource("1_cover")
-kind = 0
 
-[node name="Cover_Snowbank_02" type="StaticBody3D" parent="Covers"]
+[node name="Cover_Snowbank_02" type="StaticBody3D" parent="Covers" unique_id=674720887]
 transform = Transform3D(0.7071, 0, -0.7071, 0, 1, 0, 0.7071, 0, 0.7071, 5.5, 0, -5.5)
 script = ExtResource("1_cover")
-kind = 0
 
-[node name="Cover_Snowbank_03" type="StaticBody3D" parent="Covers"]
+[node name="Cover_Snowbank_03" type="StaticBody3D" parent="Covers" unique_id=2101573207]
 transform = Transform3D(0.7071, 0, 0.7071, 0, 1, 0, -0.7071, 0, 0.7071, 5.5, 0, 5.5)
 script = ExtResource("1_cover")
-kind = 0
 
-[node name="Cover_Fort_01" type="StaticBody3D" parent="Covers"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.5, 0, -7.0)
+[node name="Cover_Fort_01" type="StaticBody3D" parent="Covers" unique_id=375332786]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.5, 0, -7)
 script = ExtResource("1_cover")
 kind = 4
 
-[node name="Cover_Fort_02" type="StaticBody3D" parent="Covers"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.5, 0, 7.0)
+[node name="Cover_Fort_02" type="StaticBody3D" parent="Covers" unique_id=185633217]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.5, 0, 7)
 script = ExtResource("1_cover")
 kind = 4
 
-[node name="Cover_Bin_01" type="StaticBody3D" parent="Covers"]
+[node name="Cover_Bin_01" type="StaticBody3D" parent="Covers" unique_id=1252342078]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 0, 0)
 script = ExtResource("1_cover")
 kind = 2
 
-[node name="Cover_Bin_02" type="StaticBody3D" parent="Covers"]
+[node name="Cover_Bin_02" type="StaticBody3D" parent="Covers" unique_id=533090768]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9.5, 0, 0)
 script = ExtResource("1_cover")
 kind = 2
 
-[node name="Entities" type="Node3D" parent="."]
+[node name="Entities" type="Node3D" parent="." unique_id=1826843924]
 
-[node name="Hill" type="Area3D" parent="Entities" instance=ExtResource("2_hill")]
-script = ExtResource("3_hill_script")
+[node name="Hill" parent="Entities" unique_id=24310496 instance=ExtResource("2_hill")]
 
-[node name="FlagRed" type="Area3D" parent="Entities" instance=ExtResource("4_flag")]
+[node name="FlagRed" parent="Entities" unique_id=1299143045 instance=ExtResource("4_flag")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, 0)
-script = ExtResource("5_flag_script")
 
-[node name="FlagBlue" type="Area3D" parent="Entities" instance=ExtResource("4_flag")]
+[node name="FlagBlue" parent="Entities" unique_id=1943130015 instance=ExtResource("4_flag")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, 0)
-script = ExtResource("5_flag_script")
 team = 1
 
-[node name="TeamSpawnRed1" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+[node name="TeamSpawnRed1" parent="Entities" unique_id=593747749 instance=ExtResource("6_team_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, 4)
-script = ExtResource("7_team_spawn_script")
 
-[node name="TeamSpawnBlue1" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+[node name="TeamSpawnBlue1" parent="Entities" unique_id=2106266117 instance=ExtResource("6_team_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, 4)
-script = ExtResource("7_team_spawn_script")
 team = 1
 
-[node name="TeamSpawnRed2" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+[node name="TeamSpawnRed2" parent="Entities" unique_id=1617931794 instance=ExtResource("6_team_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, -4)
-script = ExtResource("7_team_spawn_script")
 
-[node name="TeamSpawnBlue2" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+[node name="TeamSpawnBlue2" parent="Entities" unique_id=749202679 instance=ExtResource("6_team_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, -4)
-script = ExtResource("7_team_spawn_script")
 team = 1
 
-[node name="TeamSpawnRed3" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+[node name="TeamSpawnRed3" parent="Entities" unique_id=1371396023 instance=ExtResource("6_team_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 0, 0)
-script = ExtResource("7_team_spawn_script")
 
-[node name="TeamSpawnBlue3" type="Area3D" parent="Entities" instance=ExtResource("6_team_spawn")]
+[node name="TeamSpawnBlue3" parent="Entities" unique_id=1245495550 instance=ExtResource("6_team_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 0, 0)
-script = ExtResource("7_team_spawn_script")
 team = 1
 
-[node name="FfaSpawn1" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn1" parent="Entities" unique_id=571620825 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.5, 0, 0)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn2" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn2" parent="Entities" unique_id=1954703808 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.13, 0, 8.13)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn3" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn3" parent="Entities" unique_id=274927521 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 11.5)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn4" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn4" parent="Entities" unique_id=1201348165 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.13, 0, 8.13)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn5" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn5" parent="Entities" unique_id=1471267547 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -11.5, 0, 0)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn6" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn6" parent="Entities" unique_id=50635947 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.13, 0, -8.13)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn7" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn7" parent="Entities" unique_id=1097683474 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -11.5)
-script = ExtResource("9_ffa_spawn_script")
 
-[node name="FfaSpawn8" type="Area3D" parent="Entities" instance=ExtResource("8_ffa_spawn")]
+[node name="FfaSpawn8" parent="Entities" unique_id=510473265 instance=ExtResource("8_ffa_spawn")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.13, 0, -8.13)
-script = ExtResource("9_ffa_spawn_script")

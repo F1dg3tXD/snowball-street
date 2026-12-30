@@ -1,0 +1,57 @@
+~ intro
+Narrator: Snowball Street's charity drive was a huge success this year. The jar was full for the children's hospital!
+Narrator: Then the Mall Santa offered to look after the money... and vanished toward the mall with the whole charity jar.
+Narrator: He is a wanted felon now, and felons do not knock on your door and hand things back. He has gone into hiding somewhere in the neighborhood.
+Narrator: The neighborhood is split by locked gates, and every district is held by rival kids. Beat a district's wave, take the giant key its rivals drop, and open one gate with it.
+Narrator: Three witnesses saw him on the run. Find them, gather their clues, and track the Mall Santa to his hideout. He will not come out until you corner him!
+Kid: A stolen charity jar, locked gates and a hiding Santa. Let's find the witnesses and get that jar back!
+=> END
+
+~ npc_kid
+Milo: You are looking for the Mall Santa? I saw him run north with a big red sack and a charity jar sticking out of it!
+Milo: He kept looking over his shoulder like a felon on the run. He went through a gate toward the center of the neighborhood.
+Milo: Clear the rivals here, take their giant key, and open a gate. One key opens one gate, so choose your route!
+=> END
+
+~ npc_shop
+Rosa: That Mall Santa bought a whole box of cookies from my stall and paid with charity coins!
+Rosa: He said he was spreading the cheer... to himself. Then he asked which gate leads toward the mall and the north side of town.
+Rosa: A thief with a sweet tooth. Beat the rivals in this district and their key will open the gate toward Station Square. That is where he was heading!
+=> END
+
+~ npc_skater
+Sam: I saw him hide the jar! He slipped toward the mall's sliding doors, but then I saw a red coat double back toward Cedar Lane.
+Sam: He has Mall Cops guarding him now. Big navy coats, yellow stripes, and they do not share their cocoa.
+Sam: Check the mall first, it is the likeliest hideout for a mall Santa. If the grotto is empty, follow the trail he left and search the other districts!
+=> END
+
+~ clues_done
+Narrator: Three witnesses, one wanted Santa. He is hiding somewhere in the neighborhood, and the mall is still his likeliest spot.
+Narrator: Every district's wave drops one giant key. Open the gate to his hideout, clear the rivals there, and corner him at the stage.
+Narrator: He will not come out on his own. Mall Cops protect him: knock them out first, because Santa only takes full damage once his guards are down!
+Kid: Time to bring a felon in. Let's go!
+=> END
+
+~ santa_confront
+Mall Santa: Ho ho ho! [input_button_a] You actually found my hideout! I was hoping a felon could hide here until spring!
+Kid: You stole our charity fund! Give it back!
+Mall Santa: Finders keepers! This charity jar is my retirement plan. Do you know how badly a mall grotto pays?
+Kid: That money is for the children's hospital. You are coming out of hiding right now, Santa.
+Mall Santa: Why would I ever come out? I am a wanted man! Mall Cops, form up around me!
+Mall Cop: Mall security! Protect the Santa! Nobody gets to the big guy while we are standing!
+Kid: Then I will go through every last one of you, and then I will take back what belongs to the hospital!
+=> END
+
+~ cops_intro
+Narrator: The Mall Cops stand between the kid and the Mall Santa. While even one cop is standing, Santa takes only half damage from every snowball.
+Narrator: The cops throw snowballs to keep the kid busy. Knock them all out to break Santa's guard, then hit Santa at full damage!
+Mall Cop: You will never get past mall security!
+=> END
+
+~ santa_defeat
+Mall Santa: Ho... all right, all right, you win! The cops are down and my boots are full of snow. Take the charity jar back.
+Kid: It was never yours, Santa. This is for the children's hospital.
+Mall Santa: I know, I know. I got carried away with the sleigh bells, the free cookies and the easy money. Tell the hospital Santa is sorry.
+Mall Cop: We are sorry too. We thought we were guarding a nice old man, not a wanted felon.
+Narrator: The Snowball Street charity fund is safe again, and the Mall Santa is on his way back to return every coin. Merry Christmas, snow kid!
+=> END

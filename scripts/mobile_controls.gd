@@ -20,6 +20,8 @@ extends CanvasLayer
 ##
 ## On the single-player result screen the controls switch to a result mode
 ## that draws only the START button, so a touch player can always play again.
+## The PLAY AGAIN / MAIN MENU buttons on the result panel are normal tap
+## targets too (touches that miss START pass through to the HUD controls).
 
 const NAVY := Color(0.06, 0.12, 0.27, 0.55)
 const NAVY_PRESSED := Color(0.15, 0.36, 0.74, 0.82)
@@ -102,7 +104,7 @@ func set_active(active: bool, result_only: bool = false) -> void:
 		_canvas.queue_redraw()
 
 
-## True while the touch controls are in result-screen mode (START only).
+## True while the touch controls are in result-screen mode (only START drawn).
 func is_result_mode() -> bool:
 	return _result_only and _active
 
@@ -119,7 +121,9 @@ func _layout() -> void:
 	if size.x < 10.0 or size.y < 10.0:
 		size = Vector2(1280.0, 720.0)
 	_joy_radius = clampf(minf(size.x, size.y) * 0.125, 56.0, 104.0)
-	_joy_home = Vector2(_joy_radius + 44.0, size.y - _joy_radius - 44.0)
+	# Lift the resting joystick above the bottom HUD strip (status panel,
+	# tutorial panel) so the thumb pad never hides the hearts or score.
+	_joy_home = Vector2(_joy_radius + 44.0, size.y - _joy_radius - 140.0)
 	# A and B sit above the bottom-right HUD homing gauge so the gauge never
 	# covers a touch button.
 	_centers = {

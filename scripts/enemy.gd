@@ -9,6 +9,22 @@ signal throw_requested(origin: Vector3, target_pos: Vector3, speed: float)
 
 enum State { EMERGE, COMBAT, KNOCKED_OUT }
 
+## Knock-out timeline in seconds: the ragdoll tumbles for the first part, then
+## fades out and is removed.
+const KNOCK_FADE_START := 0.80
+const KNOCK_FADE_END := 1.35
+const KNOCK_FREE_TIME := 1.45
+## Physics layers the standing rival scans: world and props (1), the player
+## (2), rival kids (4) and ragdoll bodies (16, `KidRagdoll.LAYER`), so rivals
+## bump into a downed body while it is still on screen.
+const BODY_MASK := 1 | 2 | 4 | KidRagdoll.LAYER
+
+## Rivals light up the street with a red glow (allies are green, save
+## houses warm yellow).
+const SIGNAL_LIGHT_COLOR := Color(1.0, 0.16, 0.12)
+const SIGNAL_LIGHT_ENERGY := 1.25
+const SIGNAL_LIGHT_RANGE := 4.6
+
 const PALETTES := [
 	{"coat": Color("3a86ff"), "hat": Color("1d4ed8"), "scarf": Color("e0f2fe")},
 	{"coat": Color("2ec4b6"), "hat": Color("0f766e"), "scarf": Color("fef3c7")},
@@ -22,23 +38,27 @@ var max_hp := 2
 var active := true
 var state: State = State.EMERGE
 var anchor := Vector3.ZERO
-var target: Player = null
+var target: Node3D = null
+## Co-op: returns the nearest living player node for this rival to chase.
+var target_provider: Callable = Callable()
 ## True in the streamed infinite lane (the kid is kept on the street bounds).
 ## Arena survival maps turn this off so rival kids can use the whole map.
 var lane_bounds := true
+## Floor height for multi-floor mall cells (0 on the street). Rivals stay on
+## their shop cell floor.
+var floor_y := 0.0
 
 var _visual: Node3D
 var _shadow: MeshInstance3D
-var _throw_arm: Node3D
+var _model: KidModel
 var _held_ball: MeshInstance3D
 var _meshes: Array[MeshInstance3D] = []
 
 var _palette_index := 0
 var _skin_color := Color("f6c8a8")
+var _signal_light: OmniLight3D = null
 var _time := 0.0
-var _bob_phase := 0.0
 var _emerge_t := 0.0
-var _hit_flash := 0.0
 var _throw_anim := 0.0
 var _throw_timer := 1.2
 var _throw_interval := 1.9
@@ -50,19 +70,25 @@ var _strafe_radius := 1.0
 var _peeking := false
 var _peek_timer := 0.8
 var _inaccuracy := 0.9
+## Co-op: peer id of the last player whose snowball hit this rival kid.
+var last_attacker_peer := 0
+## Co-op: id shared with clients so their puppet views can follow this kid.
+var coop_id := 0
+## Co-op: rivals throw a bit slower so a group of them stays fair.
+var throw_interval_scale := 1.0
 var _knock_t := 0.0
-var _knock_side := 1.0
 var _dead := false
 
 
 ## Call before adding the enemy to the tree.
-func setup(p_wave: int, color_index: int, p_target: Player, p_anchor: Vector3, rng_seed: int) -> void:
+func setup(p_wave: int, color_index: int, p_target: Node3D, p_anchor: Vector3, rng_seed: int) -> void:
 	wave = p_wave
 	_palette_index = color_index % PALETTES.size()
 	_skin_color = KidVisual.SKIN_TONES[color_index % KidVisual.SKIN_TONES.size()]
 	target = p_target
 	anchor = p_anchor
 	position = p_anchor
+	floor_y = p_anchor.y
 	max_hp = mini(6, 2 + int((wave - 1) / 2))
 	hp = max_hp
 	_throw_speed = minf(15.0, 7.5 + 0.55 * float(wave - 1))
@@ -78,10 +104,28 @@ func setup(p_wave: int, color_index: int, p_target: Player, p_anchor: Vector3, r
 	_peek_timer = rng.randf_range(0.35, 0.9)
 
 
+## Plot twist modifier from Neighborhood.plot_twist_for_seed(). Heavy rivals
+## have one more heart and throw slower; rapid rivals have one less heart
+## (never below 1) and throw faster. Call after setup() and the co-op
+## throw_interval_scale are set.
+func apply_plot_twist(twist: String) -> void:
+	match twist:
+		"heavy":
+			max_hp += 1
+			hp = max_hp
+			throw_interval_scale *= 1.3
+			_throw_speed = maxf(4.0, _throw_speed * 0.9)
+		"rapid":
+			max_hp = maxi(1, max_hp - 1)
+			hp = max_hp
+			throw_interval_scale *= 0.7
+			_throw_speed = minf(17.0, _throw_speed * 1.06)
+
+
 func _ready() -> void:
 	add_to_group("enemies")
 	collision_layer = 4
-	collision_mask = 1 | 2 | 4
+	collision_mask = BODY_MASK
 	var shape := CapsuleShape3D.new()
 	shape.radius = 0.36
 	shape.height = 1.2
@@ -91,16 +135,42 @@ func _ready() -> void:
 	cs.position = Vector3(0.0, 0.64, 0.0)
 	add_child(cs)
 
+	_build_rig()
+	_visual.scale = Vector3.ONE * 0.15
+	_shadow.scale = Vector3.ONE * 0.15
+	_held_ball.visible = false
+	_add_signal_light()
+
+
+## Build the visual rig for this enemy. Rival kids use KidVisual; the mall cop
+## subclass overrides this with the Blender MallCopModel.
+func _build_rig() -> void:
 	var pal: Dictionary = PALETTES[_palette_index]
 	var rig := KidVisual.build(self, pal["coat"] as Color, pal["hat"] as Color, pal["scarf"] as Color, _skin_color, Color("fff7ed"))
 	_visual = rig["visual"] as Node3D
 	_shadow = rig["shadow"] as MeshInstance3D
-	_throw_arm = rig["throw_arm"] as Node3D
+	_model = rig["animator"] as KidModel
 	_held_ball = rig["held_snowball"] as MeshInstance3D
 	_meshes = rig["meshes"] as Array[MeshInstance3D]
-	_visual.scale = Vector3.ONE * 0.15
-	_shadow.scale = Vector3.ONE * 0.15
-	_held_ball.visible = false
+
+
+func _snapshot_kind() -> String:
+	return "rival"
+
+
+## Red glow under every rival (and mall cop / Santa) so enemies read at night.
+func _add_signal_light() -> void:
+	_signal_light = OmniLight3D.new()
+	_signal_light.name = "RivalLight"
+	_signal_light.light_color = SIGNAL_LIGHT_COLOR
+	_signal_light.light_energy = SIGNAL_LIGHT_ENERGY
+	_signal_light.omni_range = SIGNAL_LIGHT_RANGE
+	_signal_light.position = Vector3(0.0, 1.15, 0.0)
+	add_child(_signal_light)
+
+
+func signal_light() -> OmniLight3D:
+	return _signal_light
 
 
 func is_knocked_out() -> bool:
@@ -124,8 +194,6 @@ func _physics_process(delta: float) -> void:
 	if state == State.KNOCKED_OUT:
 		_update_knockout(delta)
 		return
-	if _hit_flash > 0.0:
-		_hit_flash = maxf(0.0, _hit_flash - delta)
 	if _throw_anim > 0.0:
 		_throw_anim = maxf(0.0, _throw_anim - delta / 0.30)
 
@@ -142,6 +210,11 @@ func _physics_process(delta: float) -> void:
 			state = State.COMBAT
 		return
 
+	if target_provider.is_valid():
+		var chosen: Variant = target_provider.call(global_position)
+		if chosen is Node3D:
+			target = chosen as Node3D
+
 	# Combat: strafe around the chosen cover anchor and peek toward the player.
 	_peek_timer -= delta
 	if _peek_timer <= 0.0:
@@ -150,7 +223,7 @@ func _physics_process(delta: float) -> void:
 
 	var desired := Vector3(
 		anchor.x + sin(_time * _strafe_speed + _strafe_phase) * _strafe_radius,
-		0.0,
+		floor_y,
 		anchor.z + (0.75 if _peeking else 0.0)
 	)
 	var to_desired := Vector3(desired.x - global_position.x, 0.0, desired.z - global_position.z)
@@ -160,14 +233,17 @@ func _physics_process(delta: float) -> void:
 	else:
 		velocity = Vector3.ZERO
 	move_and_slide()
+	# Stepping onto a low ragdoll limb can slide the capsule upward; the rival
+	# stays on its floor plane (street 0, mall cell floor 6 / 12).
+	global_position.y = floor_y
 	if lane_bounds:
 		global_position.x = clampf(global_position.x, -6.2, 6.2)
 		global_position.z = clampf(global_position.z, anchor.z - 2.4, anchor.z + 2.0)
 
-	if target != null and is_instance_valid(target) and target.active:
+	if _target_alive():
 		_throw_timer -= delta
 		if _throw_timer <= 0.0:
-			_throw_timer = _throw_interval * randf_range(0.85, 1.15)
+			_throw_timer = _throw_interval * throw_interval_scale * randf_range(0.85, 1.15)
 			var can_throw := global_position.z < target.global_position.z - 4.0
 			if not lane_bounds:
 				# Arena survival: rival kids cover the whole map and throw at
@@ -180,8 +256,19 @@ func _physics_process(delta: float) -> void:
 	_animate(delta, moving)
 
 
+## Co-op targets can be the local Player or a RemotePlayer puppet. RemotePlayer
+## has no `active` flag; a living remote kid is simply one that is not downed.
+func _target_alive() -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	var active_value: Variant = target.get("active")
+	var downed_value: Variant = target.get("downed")
+	return (active_value == null or bool(active_value)) and not bool(downed_value)
+
+
 func _throw_at_player() -> void:
 	_throw_anim = 1.0
+	_model.play_throw()
 	# The snowball leaves the rival kid's actual hand (the held snowball node);
 	# Main turns the throw into a lob arc so it can clear the kid's own cover.
 	var origin := global_position + Vector3(0.0, 0.5, 0.0)
@@ -191,7 +278,9 @@ func _throw_at_player() -> void:
 	to_player.y = 0.0
 	var dist := to_player.length()
 	var lead_t := clampf((dist / maxf(_throw_speed, 1.0)) * 0.55, 0.0, 0.7)
-	var aim := target.global_position + target.current_velocity * lead_t
+	var raw_vel: Variant = target.get("current_velocity")
+	var vel: Vector3 = raw_vel as Vector3 if raw_vel is Vector3 else Vector3.ZERO
+	var aim := target.global_position + vel * lead_t
 	aim.x += randf_range(-_inaccuracy, _inaccuracy)
 	aim.z += randf_range(-_inaccuracy, _inaccuracy) * 0.6
 	throw_requested.emit(origin, aim, _throw_speed)
@@ -202,10 +291,18 @@ func take_hit(damage: int, dir: Vector3) -> bool:
 	if state == State.KNOCKED_OUT or not active:
 		return false
 	hp -= damage
-	_hit_flash = 0.14
+	_model.play_hit()
 	if hp <= 0:
 		_knock_out(dir)
 	return true
+
+
+## Co-op snapshot sent by the host to every client (~12 times a second).
+func snapshot() -> Dictionary:
+	var yaw := 0.0
+	if _visual != null:
+		yaw = _visual.rotation.y
+	return {"id": coop_id, "pos": global_position, "yaw": yaw, "hp": hp, "max_hp": max_hp, "kind": _snapshot_kind()}
 
 
 func _knock_out(dir: Vector3) -> void:
@@ -217,25 +314,39 @@ func _knock_out(dir: Vector3) -> void:
 	velocity = Vector3.ZERO
 	_held_ball.visible = false
 	_knock_t = 0.0
-	_knock_side = 1.0 if dir.x >= 0.0 else -1.0
-	_visual.rotation.x = 0.0
-	_visual.position = Vector3.ZERO
+	# Go limp: the rival kid cartwheels along the snowball's travel direction
+	# (or falls backward with no direction). Normalise the visual first: an
+	# emerging kid is scaled down, and the skeleton must be at unit scale and
+	# upright when the ragdoll captures its bone world poses.
 	_visual.scale = Vector3.ONE
+	_visual.position = Vector3.ZERO
+	_visual.rotation.x = 0.0
+	_visual.rotation.z = 0.0
+	var back := Vector3(sin(_visual.rotation.y), 0.0, cos(_visual.rotation.y))
+	var launch := KidRagdoll.knock_launch(dir, back, KidRagdoll.KNOCK_SPEED, KidRagdoll.KNOCK_LIFT)
+	_model.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
 	defeated.emit(self, global_position)
 
 
 func _update_knockout(delta: float) -> void:
 	_knock_t += delta
-	var p := clampf(_knock_t / 0.9, 0.0, 1.0)
-	_visual.rotation.z = lerp(0.0, 1.5 * _knock_side, ease(p, 0.45))
-	_visual.position.y = 0.0
-	var fade := clampf((_knock_t - 0.35) / 0.55, 0.0, 1.0)
+	var p := clampf(_knock_t / KNOCK_FREE_TIME, 0.0, 1.0)
+	var fade := clampf((_knock_t - KNOCK_FADE_START) / (KNOCK_FADE_END - KNOCK_FADE_START), 0.0, 1.0)
 	for mi in _meshes:
 		if is_instance_valid(mi):
 			mi.transparency = fade
+	# Solid to the player and rivals while the body is visible; once it has
+	# fully faded out it no longer blocks anyone for the last moments before
+	# the node is freed.
+	if fade >= 1.0 and _model.is_ragdolled() and _model.ragdoll.is_solid():
+		_model.set_ragdoll_solid(false)
 	if is_instance_valid(_shadow):
-		_shadow.scale = Vector3.ONE * (1.0 - 0.7 * p)
-	if _knock_t >= 1.05 and not _dead:
+		# Keep the flat shadow under the tumbling body instead of the spot
+		# where the rival kid was standing.
+		var hip := _model.ragdoll_hip_position()
+		_shadow.global_position = Vector3(hip.x, _shadow.global_position.y, hip.z)
+		_shadow.scale = Vector3.ONE * (1.0 - 0.35 * p)
+	if _knock_t >= KNOCK_FREE_TIME and not _dead:
 		_dead = true
 		queue_free()
 
@@ -254,25 +365,19 @@ func _animate(delta: float, moving: bool) -> void:
 		var s: float = clampf(lerpf(0.15, 1.0, float(ease(_emerge_t, 0.35))), 0.0, 1.0)
 		_visual.scale = Vector3(s, s, s)
 		_shadow.scale = Vector3(s, s, s)
-		_throw_arm.rotation.x = 0.0
+		_model.drive_anim_smooth(0.0, 0.0, 0.0, delta)
 		_held_ball.visible = false
 		return
 
-	var stride := clampf(Vector3(velocity.x, 0.0, velocity.z).length() / 1.5, 0.0, 1.0) if moving else 0.0
-	if moving:
-		_bob_phase += delta * 7.0
-	var bob := absf(sin(_bob_phase)) * 0.05 * stride if moving else 0.0
-	_visual.position.y = bob
-	_visual.rotation.x = lerp_angle(_visual.rotation.x, -0.08 * stride, 1.0 - exp(-8.0 * delta))
-
-	if _hit_flash > 0.0:
-		_visual.scale = Vector3(1.14, 0.88, 1.14)
-	else:
-		_visual.scale = _visual.scale.lerp(Vector3.ONE, 1.0 - exp(-18.0 * delta))
+	# Blend tree: a light jog while strafing, the Aim hold while peeking, and
+	# the hit / throw one-shots fired above. The clips carry the squash.
+	var speed := Vector3(velocity.x, 0.0, velocity.z).length() if moving else 0.0
+	var stride := clampf(speed / 1.5, 0.0, 1.0)
+	_model.drive_anim_smooth(clampf(speed / 2.8, 0.0, 0.85), 0.0, 1.0 if _peeking else 0.0, delta)
+	_model.set_knockout(0.0)
+	_visual.position.y = 0.0
+	_visual.rotation.x = lerp_angle(_visual.rotation.x, -0.03 * stride, 1.0 - exp(-8.0 * delta))
+	_visual.scale = _visual.scale.lerp(Vector3.ONE, 1.0 - exp(-18.0 * delta))
 	_shadow.scale = Vector3.ONE
 
-	var arm_angle := 0.55 if _peeking else 0.0
-	if _throw_anim > 0.0:
-		arm_angle += 2.2 * sin((1.0 - _throw_anim) * PI)
-	_throw_arm.rotation.x = arm_angle
 	_held_ball.visible = _throw_anim > 0.35 or (_peeking and _throw_timer < 0.55)

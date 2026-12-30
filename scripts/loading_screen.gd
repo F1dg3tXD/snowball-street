@@ -31,6 +31,7 @@ func _ready() -> void:
 	layer = 100
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build()
+	UiScale.wrap_layer_children(self, [_art])
 
 
 func _label(text: String, font_size: int, color: Color, outline_color: Color, outline: int, align: int) -> Label:

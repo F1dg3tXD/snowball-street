@@ -1,11 +1,12 @@
 extends Control
 ## Map picker overlay for the main menu (opened as a template sub-menu).
-## Shows one card per map from GameMaps (built-in arena maps and mod maps).
-## A card shows the mod's own preview image when it has one, else a hand-drawn
-## preview. A mode row switches the solo mode (Infinite Run, Arena Survival or
-## Tutorial);
-## cards for maps that cannot play the mode are disabled. The whole panel is
-## sized for a 720 px tall canvas (the smallest canvas the stretch mode gives).
+## Shows only the maps that can run the selected solo mode
+## (GameMaps.maps_for_mode): the card strip is rebuilt whenever the mode row
+## changes (Infinite Run, Arena Survival, Tutorial, Santa Hunt). A card shows
+## the mod's own preview image when it has one, else a hand-drawn preview. The
+## whole panel is sized for a 720 px tall canvas (the smallest canvas the
+## stretch mode gives) and its width follows the visible card count up to a
+## clamped cap.
 ## Pressing an enabled card starts a solo run on that map and mode. Backing out
 ## calls hide(), which emits Control's native "hidden" signal; the animated
 ## main menu listens for that signal (template sub-menu contract) and restores
@@ -13,7 +14,7 @@ extends Control
 
 signal map_chosen(map_id: String, mode_id: String)
 
-const CARD_SIZE := Vector2(288.0, 300.0)
+const CARD_SIZE := Vector2(260.0, 300.0)
 const PREVIEW_H := 96.0
 ## Height of the cards strip: card + inner padding + slim horizontal scrollbar.
 const CARDS_STRIP_H := CARD_SIZE.y + 24.0
@@ -32,11 +33,14 @@ var _selected := "street"
 var _selected_mode := "infinite"
 var _chosen := false
 var _back_button: Button
+var _panel: PanelContainer
+var _panel_margin: MarginContainer
 var _mode_label: Label
 var _mode_desc: Label
 var _prev_mode_button: Button
 var _next_mode_button: Button
 var _card_scroll: ScrollContainer
+var _cards: HBoxContainer = null
 var _nav: MenuInput = null
 
 
@@ -229,15 +233,14 @@ func _ready() -> void:
 	add_child(_nav)
 	_nav.get_ring = Callable(self, "_nav_ring")
 	_nav.on_back = Callable(self, "_cancel")
+	UiScale.scale_screen_root(self)
 
 
-## Controller ring: every map card (disabled ones are skipped), the mode
-## buttons and Back.
+## Controller ring: every compatible map card, the mode buttons and Back.
 func _nav_ring() -> Array:
 	var out: Array = []
-	for id: String in GameMaps.ids():
-		if _buttons.has(id):
-			out.append(_buttons[id])
+	for id_variant: Variant in _buttons.keys():
+		out.append(_buttons[id_variant])
 	out.append_array([_prev_mode_button, _next_mode_button, _back_button])
 	return out
 
@@ -256,12 +259,19 @@ func _build() -> void:
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var center := CenterContainer.new()
+	center.name = "PickerCenter"
 	add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	var panel := MenuStyle.panel(MenuStyle.NAVY_PANEL, Color(0.62, 0.85, 1.0, 0.75), 4, 30)
-	center.add_child(panel)
+	# Panel width is clamped to the viewport (see _clamp_panel_width) so extra
+	# cards scroll inside the strip instead of pushing the panel off screen.
+	_panel = MenuStyle.panel(MenuStyle.NAVY_PANEL, Color(0.62, 0.85, 1.0, 0.75), 4, 30)
+	_panel.name = "PickerPanel"
+	_panel.clip_contents = false
+	center.add_child(_panel)
+	var panel := _panel
+	resized.connect(_clamp_panel_width)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 8)
@@ -269,7 +279,7 @@ func _build() -> void:
 	vbox.add_child(MenuStyle.label("CHOOSE YOUR MAP", 44, MenuStyle.WHITE, Color("1d4fae"), 10, HORIZONTAL_ALIGNMENT_CENTER))
 	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Mod maps with a preview image show it here.", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 
-	# Solo mode selector: Infinite Run, Arena Survival or Tutorial.
+	# Solo mode selector: Infinite Run, Arena Survival, Tutorial or Santa Hunt.
 	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
 	vbox.add_child(mode_panel)
 	var mode_col := VBoxContainer.new()
@@ -280,21 +290,26 @@ func _build() -> void:
 	mode_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	mode_row.add_theme_constant_override("separation", 12)
 	mode_col.add_child(mode_row)
-	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(160.0, 38.0), 18)
+	_prev_mode_button = MenuStyle.button("Prev Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(140.0, 38.0), 18)
 	_prev_mode_button.name = "PrevModeButton"
 	_prev_mode_button.pressed.connect(_cycle_mode.bind(-1))
 	mode_row.add_child(_prev_mode_button)
 	_mode_label = MenuStyle.label("MODE:  INFINITE RUN", 23, MenuStyle.SUNNY, MenuStyle.NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	_mode_label.name = "ModeLabel"
-	_mode_label.custom_minimum_size = Vector2(330.0, 0.0)
+	_mode_label.custom_minimum_size = Vector2(280.0, 0.0)
 	_mode_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mode_row.add_child(_mode_label)
-	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(160.0, 38.0), 18)
+	_next_mode_button = MenuStyle.button("Next Mode", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(140.0, 38.0), 18)
 	_next_mode_button.name = "NextModeButton"
 	_next_mode_button.pressed.connect(_cycle_mode.bind(1))
 	mode_row.add_child(_next_mode_button)
 	_mode_desc = MenuStyle.label("", 15, MenuStyle.SOFT, MenuStyle.NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
 	_mode_desc.name = "ModeDescription"
+	# Long mode descriptions wrap inside the clamped panel instead of forcing
+	# the panel wider than the viewport.
+	_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mode_desc.max_lines_visible = 2
+	_mode_desc.custom_minimum_size = Vector2(0.0, 0.0)
 	mode_col.add_child(_mode_desc)
 
 	# Cards live in a horizontal scroll box so mod maps fit beside built-ins.
@@ -303,7 +318,11 @@ func _build() -> void:
 	_card_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_card_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_card_scroll.custom_minimum_size = Vector2(0.0, CARDS_STRIP_H)
+	_card_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_card_scroll.clip_contents = true
 	_card_scroll.follow_focus = true
+	_card_scroll.get_v_scroll_bar().visible = false
+	_card_scroll.get_h_scroll_bar().modulate = Color(1, 1, 1, 1)
 	vbox.add_child(_card_scroll)
 	_style_scrollbars()
 	# Inner padding keeps the card shadows and rounded corners clear of the
@@ -316,15 +335,12 @@ func _build() -> void:
 	cards_pad.add_theme_constant_override("margin_bottom", 6)
 	cards_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_card_scroll.add_child(cards_pad)
-	var cards := HBoxContainer.new()
-	cards.name = "Cards"
-	cards.alignment = BoxContainer.ALIGNMENT_CENTER
-	cards.add_theme_constant_override("separation", 14)
-	cards_pad.add_child(cards)
-	for id: String in GameMaps.ids():
-		var card := _make_card(id)
-		cards.add_child(card)
-		_buttons[id] = card
+	_cards = HBoxContainer.new()
+	_cards.name = "Cards"
+	_cards.alignment = BoxContainer.ALIGNMENT_CENTER
+	_cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cards.add_theme_constant_override("separation", 14)
+	cards_pad.add_child(_cards)
 
 	var footer := HBoxContainer.new()
 	footer.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -337,6 +353,57 @@ func _build() -> void:
 	vbox.add_child(MenuStyle.label("D-pad: browse  •  A / Enter: start  •  Mode buttons: switch solo mode  •  B / Esc: back", 15, MenuStyle.SOFT, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 	_refresh_mode_row()
 	_refresh_cards()
+
+
+## Clamp the picker panel to the viewport width so a row of compatible maps
+## that grows past the screen stays on screen and scrolls horizontally inside
+## CardScroll. With few cards the panel shrinks toward the card strip (up to
+## its floor width), so it never stretches across a wide screen with one card.
+func _clamp_panel_width() -> void:
+	if _panel == null or not is_instance_valid(_panel):
+		return
+	var vp_w := size.x
+	if vp_w < 16.0 and is_inside_tree():
+		vp_w = get_viewport_rect().size.x
+	if vp_w < 16.0:
+		return
+	var max_w := clampf(vp_w - 48.0, 360.0, 1180.0)
+	var count := GameMaps.maps_for_mode(_selected_mode).size()
+	var natural := 0.0
+	if count > 0:
+		natural = float(count) * CARD_SIZE.x + float(count - 1) * 14.0 + 20.0 + 76.0
+	var floor_w := minf(650.0, max_w)
+	var clamped := clampf(maxf(natural, floor_w), 360.0, max_w)
+	_panel.custom_minimum_size = Vector2(clamped, 0.0)
+	if _card_scroll != null and is_instance_valid(_card_scroll):
+		# Leave room for the panel margins and border so the whole panel stays
+		# at or below the clamped width.
+		_card_scroll.custom_minimum_size = Vector2(maxf(200.0, clamped - 76.0), CARDS_STRIP_H)
+
+
+## Clamp the panel, wait a frame for the layout to settle, clamp again and
+## scroll the selected card into the new, narrower strip.
+func _reflow_cards() -> void:
+	if not is_inside_tree():
+		return
+	_clamp_panel_width()
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	_clamp_panel_width()
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	_reveal_selected()
+
+
+## Scroll strip diagnostics (used by tests and callers that check the clamp).
+func panel_rect() -> Rect2:
+	return _panel.get_global_rect() if _panel != null and is_instance_valid(_panel) else Rect2()
+
+
+func card_scroll_node() -> ScrollContainer:
+	return _card_scroll
 
 
 ## Slim horizontal scrollbar so it does not cover the cards.
@@ -494,62 +561,70 @@ func _refresh_mode_row() -> void:
 		_mode_desc.text = "%s  •  %d map%s ready" % [GameModes.description(_selected_mode), modes.size(), "" if modes.size() == 1 else "s"]
 
 
-## Enable cards that support the selected mode, disable the rest.
+## Rebuild the card strip with only the maps compatible with the selected
+## mode (GameMaps.maps_for_mode). Cards for other modes are not created at all.
 func _refresh_cards() -> void:
-	for id_variant: Variant in _buttons.keys():
-		var id := str(id_variant)
-		var button := _buttons[id] as Button
-		if button == null:
-			continue
-		var ok := GameMaps.supports_mode(id, _selected_mode)
-		button.disabled = not ok
+	if _cards == null or not is_instance_valid(_cards):
+		return
+	var compatible := GameMaps.maps_for_mode(_selected_mode)
+	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	var focus_was_card := focus_owner is Button and _buttons.values().has(focus_owner)
+	for child: Node in _cards.get_children():
+		_cards.remove_child(child)
+		child.queue_free()
+	_buttons.clear()
+	_card_footers.clear()
+	if not compatible.has(_selected):
+		_selected = compatible[0] if not compatible.is_empty() else ""
+	var footer_text := "PLAY %s  »" % GameModes.display_name(_selected_mode).to_upper()
+	for id: String in compatible:
+		var card := _make_card(id)
+		_cards.add_child(card)
+		_buttons[id] = card
 		var footer := _card_footers.get(id) as Label
 		if footer != null:
-			footer.text = ("PLAY %s  »" % GameModes.display_name(_selected_mode).to_upper()) if ok else "NOT AVAILABLE IN THIS MODE"
-			footer.modulate.a = 1.0 if ok else 0.55
-	# If the focused card is now disabled, move focus to an enabled card.
-	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
-	if focus_owner is Button and _buttons.values().has(focus_owner) and (focus_owner as Button).disabled:
+			footer.text = footer_text
+	# If the focused card was rebuilt away, move focus to a compatible card.
+	if (focus_was_card or focus_owner == null) and not compatible.is_empty() and _nav != null:
 		_focus_selected.call_deferred()
-	# Always bring the card that fits the new mode into view. The strip opens
-	# on the left, and a mode can leave only one enabled card far to the right
-	# (Tutorial mode: only the Training Yard card).
-	_reveal_selected.call_deferred()
+	# Wait for the clamped panel to reflow before scrolling the selected card
+	# into view, so a longer/shorter mode row cannot hide a compatible card.
+	_reflow_cards.call_deferred()
 
 
 func _focus_selected() -> void:
 	if not is_inside_tree():
 		return
 	var button := _buttons.get(_selected) as Button
-	if button != null and not button.disabled:
+	if button == null:
+		for id_variant: Variant in _buttons.keys():
+			var candidate := _buttons[str(id_variant)] as Button
+			if candidate != null:
+				_selected = str(id_variant)
+				button = candidate
+				break
+	if button != null:
 		button.grab_focus()
 		return
-	for id_variant: Variant in _buttons.keys():
-		var candidate := _buttons[str(id_variant)] as Button
-		if candidate != null and not candidate.disabled:
-			_selected = str(id_variant)
-			candidate.grab_focus()
-			return
 	if _back_button != null:
 		_back_button.grab_focus()
 
 
-## Scroll the card strip to the selected card. When the selected card is
-## disabled in the current mode, select the first enabled card instead.
+## Scroll the card strip to the selected compatible card.
 func _reveal_selected() -> void:
 	if not is_inside_tree() or _card_scroll == null:
 		return
 	var button := _buttons.get(_selected) as Button
-	if button == null or button.disabled:
-		button = null
+	if button == null:
 		for id_variant: Variant in _buttons.keys():
-			var candidate := _buttons[id_variant] as Button
-			if candidate != null and not candidate.disabled:
+			var candidate := _buttons[str(id_variant)] as Button
+			if candidate != null:
 				_selected = str(id_variant)
 				button = candidate
 				break
 		if button == null:
 			return
+	# Ensure the selected card is scrolled fully into the visible strip.
 	_card_scroll.ensure_control_visible(button)
 
 

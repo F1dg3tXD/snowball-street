@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://y17luudukf5h"]
 
-[ext_resource type="Script" path="res://tools/itch_media.gd" id="1_media"]
+[ext_resource type="Script" uid="uid://24lcjpdrgm77" path="res://tools/itch_media.gd" id="1_media"]
 
-[node name="ItchMedia" type="Node"]
+[node name="ItchMedia" type="Node" unique_id=1535605189]
 script = ExtResource("1_media")

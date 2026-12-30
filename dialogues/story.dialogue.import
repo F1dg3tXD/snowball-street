@@ -1,0 +1,16 @@
+[remap]
+
+importer="dialogue_manager"
+importer_version=18
+type="Resource"
+uid="uid://dgbkj720xyyrq"
+path="res://.godot/imported/story.dialogue-046be37eca153a0d93a287fbf1646310.tres"
+
+[deps]
+
+source_file="res://dialogues/story.dialogue"
+dest_files=["res://.godot/imported/story.dialogue-046be37eca153a0d93a287fbf1646310.tres"]
+
+[params]
+
+defaults=true

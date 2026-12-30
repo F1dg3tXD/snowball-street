@@ -248,6 +248,7 @@ func _spawn_actors() -> void:
 		var entry: Dictionary = replay.players[i]
 		var peer := int(entry.get("peer", 1))
 		var remote := RemotePlayer.new()
+		remote.ragdoll_enabled = false
 		remote.setup(peer, str(entry.get("name", "Player")), int(entry.get("color", i)))
 		remote.target_pos = Vector3.ZERO
 		_actors_root.add_child(remote)
@@ -268,6 +269,7 @@ func _spawn_enemy(enemy_id: int) -> RemotePlayer:
 	if _enemies.has(enemy_id):
 		return _enemies[enemy_id] as RemotePlayer
 	var remote := RemotePlayer.new()
+	remote.ragdoll_enabled = false
 	var palette := 1 + (enemy_id % 4)
 	remote.setup(9000 + enemy_id, "", palette)
 	_actors_root.add_child(remote)

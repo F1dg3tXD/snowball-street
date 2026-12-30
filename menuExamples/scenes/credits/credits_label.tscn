@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://bym1uola8k0s4"]
 
-[ext_resource type="Script" path="res://addons/maaacks_menus_template/base/nodes/labels/credits_label.gd" id="1_1k07p"]
+[ext_resource type="Script" uid="uid://cc2wtqasev7le" path="res://addons/maaacks_menus_template/base/nodes/labels/credits_label.gd" id="1_1k07p"]
 
 [node name="CreditsLabel" type="RichTextLabel" unique_id=525943618]
 anchors_preset = 15
@@ -13,17 +13,23 @@ size_flags_vertical = 5
 bbcode_enabled = true
 text = "[font_size=48]Collaborators[/font_size]
 
-[font_size=32]Role[/font_size]
-Person 1  
-Person 2  
-[url=]Person w/ Link[/url]  
+[font_size=32]Heart model[/font_size]
+F1dg3t — [url=https://linktr.ee/F1dg3t]linktr.ee/F1dg3t[/url]
+The health heart 3D model in `ent/` (`Heart.blend`, `Heart.blend1`,
+`Heart.glb`), made by hand in Blender. The only human-made 3D model in the
+game.
+
+[font_size=32]Game icon[/font_size]
+Meta Muse.ai
+The Snowball Street icon (`icon.svg`) was made with Meta's Muse AI, the same
+tool that made the first HTML prototype of the game.
+
+[font_size=32]Programming[/font_size]
+F1dg3t with Freebuff
+All game code, maps, menus, tests and tools were written by the AI
+(Freebuff) in a chat with F1dg3t, round by round. See `DOCUMENTATION.md`.
 
 [font_size=48]Sourced[/font_size]
-[font_size=32]Asset Type[/font_size]
-[font_size=24]Use Case[/font_size]
-Author: [url=]Name[/url]  
-Source: [url=]Domain : webpage.html[/url]  
-License: [url=]License[/url]
 
 [font_size=24]Godot Engine Logo[/font_size]
 Author: Andrea Calabró  

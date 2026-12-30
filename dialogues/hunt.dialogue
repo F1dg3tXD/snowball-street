@@ -1,0 +1,37 @@
+~ hunt_intro
+Narrator: Snowball Street's charity jar is gone, and the Mall Santa is the one who took it. He is a wanted felon now, and he knows it.
+Narrator: He is not coming out to hand it over. He is hiding somewhere in the neighborhood, behind locked gates and his own hired Mall Cops.
+Narrator: Each district is held by rival kids. Beat the wave in a district and they drop a comically large key. One key opens one gate.
+Narrator: The neighborhood branches after the South Gate. The mall is the likeliest place for a Santa to hide, but he could be in any part of town. Search, clear, unlock!
+Narrator: Some houses are save houses. Look for the chimney smoke and the warm yellow light at the front door. Sleep there and you wake up in that bed if you get knocked out, with every upgrade kept.
+Kid: I have got a key to find, a felon to catch, and a charity jar to bring home. Let's go!
+=> END
+
+~ hunt_gate
+Narrator: The giant key turns with a clunk, and the gate swings open!
+Narrator: Beyond it is a new part of the neighborhood. The rivals there will not hand over their key for free. Clear them out, then choose which gate to open next.
+Kid: One gate down. Now where would a guilty Santa hide?
+=> END
+
+~ hunt_trail
+Narrator: The sliding mall doors hiss open... but the mall grotto is cold and empty. Wrapping paper and boot prints lead back out into the snow.
+Narrator: Santa was here, then he moved on. The trail points to another part of the neighborhood! Read the board above the mall doors and follow the clue.
+Kid: So he is not at the mall this time. Fine by me. I will search every district if I have to.
+=> END
+
+~ hunt_boss
+Narrator: There he is! Cornered at last, the Mall Santa hides behind a wall of Mall Cops. They form up around him with their arms crossed.
+Mall Cop: Mall security! Nobody throws snowballs at our Santa!
+Mall Santa: Ho ho ho! You found my hideout. Clever kid. But a wanted felon does not go down without protection!
+Mall Santa: My Mall Cops take the hit for me. While even one of them is standing, your snowballs barely scratch my coat!
+Kid: Then I will knock out your guards first, and then I will knock some sense into you!
+Narrator: Knock out the Mall Cops to break Santa's guard, then hit Santa at full damage. Clear every cop to win the fight!
+=> END
+
+~ hunt_ending
+Mall Santa: All right! All right! The cops are down, the jar is right here, and my knees are cold. You win!
+Kid: You took money meant for the children's hospital. Why would you do that?
+Mall Santa: A mall grotto does not pay what it used to, and I panicked. I am a felon with a bad plan, not a monster. Tell the hospital I am sorry.
+Narrator: The charity jar is safe. The Mall Cops hand over their badges and Santa is marched back to the South Gate to return every last coin.
+Narrator: Snowball Street can celebrate again. Great work, snow kid!
+=> END
