@@ -378,6 +378,20 @@ func _check_targets() -> void:
 			if _hits_body((node as Node3D).global_position, 0.05, 1.75):
 				_splat(global_position, false)
 				return
+		# Neutral mall shoppers: they ragdoll, get up and then flee or shove the
+		# thrower. They never take hearts and never count as rivals.
+		for node: Node in get_tree().get_nodes_in_group("shoppers"):
+			if not (node is Node3D) or not node.has_method("on_snowball_hit"):
+				continue
+			if node.has_method("is_ragdolled") and bool(node.call("is_ragdolled")):
+				continue
+			if _hits_body((node as Node3D).global_position, 0.05, 1.85):
+				var src := global_position - direction * 2.0
+				if target_player != null and is_instance_valid(target_player):
+					src = target_player.global_position
+				node.call("on_snowball_hit", direction, src)
+				_splat(global_position, false)
+				return
 		# The tutorial training dummy takes every hit and never goes down.
 		for node: Node in get_tree().get_nodes_in_group(TrainingDummy.GROUP):
 			var dummy := node as TrainingDummy

@@ -420,17 +420,18 @@ static func modes_for_map(id: String) -> Array[String]:
 	var declared: Array = get_map(id).get("types", [])
 	var features := features_of(id)
 	for mode_id: String in GameModes.KNOWN:
-		if mode_id == GameModes.COOP:
+		if mode_id == GameModes.COOP or mode_id == GameModes.DUNGEON:
 			continue
 		if not declared.has(mode_id):
 			continue
 		if GameModes.supported_by_features(mode_id, features):
 			out.append(mode_id)
-	# Santa Hunt (the merged story mode, solo or co-op) builds its own
-	# neighborhood, so any installed map can host it (the map's arena scene is
-	# not loaded).
+	# Santa Hunt and Infinite Dungeon build their own neighborhood, so any
+	# installed map can host them (the map's arena scene is not loaded).
 	if GameModes.supported_by_features(GameModes.COOP, features):
 		out.append(GameModes.COOP)
+	if GameModes.supported_by_features(GameModes.DUNGEON, features):
+		out.append(GameModes.DUNGEON)
 	return out
 
 

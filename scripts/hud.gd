@@ -63,6 +63,10 @@ var _menu_button: Button
 var _result_nav: MenuInput
 var _result_note: Label
 var _gameover_tip: Label
+var _minimap: Minimap
+var _leaderboard_box: VBoxContainer
+var _leaderboard_title: Label
+var _leaderboard_rows: VBoxContainer
 var _banner_tween: Tween
 var _toast_tween: Tween
 var _t := 0.0
@@ -95,6 +99,7 @@ func _ready() -> void:
 	_build_gameover_overlay()
 	_build_scoreboard()
 	_build_help_panel()
+	_build_minimap()
 	_shield_label = _label("", 12, ICE_BLUE, NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
 	_root.add_child(_shield_label)
 	_shield_label.anchor_left = 0.5
@@ -430,6 +435,17 @@ func _build_gameover_overlay() -> void:
 	_final_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_final_details.custom_minimum_size = Vector2(560.0, 0.0)
 	vbox.add_child(_final_details)
+	_leaderboard_box = VBoxContainer.new()
+	_leaderboard_box.name = "LeaderboardBox"
+	_leaderboard_box.add_theme_constant_override("separation", 1)
+	_leaderboard_box.visible = false
+	vbox.add_child(_leaderboard_box)
+	_leaderboard_title = _label("HIGH SCORES", 14, ICE_BLUE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
+	_leaderboard_box.add_child(_leaderboard_title)
+	_leaderboard_rows = VBoxContainer.new()
+	_leaderboard_rows.name = "LeaderboardRows"
+	_leaderboard_rows.add_theme_constant_override("separation", 0)
+	_leaderboard_box.add_child(_leaderboard_rows)
 	_gameover_prompt = _label("PRESS START TO PLAY AGAIN", 21, SUNNY, NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	vbox.add_child(_gameover_prompt)
 	# Result buttons: shown on every end state (game over, tutorial complete,
@@ -464,6 +480,73 @@ func _build_gameover_overlay() -> void:
 	_result_nav.name = "ResultNav"
 	_gameover_overlay.add_child(_result_nav)
 	_result_nav.get_ring = Callable(self, "_result_ring")
+
+
+## Mini-map widget (top-right). Main shows it for the generated neighborhood
+## modes (Santa Hunt and Infinite Dungeon) and feeds it cell states.
+func _build_minimap() -> void:
+	_minimap = Minimap.new()
+	_minimap.name = "Minimap"
+	_root.add_child(_minimap)
+	_minimap.anchor_left = 1.0
+	_minimap.anchor_top = 0.0
+	_minimap.anchor_right = 1.0
+	_minimap.anchor_bottom = 0.0
+	_minimap.offset_left = -206.0
+	_minimap.offset_right = -16.0
+	_minimap.offset_top = 14.0
+	_minimap.offset_bottom = 202.0
+	_minimap.visible = false
+
+
+func set_minimap_visible(value: bool) -> void:
+	if _minimap != null and is_instance_valid(_minimap):
+		_minimap.visible = value
+		if not value:
+			_minimap.clear()
+
+
+func minimap_node() -> Minimap:
+	return _minimap
+
+
+func update_minimap(revealed: Dictionary, completed: Dictionary, danger: Dictionary, player_cell: Vector2i, player_yaw: float = 0.0, labels: Dictionary = {}) -> void:
+	if _minimap != null and is_instance_valid(_minimap) and _minimap.visible:
+		_minimap.set_state(revealed, completed, danger, player_cell, player_yaw, labels)
+
+
+## Hide the leaderboard table on the result screen (non-dungeon modes).
+func set_leaderboard_visible(value: bool) -> void:
+	if _leaderboard_box != null and is_instance_valid(_leaderboard_box):
+		_leaderboard_box.visible = value
+
+
+## Fill the result-screen leaderboard with saved entries (best first) and
+## highlight the run that just finished (rank 0 is the best score).
+func show_leaderboard(entries: Array[Dictionary], highlight_rank: int = -1) -> void:
+	if _leaderboard_box == null or not is_instance_valid(_leaderboard_box) or _leaderboard_rows == null:
+		return
+	for child: Node in _leaderboard_rows.get_children():
+		_leaderboard_rows.remove_child(child)
+		child.queue_free()
+	if highlight_rank == 0:
+		_leaderboard_title.text = "NEW HIGH SCORE!"
+		_leaderboard_title.add_theme_color_override("font_color", SUNNY)
+	else:
+		_leaderboard_title.text = "HIGH SCORES"
+		_leaderboard_title.add_theme_color_override("font_color", ICE_BLUE)
+	var shown := mini(5, entries.size())
+	for i in shown:
+		var e: Dictionary = entries[i]
+		var color := SUNNY if i == highlight_rank else WHITE
+		var row := _label("#%d  %-10s  %05d  WAVE %d" % [i + 1, str(e.get("name", "Snow Kid")).to_upper(), int(e.get("score", 0)), int(e.get("wave", 1))], 15, color, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
+		_leaderboard_rows.add_child(row)
+	if highlight_rank >= shown:
+		var mine: Dictionary = entries[highlight_rank] if highlight_rank < entries.size() else {}
+		_leaderboard_rows.add_child(_label("YOUR RUN: #%d  %05d  WAVE %d" % [highlight_rank + 1, int(mine.get("score", 0)), int(mine.get("wave", 1))], 15, SUNNY, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER))
+	elif highlight_rank < 0 and entries.is_empty():
+		_leaderboard_rows.add_child(_label("NO SCORES YET  •  BE THE FIRST", 15, Color("b9d7f5"), NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER))
+	_leaderboard_box.visible = true
 
 
 func _build_scoreboard() -> void:
@@ -754,6 +837,7 @@ func clear_tutorial_step() -> void:
 
 func show_playing() -> void:
 	_gameover_overlay.visible = false
+	set_leaderboard_visible(false)
 	clear_tutorial_step()
 	_help_panel.visible = false
 	_status_panel.visible = true
@@ -790,6 +874,7 @@ func set_result_note(text: String) -> void:
 ## details_override replaces the "DISTANCE x m  •  KNOCKOUTS n" line (arena).
 func show_game_over(score: int, kos: int, distance: float, details_override: String = "", note: String = "") -> void:
 	_gameover_overlay.visible = true
+	set_leaderboard_visible(false)
 	clear_tutorial_step()
 	_status_panel.visible = false
 	_homing_panel.visible = false
@@ -818,6 +903,7 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 ## FINAL SCORE caption and number.
 func show_match_over(title: String, detail: String, score_value: int = -1, win: bool = false, note: String = "", show_score: bool = true) -> void:
 	_gameover_overlay.visible = true
+	set_leaderboard_visible(false)
 	clear_tutorial_step()
 	_status_panel.visible = false
 	_homing_panel.visible = false

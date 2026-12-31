@@ -86,8 +86,11 @@ var is_team_mode := false
 ## Santa Hunt mode (multiplayer co-op or solo), generated neighborhood, mall Santa.
 var is_coop := false
 ## True in solo Santa Hunt (Santa Hunt without multiplayer): the run also runs
-## the full StoryDirector story (witnesses, clues, confrontation, ending).
+## the full StoryDirector story (optional clues, confrontation, ending).
 var is_story := false
+## True in the solo Infinite Dungeon mode: one life, endless waves on the
+## generated Santa Hunt neighborhood, high score leaderboard.
+var is_dungeon := false
 var neighborhood: Neighborhood = null
 var santa: SantaBoss = null
 var upgrade_overlay: UpgradeOverlay = null
@@ -100,6 +103,7 @@ var player: Player
 var world: StreetWorld = null
 var arena: Node3D = null
 var audio: GameAudio
+var music: DynamicMusic = null
 var camera: FollowCamera
 var hud: GameHUD
 var pause_menu: PauseMenu
@@ -230,6 +234,25 @@ var _day_night: DayNightSky = null
 ## True while the A press that skipped the solo respawn countdown is held, so
 ## it cannot also open a gate or start a story talk on respawn.
 var _a_swallowed_until_release := false
+# Global wave counter for Santa Hunt and Infinite Dungeon: it counts every
+# wave in the run, not a per-district wave number.
+var _hunt_global_wave := 0
+# Infinite Dungeon wave pacing.
+var _dungeon_break := 0.0
+var _dungeon_wave_spawned := 0
+var _dungeon_wave_active := false
+var _dungeon_spawn_timer := 0.0
+var _dungeon_started := false
+var _dungeon_leaderboard_rank := -1
+# Mini-map state (13 x 13 cells): revealed = visited, completed = cleared
+# cells (green), danger = cell where the kid died with rivals still standing.
+var _minimap_revealed: Dictionary = {}
+var _minimap_completed: Dictionary = {}
+var _minimap_danger: Dictionary = {}
+var _minimap_timer := 0.0
+var _minimap_last_district := ""
+# Last dynamic music state sent to DynamicMusic.
+var _music_state := ""
 
 @onready var _camera_node: FollowCamera = $MainCamera
 @onready var _world_root: Node3D = $World
@@ -263,10 +286,12 @@ func _ready() -> void:
 		my_peer_id = 1
 	_resolve_mode(game)
 	is_tutorial = not is_multiplayer and game_mode == GameModes.TUTORIAL
+	# Arena scene solo runs: the tutorial and the mods-menu mod map sandbox.
 	is_arena = not is_multiplayer and (game_mode == GameModes.ARENA or is_tutorial)
 	is_team_mode = GameModes.is_team_mode(game_mode)
 	is_coop = game_mode == GameModes.COOP
 	is_story = is_coop and not is_multiplayer
+	is_dungeon = not is_multiplayer and game_mode == GameModes.DUNGEON
 
 	_setup_environment()
 	_create_snow_emitter()
@@ -274,6 +299,11 @@ func _ready() -> void:
 	audio = GameAudio.new()
 	audio.name = "GameAudio"
 	add_child(audio)
+	# Dynamic music: an AudioStreamInteractive swaps between explore, combat
+	# and boss clips as the fight starts and ends.
+	music = DynamicMusic.new()
+	music.name = "DynamicMusic"
+	add_child(music)
 
 	# Pause menu (Start).
 	pause_menu = PauseMenu.new()
@@ -291,10 +321,10 @@ func _ready() -> void:
 
 	if _uses_arena_scene():
 		_load_arena_scene()
-	elif is_coop:
+	elif is_coop or is_dungeon:
 		# The host's seed makes every peer build the same neighborhood. Clients
 		# start on a placeholder and rebuild as soon as the seed arrives. Solo
-		# Santa Hunt rolls a fresh local seed for every run.
+		# Santa Hunt and Infinite Dungeon roll a fresh local seed for every run.
 		if my_peer_id == 1:
 			_coop_seed = absi(_rng.randi()) % 900000 + 1
 			_coop_seed_ready = true
@@ -326,14 +356,14 @@ func _ready() -> void:
 	# The neighborhood was built before the player existed in _ready(), so wire
 	# the floor provider here too: without it the kid cannot stand on mall
 	# floors, stairs or the escalator on the first run.
-	if is_coop and neighborhood != null and is_instance_valid(neighborhood):
+	if (is_coop or is_dungeon) and neighborhood != null and is_instance_valid(neighborhood):
 		player.surface_provider = Callable(neighborhood, "surface_height_at")
 	# Solo and multiplayer both use the over-the-shoulder aim camera.
 	player.aim_camera = camera
 	# Solo Infinite/Arena/Tutorial: hits grant brief invulnerability.
 	# Multiplayer and Santa Hunt (solo or co-op): only respawn (spawn
 	# protection) is invulnerable.
-	player.hit_grants_invuln = not is_multiplayer and not is_coop
+	player.hit_grants_invuln = not is_multiplayer and not is_coop and not is_dungeon
 	player.set_active(true)
 	player.throw_requested.connect(_on_player_throw)
 	player.aiming_changed.connect(_on_player_aiming_changed)
@@ -350,7 +380,7 @@ func _ready() -> void:
 	camera.set_aiming(false, player.facing)
 	if is_arena:
 		_place_player_in_arena()
-	elif is_coop and not is_multiplayer:
+	elif (is_coop or is_dungeon) and not is_multiplayer:
 		_setup_solo_coop_record()
 	else:
 		camera.snap_to(player.global_position)
@@ -366,6 +396,8 @@ func _ready() -> void:
 		mode_title = GameModes.short_name(game_mode)
 	if is_coop:
 		mode_title = "CO-OP SANTA HUNT" if is_multiplayer else "SANTA HUNT"
+	if is_dungeon:
+		mode_title = "INFINITE DUNGEON"
 	hud.set_mode(is_multiplayer, _match_map_label(), 1, mode_title)
 	hud.set_hearts(player.hearts, player.max_hearts)
 	hud.set_wave(1)
@@ -388,6 +420,8 @@ func _ready() -> void:
 			_begin_tutorial()
 		elif is_coop:
 			_setup_solo_coop()
+		elif is_dungeon:
+			_setup_dungeon()
 		else:
 			hud.show_wave_banner(1)
 	# Touch controls only on mobile / touchscreen web builds, only while playing.
@@ -415,8 +449,8 @@ func _resolve_mode(game: Node) -> void:
 	else:
 		game_mode = GameModes.normalize(requested, false)
 		if not GameMaps.supports_mode(map_id, game_mode):
-			game_mode = GameModes.ARENA
-			for candidate: String in [GameModes.INFINITE, GameModes.ARENA, GameModes.TUTORIAL, GameModes.COOP]:
+			game_mode = GameModes.DUNGEON
+			for candidate: String in [GameModes.TUTORIAL, GameModes.DUNGEON, GameModes.INFINITE, GameModes.COOP, GameModes.ARENA]:
 				if GameMaps.supports_mode(map_id, candidate):
 					game_mode = candidate
 					break
@@ -425,7 +459,7 @@ func _resolve_mode(game: Node) -> void:
 ## Multiplayer, solo Arena Survival and the Tutorial play on the map's arena
 ## scene. Only solo Infinite Run uses the streamed street.
 func _uses_arena_scene() -> bool:
-	if game_mode == GameModes.COOP:
+	if game_mode == GameModes.COOP or game_mode == GameModes.DUNGEON:
 		return false
 	return is_multiplayer or game_mode == GameModes.ARENA or game_mode == GameModes.TUTORIAL
 
@@ -433,7 +467,7 @@ func _uses_arena_scene() -> bool:
 ## Name shown on the HUD map chip. Co-op has no map scene: it builds its own
 ## neighborhood, so it always plays on Snowball Street.
 func _match_map_label() -> String:
-	if is_coop:
+	if is_coop or is_dungeon:
 		return "Snowball Street"
 	return GameMaps.display_name(map_id)
 
@@ -513,6 +547,18 @@ func _reset_run_values() -> void:
 	_coop_win_sent = false
 	_coop_ended = false
 	_keys = 0
+	_hunt_global_wave = 0
+	_dungeon_break = 0.0
+	_dungeon_wave_spawned = 0
+	_dungeon_wave_active = false
+	_dungeon_started = false
+	_dungeon_leaderboard_rank = -1
+	_minimap_revealed.clear()
+	_minimap_completed.clear()
+	_minimap_danger.clear()
+	_minimap_timer = 0.0
+	_minimap_last_district = ""
+	_music_state = ""
 	_district_state.clear()
 	_active_district = "a0"
 	_hideout_revealed = false
@@ -607,11 +653,17 @@ func _process(delta: float) -> void:
 			_update_playing(delta)
 		if is_coop and player != null and not downed and not get_tree().paused:
 			_update_save_checkpoint()
-		if is_coop and player != null:
+		if (is_coop or is_dungeon) and player != null:
 			_update_roof_reveal()
 
 	if state == GameState.PLAYING and player != null:
 		hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
+	if is_coop or is_dungeon:
+		_minimap_timer -= delta
+		if _minimap_timer <= 0.0:
+			_minimap_timer = 0.08
+			_update_minimap()
+	_update_music()
 
 	_update_replay_recording(delta)
 	_update_potg_flow(delta)
@@ -675,6 +727,48 @@ func _load_arena_scene() -> void:
 		var prop := node as PhysicsProp
 		if prop != null and prop.is_inside_tree() and not prop.broken.is_connected(_on_prop_broken):
 			prop.broken.connect(_on_prop_broken)
+	_build_arena_lived_in_decor()
+
+
+## Static-map dressing: non-colliding benches, snowmen, planters and lamp
+## posts in the four corners so street, park and plaza maps feel lived-in.
+func _build_arena_lived_in_decor() -> void:
+	if arena == null or not is_instance_valid(arena) or is_tutorial:
+		return
+	if arena.get_node_or_null("LivedInDecor") != null:
+		return
+	var decor := Node3D.new()
+	decor.name = "LivedInDecor"
+	arena.add_child(decor)
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			var corner := Vector3(sx * 17.2, 0.0, sz * 17.2)
+			var yaw := atan2(-sx, -sz)
+			var bench := Node3D.new()
+			bench.name = "DecorBench"
+			bench.position = corner
+			bench.rotation.y = yaw + PI
+			decor.add_child(bench)
+			GameVisuals.box(bench, Vector3(2.2, 0.12, 0.55), Vector3(0.0, 0.46, 0.0), Color("8c6a4f"), Vector3.ZERO, "BenchSeat")
+			GameVisuals.box(bench, Vector3(2.2, 0.5, 0.1), Vector3(0.0, 0.78, 0.3), Color("8c6a4f"), Vector3.ZERO, "BenchBack")
+			GameVisuals.box(bench, Vector3(0.12, 0.46, 0.5), Vector3(-0.9, 0.23, 0.0), Color("4a3728"), Vector3.ZERO, "BenchLeg")
+			GameVisuals.box(bench, Vector3(0.12, 0.46, 0.5), Vector3(0.9, 0.23, 0.0), Color("4a3728"), Vector3.ZERO, "BenchLeg")
+			var snow_center := corner + Vector3(-sx * 2.4, 0.0, -sz * 1.2)
+			GameVisuals.sphere(decor, 0.55, snow_center + Vector3(0.0, 0.55, 0.0), Color("f8fafc"), Vector3.ONE, "DecorSnowman")
+			GameVisuals.sphere(decor, 0.38, snow_center + Vector3(0.0, 1.25, 0.0), Color("f8fafc"), Vector3.ONE, "DecorSnowman")
+			GameVisuals.sphere(decor, 0.22, snow_center + Vector3(0.0, 1.78, 0.0), Color("fff7ed"), Vector3.ONE, "DecorSnowman")
+			GameVisuals.box(decor, Vector3(0.18, 0.08, 0.3), snow_center + Vector3(0.0, 1.72, 0.24), Color("f97316"), Vector3.ZERO, "SnowmanNose")
+			var planter := corner + Vector3(-sx * 1.4, 0.0, sz * 0.9)
+			GameVisuals.box(decor, Vector3(1.2, 0.5, 1.2), planter + Vector3(0.0, 0.25, 0.0), Color("5b4636"), Vector3.ZERO, "DecorPlanter")
+			GameVisuals.sphere(decor, 0.45, planter + Vector3(0.0, 0.82, 0.0), Color("166534"), Vector3.ONE, "DecorPlanterBush")
+			GameVisuals.box(decor, Vector3(0.12, 3.4, 0.12), corner + Vector3(sx * -0.6, 1.7, -sz * 1.6), Color("1f2937"), Vector3.ZERO, "DecorLampPost")
+			var lamp := OmniLight3D.new()
+			lamp.name = "DecorLampGlow"
+			lamp.light_color = Color("ffd166")
+			lamp.light_energy = 1.4
+			lamp.omni_range = 7.0
+			lamp.position = corner + Vector3(sx * -0.6, 3.4, -sz * 1.6)
+			decor.add_child(lamp)
 
 
 func _collect_map_entities() -> void:
@@ -899,13 +993,13 @@ func _start_new_game() -> void:
 	snowballs.clear()
 	player.reset_state()
 	player.reset_upgrades()
-	if not is_coop:
+	if not is_coop and not is_dungeon:
 		player.surface_provider = Callable()
 	if _uses_arena_scene():
 		_load_arena_scene()
 		_place_player_in_arena()
-	elif is_coop:
-		# Every solo Santa Hunt run rolls a fresh neighborhood seed.
+	elif is_coop or is_dungeon:
+		# Every solo Santa Hunt / Infinite Dungeon run rolls a fresh seed.
 		_coop_seed = absi(_rng.randi()) % 900000 + 1
 		_coop_seed_ready = true
 		_setup_neighborhood(_coop_seed)
@@ -937,6 +1031,8 @@ func _start_new_game() -> void:
 		_begin_tutorial()
 	elif is_coop:
 		_setup_solo_coop()
+	elif is_dungeon:
+		_setup_dungeon()
 	else:
 		hud.show_wave_banner(1)
 	_begin_replay_recording()
@@ -962,14 +1058,24 @@ func _trigger_game_over() -> void:
 	if not _freeze_solo_run():
 		return
 	var details := ""
-	if is_arena:
+	if is_dungeon:
+		score = _dungeon_score()
+		details = "WAVE %d  •  KNOCKOUTS %d  •  %d s SURVIVED  •  1 LIFE" % [wave, kos, int(run_time)]
+	elif is_arena:
 		details = "TIME %d s  •  KNOCKOUTS %d  •  WAVE %d" % [int(run_time), kos, wave]
 	elif is_story:
 		details = "THE STOLEN CHARITY FUND  •  MALL SANTA STILL AT LARGE"
-	audio.play("game_over")
 	# Solo runs never record a replay and have no Play of the Game recap: the
 	# result screen is the end state, and Start plays again right away.
 	hud.show_game_over(score, kos, int(distance), details)
+	if is_dungeon:
+		var player_name := Game.username if _session() != null else "Snow Kid"
+		_dungeon_leaderboard_rank = Leaderboard.submit(player_name, score, wave, kos, int(run_time))
+		var entries := Leaderboard.load_entries()
+		hud.show_leaderboard(entries, _dungeon_leaderboard_rank)
+		audio.play("highscore" if _dungeon_leaderboard_rank == 0 else "game_over")
+		return
+	audio.play("game_over")
 
 
 ## Tutorial finished: same result screen as a solo game over so Start plays the
@@ -1001,6 +1107,9 @@ func _clear_transient_actors() -> void:
 func _update_playing(delta: float) -> void:
 	if is_coop:
 		_update_solo_coop(delta)
+		return
+	if is_dungeon:
+		_update_dungeon(delta)
 		return
 	if not player.active:
 		return
@@ -1141,6 +1250,8 @@ func _on_upgrade_chosen(id: String) -> void:
 	hud.set_hearts(player.hearts, player.max_hearts)
 	hud.set_homing(player.homing_cooldown, player.homing_cooldown_total(), player.homing_cooldown <= 0.0)
 	_wave_break = 0.9
+	if is_dungeon:
+		_dungeon_break = 0.9
 	audio.play("heart", 1.1)
 	hud.show_toast("UPGRADE: %s" % Upgrades.card_name(id), 1.9)
 
@@ -1518,7 +1629,7 @@ func _update_money_pickups() -> void:
 		hud.set_money(_money)
 		if collector == my_peer_id:
 			hud.show_toast("MONEY  +$%d" % value, 1.2)
-			audio.play("heart", 1.35)
+			audio.play("coin", 1.0)
 		if is_multiplayer and my_peer_id == 1:
 			_coop_broadcast_state()
 
@@ -1766,7 +1877,13 @@ func _on_player_hit(hearts_left: int) -> void:
 	audio.play("hit")
 	if is_multiplayer or is_coop:
 		if hearts_left <= 0:
+			_mark_minimap_death()
 			_on_local_down()
+		return
+	if is_dungeon:
+		if hearts_left <= 0:
+			_mark_minimap_death()
+			_trigger_game_over()
 		return
 	if hearts_left <= 0:
 		_trigger_game_over()
@@ -1780,7 +1897,10 @@ func _on_enemy_defeated(enemy: Enemy, pos: Vector3) -> void:
 	if is_multiplayer or state != GameState.PLAYING:
 		return
 	kos += 1
-	if is_tutorial:
+	if is_dungeon:
+		score = _dungeon_score()
+		hud.set_score(score, kos, 0.0, _dungeon_info())
+	elif is_tutorial:
 		score = kos * 100
 		hud.set_score(score, kos, 0.0, _arena_info())
 	elif is_arena:
@@ -1840,6 +1960,307 @@ func _spawn_puff(pos: Vector3, color: Color = Color("f6faff")) -> void:
 				if node is Node:
 					(node as Node).queue_free()
 		)
+
+
+# -- Infinite Dungeon ----------------------------------------------------------
+
+## Start (or restart) a solo Infinite Dungeon run on the generated Santa Hunt
+## neighborhood. One life: the kid never respawns; zero hearts ends the run,
+## the score goes to the local leaderboard and the result screen shows it.
+func _setup_dungeon() -> void:
+	if is_multiplayer:
+		return
+	hud.set_mode(false, _match_map_label(), 1, "INFINITE DUNGEON")
+	hud.set_hearts(player.hearts, player.max_hearts)
+	hud.set_wave(1)
+	hud.set_score(0, 0, 0.0, _dungeon_info())
+	hud.set_leaderboard_visible(false)
+	hud.set_minimap_visible(true)
+	# The whole neighborhood is the arena: open every gate so the kid can roam.
+	if neighborhood != null and is_instance_valid(neighborhood):
+		for gate: Gate in neighborhood.gates():
+			if gate != null and is_instance_valid(gate) and not gate.is_open:
+				gate.open(false)
+	_hunt_global_wave = 0
+	wave = 1
+	_dungeon_wave_spawned = 0
+	_dungeon_break = 0.8
+	_dungeon_wave_active = false
+	_dungeon_spawn_timer = 0.0
+	_dungeon_started = false
+	_dungeon_leaderboard_rank = -1
+	_wire_traffic_audio()
+	_update_minimap()
+	audio.play("dungeon_start")
+	hud.show_toast("INFINITE DUNGEON  •  ONE LIFE  •  SURVIVE FOR THE HIGH SCORE", 3.0)
+
+
+func _dungeon_info() -> String:
+	return "WAVE %d  •  %d s  •  KO %d" % [wave, int(run_time), kos]
+
+
+func _dungeon_score() -> int:
+	return kos * 100 + int(run_time) * 2 + maxi(0, wave - 1) * 25
+
+
+func _dungeon_wave_size() -> int:
+	return mini(ARENA_ENEMY_CAP, 2 + wave)
+
+
+## One frame of Infinite Dungeon. Unlike the streamed street there is no
+## finish line: every cleared wave starts a bigger one after an upgrade pick.
+func _update_dungeon(delta: float) -> void:
+	if match_over or get_tree().paused or upgrade_overlay.is_open():
+		return
+	if not player.active:
+		return
+	run_time += delta
+	score = _dungeon_score()
+	_update_money_pickups()
+	_cleanup_actors()
+	if _upgrade_pick_pending:
+		hud.set_score(score, kos, 0.0, _dungeon_info())
+		return
+	if _dungeon_break > 0.0:
+		_dungeon_break = maxf(0.0, _dungeon_break - delta)
+		hud.set_score(score, kos, 0.0, _dungeon_info())
+		if _dungeon_break <= 0.0:
+			if not _dungeon_started:
+				_dungeon_started = true
+				_begin_dungeon_wave(1)
+			else:
+				_begin_dungeon_wave(wave + 1)
+		return
+	var living := 0
+	for enemy: Enemy in enemies:
+		if is_instance_valid(enemy) and not enemy.is_knocked_out():
+			living += 1
+	if _dungeon_wave_active and _dungeon_wave_spawned >= _dungeon_wave_size() and living == 0:
+		_dungeon_wave_active = false
+		# The wave was cleared in the kid's current cell: mark it green and
+		# clear any red death mark there.
+		if neighborhood != null and is_instance_valid(neighborhood) and player != null:
+			var c := neighborhood.cell_of(player.global_position)
+			_minimap_completed[c] = true
+			_minimap_danger.erase(c)
+		_offer_wave_upgrade()
+		return
+	if _dungeon_wave_active and _dungeon_wave_spawned < _dungeon_wave_size():
+		_dungeon_spawn_timer -= delta
+		if _dungeon_spawn_timer <= 0.0:
+			if _spawn_dungeon_enemy():
+				_dungeon_wave_spawned += 1
+			_dungeon_spawn_timer = 0.35
+	hud.set_score(score, kos, 0.0, _dungeon_info())
+
+
+func _begin_dungeon_wave(wave_number: int) -> void:
+	wave = wave_number
+	_hunt_global_wave = wave_number
+	_dungeon_wave_spawned = 0
+	_dungeon_wave_active = true
+	_dungeon_spawn_timer = 0.6
+	hud.set_wave(wave)
+	hud.set_score(score, kos, 0.0, _dungeon_info())
+	hud.show_wave_banner(wave)
+	audio.play("wave", 1.0)
+
+
+## Rival spawn on the generated neighborhood: a free wave slot of the kid's
+## district at least 4 m away, else a clear spot on the street around the kid.
+func _spawn_dungeon_enemy() -> bool:
+	if player == null or neighborhood == null or not is_instance_valid(neighborhood):
+		return false
+	var anchor := Vector3.ZERO
+	var found := false
+	var district := neighborhood.district_of(player.global_position)
+	if district != "" and district != "mall":
+		var candidates: Array[Vector3] = []
+		for p: Vector3 in neighborhood.wave_slots(district):
+			var d := Vector2(p.x - player.global_position.x, p.z - player.global_position.z).length()
+			if d >= 4.0 and d <= 22.0:
+				candidates.append(p)
+		if not candidates.is_empty():
+			anchor = candidates[_rng.randi() % candidates.size()]
+			found = true
+	if not found:
+		for attempt in 24:
+			var angle := _rng.randf_range(0.0, TAU)
+			var radius := _rng.randf_range(7.0, 14.0)
+			var pos := Vector3(player.global_position.x + cos(angle) * radius, 0.0, player.global_position.z + sin(angle) * radius)
+			if not neighborhood.is_inside(pos):
+				continue
+			if neighborhood.district_of(pos) != "" and neighborhood.district_of(pos) == district:
+				continue
+			if _enemy_spot_free(pos):
+				anchor = pos
+				found = true
+				break
+	if not found:
+		anchor = player.global_position + Vector3(4.5, 0.0, -4.5)
+		anchor.x = clampf(anchor.x, neighborhood.world_bounds().position.x + 3.0, neighborhood.world_bounds().end.x - 3.0)
+		anchor.z = clampf(anchor.z, neighborhood.world_bounds().position.y + 3.0, neighborhood.world_bounds().end.y - 3.0)
+		if neighborhood.district_of(anchor) == "mall":
+			anchor = neighborhood.district_center("a0")
+	anchor.y = 0.0
+	_coop_spawn_enemy(wave, anchor, "")
+	var spawned: Enemy = enemies[enemies.size() - 1] if not enemies.is_empty() else null
+	if spawned != null and is_instance_valid(spawned):
+		spawned.floor_y = 0.0
+		spawned.lane_bounds = false
+		spawned.throw_interval_scale = 1.35
+	return true
+
+
+# -- Dynamic music, traffic honks and mini-map -------------------------------
+
+func _update_music() -> void:
+	if music == null or not is_instance_valid(music):
+		return
+	var want := "explore"
+	if is_coop and (_coop_phase == "boss" or (santa != null and is_instance_valid(santa) and santa.active)):
+		want = "boss"
+	elif is_coop and _coop_phase == "wave" and not _hunt_wave_pending:
+		want = "combat"
+	elif is_dungeon and _dungeon_wave_active:
+		want = "combat"
+	elif state == GameState.PLAYING and not get_tree().paused:
+		for enemy: Enemy in enemies:
+			if is_instance_valid(enemy) and not enemy.is_knocked_out():
+				want = "combat"
+				break
+	if want != _music_state:
+		_music_state = want
+		music.set_state(want)
+
+
+func _wire_traffic_audio() -> void:
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return
+	for car: TrafficCar in neighborhood.traffic_cars():
+		if car != null and is_instance_valid(car) and not car.victim_hit.is_connected(_on_traffic_victim_hit):
+			car.victim_hit.connect(_on_traffic_victim_hit)
+	_wire_shopper_audio()
+
+
+func _on_traffic_victim_hit(kind: String) -> void:
+	if audio != null:
+		audio.play("honk", 1.06 if kind == "player" else 0.92)
+
+
+func _wire_shopper_audio() -> void:
+	var mall := _mall_complex()
+	if mall == null:
+		return
+	for shopper: MallShopper in mall.shoppers():
+		if shopper == null or not is_instance_valid(shopper):
+			continue
+		if not shopper.reacted.is_connected(_on_shopper_reacted):
+			shopper.reacted.connect(_on_shopper_reacted)
+		if not shopper.pushed_player.is_connected(_on_shopper_pushed):
+			shopper.pushed_player.connect(_on_shopper_pushed)
+		if not shopper.fled.is_connected(_on_shopper_fled):
+			shopper.fled.connect(_on_shopper_fled)
+
+
+func _on_shopper_reacted(_shopper: MallShopper) -> void:
+	if audio != null:
+		audio.play("splat", 1.1)
+		audio.play("shopper_gasp", 1.0 + _rng.randf_range(-0.08, 0.12))
+
+
+func _on_shopper_pushed(_shopper: MallShopper) -> void:
+	if audio != null:
+		audio.play("push", 1.0)
+		audio.play("shopper_grunt", 0.95)
+
+
+func _on_shopper_fled(_shopper: MallShopper) -> void:
+	if audio != null:
+		audio.play("shopper_scream", 1.05)
+
+
+## Rebuild the 13 x 13 mini-map state: visited cells are revealed, cleared
+## districts are green, and a cell where the kid died with rivals still nearby
+## stays red until it is cleared.
+func _update_minimap() -> void:
+	if hud == null or (not is_coop and not is_dungeon):
+		return
+	if neighborhood == null or not is_instance_valid(neighborhood) or player == null:
+		return
+	var cell := neighborhood.cell_of(player.global_position)
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var c := Vector2i(cell.x + dx, cell.y + dz)
+			if c.x >= 0 and c.x < 13 and c.y >= 0 and c.y < 13:
+				_minimap_revealed[c] = true
+	var completed: Dictionary = {}
+	for id: String in neighborhood.hunt_districts():
+		if str(_district_state.get(id, "")) == "cleared":
+			for c2: Vector2i in neighborhood.district_cells(id):
+				completed[c2] = true
+	if str(_district_state.get("mall", "")) == "cleared":
+		for c3: Vector2i in neighborhood.district_cells("mall"):
+			completed[c3] = true
+	for c4_variant: Variant in _minimap_completed.keys():
+		completed[c4_variant] = true
+	for id2_variant: Variant in _district_state.keys():
+		if str(_district_state[id2_variant]) == "cleared":
+			for c5: Vector2i in neighborhood.district_cells(str(id2_variant)):
+				_minimap_danger.erase(c5)
+	for c6_variant: Variant in completed.keys():
+		_minimap_danger.erase(c6_variant)
+	# A red death cell stays red only while rivals are still near it.
+	for c7_variant: Variant in _minimap_danger.keys():
+		if not (c7_variant is Vector2i):
+			continue
+		var danger_cell: Vector2i = c7_variant
+		var danger_center := Vector3((float(danger_cell.x) - 6.0) * StreetTraffic.CELL_SIZE, 0.0, (float(danger_cell.y) - 6.0) * StreetTraffic.CELL_SIZE)
+		var rivals_near := false
+		for danger_enemy: Enemy in enemies:
+			if is_instance_valid(danger_enemy) and not danger_enemy.is_knocked_out():
+				if Vector2(danger_enemy.global_position.x - danger_center.x, danger_enemy.global_position.z - danger_center.z).length() <= 32.0:
+					rivals_near = true
+					break
+		if not rivals_near:
+			_minimap_danger.erase(danger_cell)
+	var labels: Dictionary = {}
+	for id3: String in neighborhood.district_ids():
+		var cc := neighborhood.cell_of(neighborhood.district_center(id3))
+		if _minimap_revealed.has(cc):
+			labels[cc] = neighborhood.district_name(id3).to_upper()
+	hud.update_minimap(_minimap_revealed, completed, _minimap_danger, cell, player.rotation.y, labels)
+	var district := neighborhood.district_of(player.global_position)
+	if district != _minimap_last_district:
+		_minimap_last_district = district
+		if district != "" and audio != null:
+			if district == "mall":
+				audio.play("ambient_mall", 0.8)
+			audio.play("minimap_ping", 0.95)
+
+
+func _mark_minimap_death() -> void:
+	if not (is_coop or is_dungeon) or player == null or neighborhood == null or not is_instance_valid(neighborhood):
+		return
+	var nearby := false
+	for enemy: Enemy in enemies:
+		if is_instance_valid(enemy) and not enemy.is_knocked_out():
+			if Vector2(enemy.global_position.x - player.global_position.x, enemy.global_position.z - player.global_position.z).length() <= 32.0:
+				nearby = true
+				break
+	if not nearby:
+		return
+	var cell := neighborhood.cell_of(player.global_position)
+	_minimap_danger[cell] = true
+	_minimap_revealed[cell] = true
+	_update_minimap()
+
+
+func _clear_minimap_danger_for(district_id: String) -> void:
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return
+	for c: Vector2i in neighborhood.district_cells(district_id):
+		_minimap_danger.erase(c)
 
 
 # -- Multiplayer --------------------------------------------------------------
@@ -2446,8 +2867,8 @@ func _hunt_info() -> String:
 	if _coop_phase == "pick":
 		return "%s  •  KEYS %d  •  CHOOSE AN UPGRADE" % [dname, _keys]
 	if _coop_district_wave_total > 1:
-		return "%s  •  KEYS %d  •  WAVE %d/%d  •  CLEAR ALL WAVES" % [dname, _keys, _coop_district_wave, _coop_district_wave_total]
-	return "%s  •  KEYS %d  •  CLEAR THE WAVE (%d/%d)" % [dname, _keys, wave, Neighborhood.HUNT_DISTRICTS.size()]
+		return "%s  •  KEYS %d  •  WAVE %d  •  PLOT %d/%d" % [dname, _keys, wave, _coop_district_wave, _coop_district_wave_total]
+	return "%s  •  KEYS %d  •  WAVE %d  •  CLEAR THE WAVE" % [dname, _keys, wave]
 
 
 ## Host only: check the round win condition for the current versus round.
@@ -2957,6 +3378,10 @@ func _setup_neighborhood(seed_value: int) -> void:
 		player.surface_provider = Callable(neighborhood, "surface_height_at")
 	if _day_night != null and is_instance_valid(_day_night):
 		neighborhood.set_night(_day_night.is_night())
+	_wire_traffic_audio()
+	if hud != null:
+		hud.set_minimap_visible(is_coop or is_dungeon)
+		_update_minimap()
 	for node: Node in get_tree().get_nodes_in_group("cover"):
 		var cover := node as Cover
 		if cover != null and cover.is_inside_tree() and not cover.destroyed.is_connected(_on_cover_destroyed):
@@ -2996,6 +3421,7 @@ func _coop_apply_seed(seed_value: int) -> void:
 ## Reset the gated run: every district locked, no keys, fresh hideout.
 func _init_hunt_state() -> void:
 	_keys = 0
+	_hunt_global_wave = 0
 	_district_state.clear()
 	for id: String in Neighborhood.HUNT_DISTRICTS:
 		_district_state[id] = "locked"
@@ -3073,9 +3499,10 @@ func _coop_host_begin_plot_wave(district_id: String, plot_wave: int) -> void:
 	_active_district = district_id
 	_district_state[district_id] = "wave"
 	_coop_district_wave = clampi(plot_wave, 1, maxi(1, _coop_district_wave_total))
-	wave = neighborhood.district_wave_number(district_id) if neighborhood != null and is_instance_valid(neighborhood) else 1
-	if wave <= 0:
-		wave = 1
+	# One global wave counter for the whole run: clearing wave 3 in one
+	# district starts wave 4 in the next, never a lower district number.
+	_hunt_global_wave += 1
+	wave = _hunt_global_wave
 	_coop_wave_spawned = 0
 	_hunt_wave_pending = true
 	_coop_snap_timer = 0.0
@@ -3090,18 +3517,18 @@ func _coop_host_begin_plot_wave(district_id: String, plot_wave: int) -> void:
 	hud.show_wave_banner(wave)
 	var dname := neighborhood.district_name(district_id).to_upper() if neighborhood != null and is_instance_valid(neighborhood) else "DISTRICT"
 	var twist := _coop_plot_twist(district_id)
-	var toast := "SEARCH %s  •  WAVE %d/%d  •  CLEAR ALL FOR %d KEY%s" % [dname, _coop_district_wave, _coop_district_wave_total, _coop_district_wave_total, "" if _coop_district_wave_total == 1 else "S"]
+	var toast := "SEARCH %s  •  WAVE %d  •  CLEAR ALL FOR %d KEY%s" % [dname, wave, _coop_district_wave_total, "" if _coop_district_wave_total == 1 else "S"]
 	var twist_text := Neighborhood.plot_twist_name(twist)
 	var mall_plot := _mall_complex()
 	if district_id == "mall" and mall_plot != null:
 		var cell_name: String = mall_plot.cell_name(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)).to_upper()
-		toast = "%s  •  WAVE %d/%d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [cell_name, _coop_district_wave, _coop_district_wave_total]
+		toast = "%s  •  WAVE %d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [cell_name, wave]
 		if twist_text != "":
 			toast += "  •  " + twist_text
 	hud.show_toast(toast + "  •  ENTER TO START", 3.0)
 	audio.play("wave")
 	if match_sync != null:
-		match_sync.broadcast_data("coop_next", {"phase": "wave", "wave": wave, "district": district_id, "keys": _keys, "plot_wave": _coop_district_wave, "plot_waves": _coop_district_wave_total, "twist": twist})
+		match_sync.broadcast_data("coop_next", {"phase": "wave", "wave": wave, "global_wave": _hunt_global_wave, "district": district_id, "keys": _keys, "plot_wave": _coop_district_wave, "plot_waves": _coop_district_wave_total, "twist": twist})
 	# Rival spawning is held back until a player actually enters the active
 	# district (or the active mall cell). See _spawn_active_wave / _hunt_wave_entry_check.
 
@@ -3208,7 +3635,8 @@ func _coop_host_begin_boss(district_id: String = "", p_active: bool = true) -> v
 		_unfreeze_local_after_modal()
 	_coop_phase = "boss"
 	_active_district = district_id
-	wave = Neighborhood.HUNT_DISTRICTS.size() + 1
+	_hunt_global_wave += 1
+	wave = _hunt_global_wave
 	_coop_snap_timer = 0.0
 	for i in range(enemies.size() - 1, -1, -1):
 		var old_enemy := enemies[i]
@@ -3251,12 +3679,13 @@ func _coop_host_begin_boss(district_id: String = "", p_active: bool = true) -> v
 		santa.hit_landed.connect(_on_santa_hit)
 	_spawn_mall_cops(spot, p_active)
 	if match_sync != null:
-		match_sync.broadcast_data("coop_next", {"phase": "boss", "wave": wave, "district": district_id, "spot": spot, "max_hp": santa.max_hp})
+		match_sync.broadcast_data("coop_next", {"phase": "boss", "wave": wave, "global_wave": _hunt_global_wave, "district": district_id, "spot": spot, "max_hp": santa.max_hp})
 	hud.set_wave(wave)
 	if not is_story:
 		var hideout_name := neighborhood.district_name(district_id).to_upper() if neighborhood != null and is_instance_valid(neighborhood) else "HIDEOUT"
 		hud.show_toast("%s  •  THE MALL SANTA AND HIS MALL COPS!" % hideout_name, 3.2)
 	audio.play("wave", 0.9)
+	audio.play("boss_roar", 1.0)
 	_coop_set_boss_active(p_active)
 
 
@@ -3333,6 +3762,7 @@ func _coop_wave_cleared() -> void:
 		mall_cleared_now.on_cell_cleared(plot_wave - 1)
 	if final_wave:
 		_district_state[cleared] = "cleared"
+		_clear_minimap_danger_for(cleared)
 		if cleared == "mall":
 			keys_dropped = 0
 		else:
@@ -3410,8 +3840,8 @@ func _coop_open_pick(cleared_wave: int, district_id: String = "", plot_wave: int
 			if plot_wave >= plot_waves:
 				sub = "All shops cleared! Choose one upgrade, then head to Santa's Grotto."
 	elif plot_waves > 1 and plot_wave < plot_waves:
-		title = "%s  •  WAVE %d/%d DOWN!" % [dname.to_upper(), plot_wave, plot_waves]
-		sub = "The next wave is coming. Choose one upgrade."
+		title = "%s  •  WAVE %d DOWN!" % [dname.to_upper(), wave]
+		sub = "Wave %d of %d in this district. The next wave is coming. Choose one upgrade." % [plot_wave, plot_waves]
 	elif plot_waves > 1:
 		title = "%s CLEARED!  %d WAVES" % [dname.to_upper(), plot_waves]
 		sub = "%d giant keys dropped here. Choose one upgrade before you open the next gate." % plot_waves
@@ -3671,6 +4101,7 @@ func _try_open_gate(gate: Gate, peer_id: int = 1, from_pos: Variant = null) -> b
 			return false
 		_keys -= 1
 	gate.open(true)
+	audio.play("gate_open")
 	if peer_id == my_peer_id:
 		if to_id == "mall":
 			hud.show_toast("MALL FRONT GATE OPEN  •  SLIDE THE DOORS WITH A KEY", 2.8)
@@ -3694,9 +4125,10 @@ func _try_open_mall_doors(peer_id: int = 1) -> bool:
 		return false
 	_keys -= 1
 	_mall_doors.open(true)
+	audio.play("door_open")
+	audio.play("bell", 1.0)
 	if peer_id == my_peer_id:
 		hud.show_toast("THE MALL DOORS SLIDE OPEN  •  KEYS %d" % _keys, 2.6)
-		audio.play("heart", 1.1)
 	if _hideout_id != "mall":
 		_hideout_revealed = true
 		if neighborhood != null and is_instance_valid(neighborhood):
@@ -3781,6 +4213,8 @@ func _coop_broadcast_state() -> void:
 		"mall_open": _mall_doors != null and is_instance_valid(_mall_doors) and _mall_doors.is_open,
 		"phase": _coop_phase,
 		"district": _active_district,
+		"wave": wave,
+		"global_wave": _hunt_global_wave,
 		"plot_wave": _coop_district_wave,
 		"plot_waves": _coop_district_wave_total,
 		"hideout_revealed": _hideout_revealed,
@@ -3838,6 +4272,10 @@ func _apply_coop_world_state(data: Dictionary) -> void:
 		_coop_district_wave = maxi(1, int(data.get("plot_wave", _coop_district_wave)))
 	if data.has("plot_waves"):
 		_coop_district_wave_total = maxi(1, int(data.get("plot_waves", _coop_district_wave_total)))
+	if data.has("global_wave"):
+		_hunt_global_wave = maxi(_hunt_global_wave, int(data.get("global_wave", _hunt_global_wave)))
+	if data.has("wave"):
+		wave = maxi(1, int(data.get("wave", wave)))
 	var raw_cleared: Variant = data.get("cleared", [])
 	if raw_cleared is Array:
 		for id_v: Variant in raw_cleared as Array:
@@ -3961,6 +4399,7 @@ func _ensure_coop_santa_view(pos: Vector3) -> SantaBoss:
 func _coop_on_next(data: Dictionary) -> void:
 	var phase := str(data.get("phase", "wave"))
 	wave = int(data.get("wave", wave))
+	_hunt_global_wave = maxi(int(data.get("global_wave", _hunt_global_wave)), wave)
 	_active_district = str(data.get("district", _active_district))
 	_keys = int(data.get("keys", _keys))
 	_coop_phase = phase
@@ -3987,10 +4426,10 @@ func _coop_on_next(data: Dictionary) -> void:
 		hud.set_wave(wave)
 		hud.show_wave_banner(wave)
 		var dname := neighborhood.district_name(_active_district).to_upper() if neighborhood != null and is_instance_valid(neighborhood) else "DISTRICT"
-		var toast := "SEARCH %s  •  WAVE %d/%d  •  CLEAR ALL FOR %d KEY%s" % [dname, _coop_district_wave, _coop_district_wave_total, _coop_district_wave_total, "" if _coop_district_wave_total == 1 else "S"]
+		var toast := "SEARCH %s  •  WAVE %d  •  CLEAR ALL FOR %d KEY%s" % [dname, wave, _coop_district_wave_total, "" if _coop_district_wave_total == 1 else "S"]
 		var mall_next := _mall_complex()
 		if _active_district == "mall" and mall_next != null:
-			toast = "%s  •  WAVE %d/%d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [mall_next.cell_name(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)).to_upper(), _coop_district_wave, _coop_district_wave_total]
+			toast = "%s  •  WAVE %d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [mall_next.cell_name(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)).to_upper(), wave]
 		var twist_text := Neighborhood.plot_twist_name(str(data.get("twist", "")))
 		if twist_text != "":
 			toast += "  •  " + twist_text

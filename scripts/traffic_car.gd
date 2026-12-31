@@ -12,6 +12,10 @@ extends AnimatableBody3D
 ## knockdown), then gets back up. Kids in the air, on a car roof, on cover or
 ## above street level are safe.
 
+## Emitted when the car runs over a kid ("player") or a rival ("rival").
+## Main listens to this to play the car horn.
+signal victim_hit(kind: String)
+
 const HALF_EXTENTS := Vector3(0.95, 0.78, 1.75)
 ## Highest point of the car visible model (snow on the roof).
 const TOP_Y := 1.56
@@ -171,7 +175,22 @@ func _check_run_over() -> void:
 			continue
 		# One heart and a ragdoll tumble away from the car (the car travel
 		# direction is the knock direction).
-		kid.take_hit(1, direction, true)
+		if kid.take_hit(1, direction, true):
+			victim_hit.emit("player")
+	# Rival kids (and mall cops) standing in the road get knocked out too, and
+	# the car honks for them as well.
+	for enemy_node: Node in get_tree().get_nodes_in_group("enemies"):
+		var rival := enemy_node as Enemy
+		if rival == null or not is_instance_valid(rival):
+			continue
+		if rival.is_knocked_out() or rival.is_queued_for_deletion():
+			continue
+		if rival.global_position.y > 0.7:
+			continue
+		if not supports_xz(rival.global_position, HIT_PAD):
+			continue
+		if rival.take_hit(99, direction):
+			victim_hit.emit("rival")
 
 
 # -- Model -------------------------------------------------------------------

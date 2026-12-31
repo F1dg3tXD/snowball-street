@@ -13,6 +13,114 @@ const SOFT := Color("cfe3ff")
 const ROSE := Color("ff8fa3")
 
 
+# -- Motion helpers ------------------------------------------------------------
+# Short, ease-out, interruptible motion for menu controls (200-350 ms). Every
+# helper kills the previous tween it started under the same key, so fast
+# repeated input never queues or glitches. Tweens keep running while the scene
+# tree is paused (pause menu, modals).
+
+## Cancel a named tween started by one of the helpers below.
+static func cancel_tween(node: CanvasItem, key: String) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var meta := "_menu_tw_" + key
+	if node.has_meta(meta):
+		var old: Variant = node.get_meta(meta)
+		if old is Tween and (old as Tween).is_valid():
+			(old as Tween).kill()
+		node.remove_meta(meta)
+
+
+## Kill the old tween for `key` and return a fresh ease-out tween.
+static func fresh_tween(node: CanvasItem, key: String) -> Tween:
+	if node == null or not is_instance_valid(node) or not node.is_inside_tree():
+		return null
+	cancel_tween(node, key)
+	var tw := node.create_tween()
+	if tw == null:
+		return null
+	tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	node.set_meta("_menu_tw_" + key, tw)
+	return tw
+
+
+## Fade and slightly scale a column of controls in, one after another (30 ms
+## stagger, ease-out, no bounce). Controls stay visible and keep their layout;
+## only opacity and scale animate.
+static func stagger_in(controls: Array, base_delay: float = 0.0, stagger: float = 0.03, duration: float = 0.26, from_scale: float = 0.97) -> void:
+	var index := 0
+	for item: Variant in controls:
+		var control := item as Control
+		if control == null or not is_instance_valid(control):
+			continue
+		var delay := base_delay + float(index) * stagger
+		index += 1
+		var tw := fresh_tween(control, "entrance")
+		if tw == null:
+			continue
+		control.modulate.a = 0.0
+		if from_scale < 0.999:
+			control.scale = Vector2(from_scale, from_scale)
+		tw.tween_callback(func() -> void:
+			if is_instance_valid(control):
+				control.pivot_offset = control.size * 0.5
+		)
+		if delay > 0.0:
+			tw.tween_interval(delay)
+		tw.tween_property(control, "modulate:a", 1.0, duration)
+		if from_scale < 0.999:
+			tw.parallel().tween_property(control, "scale", Vector2.ONE, duration)
+
+
+## Fade and pop a panel in (small scale from 0.97 to 1.0). Use on inner
+## panels, not on controls that carry the UI scale.
+static func pop_in(control: Control, duration: float = 0.22, from_scale: float = 0.97, animate_scale: bool = true) -> void:
+	if control == null or not is_instance_valid(control):
+		return
+	var tw := fresh_tween(control, "pop")
+	if tw == null:
+		return
+	control.modulate.a = 0.0
+	if animate_scale:
+		control.scale = Vector2(from_scale, from_scale)
+		tw.tween_callback(func() -> void:
+			if is_instance_valid(control):
+				control.pivot_offset = control.size * 0.5
+		)
+		tw.tween_property(control, "modulate:a", 1.0, duration)
+		tw.parallel().tween_property(control, "scale", Vector2.ONE, duration)
+	else:
+		tw.tween_property(control, "modulate:a", 1.0, duration)
+
+
+## Subtle lift on hover/focus (scale 1.03, 200 ms ease-out) that settles back
+## on exit. Safe to call more than once on the same button.
+static func add_focus_lift(button: Button, amount: float = 0.03, duration: float = 0.2) -> void:
+	if button == null or not is_instance_valid(button) or button.has_meta("_menu_lift"):
+		return
+	button.set_meta("_menu_lift", true)
+	var settle := func() -> void:
+		if not is_instance_valid(button):
+			return
+		button.pivot_offset = button.size * 0.5
+		var lifted := button.has_focus() or button.is_hovered()
+		var tw := fresh_tween(button, "lift")
+		if tw == null:
+			return
+		var target := Vector2.ONE * (1.0 + amount) if lifted else Vector2.ONE
+		tw.tween_property(button, "scale", target, duration)
+	button.resized.connect(func() -> void:
+		if is_instance_valid(button):
+			button.pivot_offset = button.size * 0.5
+	)
+	button.focus_entered.connect(settle)
+	button.focus_exited.connect(settle)
+	button.mouse_entered.connect(settle)
+	button.mouse_exited.connect(settle)
+
+
 static func label(text: String, font_size: int, color: Color, outline_color: Color = NAVY, outline: int = 5, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> Label:
 	var l := Label.new()
 	l.text = text

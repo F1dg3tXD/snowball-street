@@ -55,6 +55,33 @@ static func push(control: Control) -> void:
 		if blocker.get_index() != idx:
 			parent.move_child(blocker, idx)
 	_entries.append({"control": control, "blocker": blocker})
+	_animate_in(control)
+
+
+## Fade a new modal in (full-screen roots fade only; compact panels get a
+## subtle 0.97 -> 1.0 pop). Uses MenuStyle so it runs while the tree is paused
+## and kills any earlier modal tween before starting.
+static func _animate_in(control: Control) -> void:
+	if control == null or not is_instance_valid(control) or control.has_meta("_ui_modal_no_pop"):
+		return
+	var tw := MenuStyle.fresh_tween(control, "modal_pop")
+	if tw == null:
+		return
+	var vp := control.get_viewport()
+	var vp_size := vp.get_visible_rect().size if vp != null else Vector2(1280.0, 720.0)
+	var rect_size := control.size
+	var full := rect_size.x >= vp_size.x * 0.85 and rect_size.y >= vp_size.y * 0.85
+	# Template windows (Options, Credits) set their own UI scale a frame later.
+	var is_window := control.name.ends_with("Window")
+	control.modulate.a = 0.0
+	if full or is_window or rect_size.x < 4.0 or rect_size.y < 4.0:
+		tw.tween_property(control, "modulate:a", 1.0, 0.18)
+		return
+	var final_scale := control.scale
+	control.pivot_offset = control.size * 0.5
+	control.scale = final_scale * 0.97
+	tw.tween_property(control, "modulate:a", 1.0, 0.2)
+	tw.parallel().tween_property(control, "scale", final_scale, 0.2)
 
 
 ## Remove a modal from the stack and free its mouse blocker.
@@ -68,6 +95,9 @@ static func pop(control: Control) -> void:
 			if blocker != null and is_instance_valid(blocker):
 				(blocker as Node).queue_free()
 			_entries.remove_at(i)
+			if is_instance_valid(control):
+				MenuStyle.cancel_tween(control, "modal_pop")
+				control.modulate.a = 1.0
 
 
 ## The modal control currently in focus, or null when no modal is open.

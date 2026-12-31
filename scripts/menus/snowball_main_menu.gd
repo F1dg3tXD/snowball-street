@@ -45,6 +45,7 @@ func _ready() -> void:
 	_layout_menu()
 	_style_buttons()
 	_add_footer_labels()
+	_animate_entrance()
 	_start_menu_music()
 	_nav = MenuInput.new()
 	_nav.name = "MainMenuNav"
@@ -58,6 +59,31 @@ func _ready() -> void:
 	get_tree().auto_accept_quit = true
 	Game.mode = Game.Mode.SOLO
 	UiScale.scale_screen_root(self)
+
+
+## Staggered fade + small rise for the title and buttons (ease-out, no bounce).
+## Controls stay visible and keep their layout; only opacity and scale move.
+func _animate_entrance() -> void:
+	var head: Array = []
+	if _title_label != null:
+		head.append(_title_label)
+	if _subtitle_label != null:
+		head.append(_subtitle_label)
+	MenuStyle.stagger_in(head, 0.02, 0.04, 0.24, 0.98)
+	var buttons: Array = []
+	for item: Variant in [new_game_button, _multiplayer_button, _mods_button, _replays_button, options_button, credits_button, exit_button]:
+		var button := item as Button
+		if button == null or not is_instance_valid(button) or not button.visible:
+			continue
+		buttons.append(button)
+		MenuStyle.add_focus_lift(button)
+	MenuStyle.stagger_in(buttons, 0.10, 0.03, 0.26, 0.97)
+	var foot: Array = []
+	if _hint_label != null:
+		foot.append(_hint_label)
+	if _live_label != null:
+		foot.append(_live_label)
+	MenuStyle.stagger_in(foot, 0.22, 0.04, 0.24, 1.0)
 
 
 func _build_backdrop() -> void:
@@ -164,7 +190,7 @@ func _style_buttons() -> void:
 	_mods_button.text = "Mods"
 	_mods_button.custom_minimum_size = Vector2(0.0, button_h)
 	_mods_button.tooltip_text = "See your mod maps, play them, and export a mod as a .pck file to share."
-	MenuStyle.style_button(_mods_button, Color("c4b5fd"), Color(0.17, 0.12, 0.36, 0.95), 23)
+	MenuStyle.style_button(_mods_button, Color("7dd3fc"), Color(0.07, 0.23, 0.34, 0.95), 23)
 	_mods_button.pressed.connect(_on_mods_button_pressed)
 	menu_buttons_box_container.add_child(_mods_button)
 	menu_buttons_box_container.move_child(_mods_button, 2)
@@ -256,6 +282,7 @@ func _open_map_picker() -> void:
 	_picker = _open_sub_menu(packed) as Control
 	if _picker == null:
 		return
+	MenuStyle.pop_in(_picker, 0.22, 0.985, false)
 	_picker.connect("map_chosen", _on_map_chosen)
 	if _picker.has_method("setup"):
 		_picker.call("setup", Game.map_id)
@@ -280,6 +307,7 @@ func _open_mods_menu() -> void:
 	_mods_menu = _open_sub_menu(packed) as Control
 	if _mods_menu == null:
 		return
+	MenuStyle.pop_in(_mods_menu, 0.22, 0.985, false)
 	_mods_menu.connect("play_requested", _on_mod_play_requested)
 
 
@@ -300,6 +328,8 @@ func _open_replays_menu() -> void:
 	if packed == null:
 		return
 	_replays_menu = _open_sub_menu(packed) as Control
+	if _replays_menu != null:
+		MenuStyle.pop_in(_replays_menu, 0.22, 0.985, false)
 
 
 func _start_solo(map_id: String, mode_id: String = "infinite") -> void:

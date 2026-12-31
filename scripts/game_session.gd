@@ -24,6 +24,7 @@ var replay_path := ""
 var _loading_screen: CanvasLayer = null
 var _loading_busy := false
 var _controller_poll := 0.0
+var _ui_audio: GameAudio = null
 
 
 func _ready() -> void:
@@ -46,6 +47,16 @@ func _process(delta: float) -> void:
 
 func _on_joy_connection_changed(_device: int, _connected: bool) -> void:
 	ControllerLayout.apply()
+
+
+## Short UI feedback sound for menu navigation and dialog back actions
+## (works in every menu and while the tree is paused).
+func play_ui(sound: String, pitch: float = 1.0) -> void:
+	if _ui_audio == null or not is_instance_valid(_ui_audio):
+		_ui_audio = GameAudio.new()
+		_ui_audio.name = "UiAudio"
+		add_child(_ui_audio)
+	_ui_audio.play(sound, pitch)
 
 
 func _ensure_audio_buses() -> void:

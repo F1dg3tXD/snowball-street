@@ -20,8 +20,39 @@ WHAT IS IN THE GAME
 -------------------
 - Solo Infinite Run: run down an endless snowy street. Rival kids come in
   waves; a new wave starts only after you clear the current one.
-- Solo Arena Survival: fight in a walled neighborhood arena, on the three
-  built-in maps or a mod map. Waves are cleared the same way.
+- Solo Infinite Dungeon (replaces solo Arena Survival): one life on a fresh
+  seeded Snowball Street neighborhood. Clear endless rival waves (each wave
+  brings more rivals), pick a wave upgrade after every clear, and survive for
+  the local top-10 high-score leaderboard shown on the result screen. One life:
+  zero hearts ends the run at once. The old arena maps still run from the Mods
+  menu.
+- Tutorial is the first solo mode in the map picker, so a new game shows it
+  first. Mini-map (Santa Hunt and Infinite Dungeon): 13 x 13 cells; grey is
+  undiscovered, blue-grey was visited, green is a cleared district or wave
+  cell, and a red cell marks where the kid died while rivals were still near;
+  clearing that cell turns it green again. A district's cleared cells turn
+  green and clear any red death mark in that district.
+- Dynamic music: an AudioStreamInteractive plays explore, combat and boss
+  clips and crossfades between them as fights start, end and reach Mall
+  Santa. New procedural sounds cover car honks (when a car hits the kid or a
+  rival), snowball splats, shopper gasps, grunts and screams, pushes, UI
+  move/confirm/back, mini-map pings, doors, gates, bells, coins, high scores,
+  dungeon start, boss roar and mall ambience.
+- Lived-in mall and street: 15 neutral shoppers (happy or stressed) wander
+  the mall walkways. A snowball hit ragdolls them; they get up and then flee
+  or shove the kid (a shove ragdolls the kid with no heart loss). The mall has
+  27 storefront bays (each bay name has its own Blender sign mesh) with ten
+  combat store themes, clear carpeted walkways, benches, planters and fairy
+  lights. Street corners have benches, hydrants, mailboxes,
+  snowmen, planters and bins. Shop signs and the mall name are real Blender
+  text-object meshes with emission materials that cast coloured light.
+- Full street grid: every street-line cell has a corridor tile, so all street
+  intersections exist and traffic cars drive the inner streets near the player
+  start, where they can run over the kid or rival kids.
+- Menu motion: main menu buttons stagger in and lift on focus, the map picker
+  cards pop in, modal windows fade and pop, pause and help panels animate, and
+  the menu background rivals knock each other into ragdolls. Mall Santa can be
+  fought with zero, one, two or all three witness clues; clues are optional.
 - Roguelike upgrades: after every cleared wave (solo and co-op) the game
   pauses and offers 3 upgrade cards. Pick one: BIG HOMING SNOWBALL, LASTING
   HOMING, ALL SNOWBALLS HOMING, +1 HEART, +1 DAMAGE, +1 RESISTANCE, SWAP JUMP
@@ -38,9 +69,11 @@ WHAT IS IN THE GAME
 - Solo Santa Hunt (Co-op mode, now with the full story): the Mall Santa
   stole the Snowball Street charity fund and went into hiding like the
   wanted felon he is. Three witnesses (Milo in South Gate, Rosa in Maple Row
-  Center, Sam in Station Square) give clues in their own districts. Clear
-  district waves, take the giant keys, open the branching gates, slide open
-  the mall doors and corner Santa at the mall; only then does he come out
+  Center, Sam in Station Square) give optional clues in their own districts:
+  you can fight Mall Santa with zero, one, two or all three clues. Clear
+  district waves (one global wave counter across all districts), take the
+  giant keys, open the branching gates, slide open the mall doors and corner
+  Santa at the mall; only then does he come out
   behind his Mall Cops (44 story HP). The run rolls its own map seed and
   uses the Dialogue Manager plugin with letterboxed cinematic balloons
   (Start skips, A advances, B skips typing), then ends with "CHARITY FUND
@@ -151,9 +184,12 @@ WHAT IS IN THE GAME
 - Jump collider: the player's collider capsule rises with the kid model
   through the jump arc and comes back to the feet on landing, so it always
   matches the visual mesh.
-- Level picker: only maps compatible with the selected mode are shown
-  (Infinite Run: the three street maps; Arena Survival: arena-capable maps
-  and mods; Tutorial: Training Yard only; Santa Hunt: every installed map).
+- Level picker: opens on Tutorial (Training Yard only) as the first solo
+  mode; Next Mode cycles Tutorial -> Infinite Dungeon -> Infinite Run ->
+  Santa Hunt. Only maps compatible with the selected mode are shown (Infinite
+  Dungeon and Santa Hunt: every installed map; Infinite Run: the three street
+  maps; Tutorial: Training Yard only). Infinite Dungeon shows the best saved
+  score in its mode description.
   The panel is clamped to the screen width (752 px at an 800 px viewport,
   1180 px cap), follows the card count (650 px floor), the mode description
   wraps and the card strip scrolls horizontally.

@@ -2,7 +2,8 @@ extends Control
 ## Map picker overlay for the main menu (opened as a template sub-menu).
 ## Shows only the maps that can run the selected solo mode
 ## (GameMaps.maps_for_mode): the card strip is rebuilt whenever the mode row
-## changes (Infinite Run, Arena Survival, Tutorial, Santa Hunt). A card shows
+## changes (Tutorial, Infinite Dungeon, Infinite Run, Santa Hunt). Tutorial is
+## the first mode shown on a new game. A card shows
 ## the mod's own preview image when it has one, else a hand-drawn preview. The
 ## whole panel is sized for a 720 px tall canvas (the smallest canvas the
 ## stretch mode gives) and its width follows the visible card count up to a
@@ -29,8 +30,8 @@ const COVER_WORDS := {
 
 var _buttons: Dictionary = {}
 var _card_footers: Dictionary = {}
-var _selected := "street"
-var _selected_mode := "infinite"
+var _selected := "tutorial"
+var _selected_mode := GameModes.TUTORIAL
 var _chosen := false
 var _back_button: Button
 var _panel: PanelContainer
@@ -245,9 +246,19 @@ func _nav_ring() -> Array:
 	return out
 
 
-## Called by the main menu after the picker is added. Focuses the last map.
+## Called by the main menu after the picker is added. A new game opens on the
+## Tutorial mode (the first solo mode); the last map stays selected when the
+## Tutorial supports it. Focuses the selected card.
 func setup(selected_id: String) -> void:
-	_selected = GameMaps.normalize(selected_id)
+	_selected_mode = GameModes.TUTORIAL
+	var wanted := GameMaps.normalize(selected_id)
+	if GameMaps.supports_mode(wanted, _selected_mode):
+		_selected = wanted
+	else:
+		_selected = "tutorial"
+	if _mode_label != null and _mode_label.is_inside_tree():
+		_refresh_mode_row()
+		_refresh_cards()
 	_focus_selected.call_deferred()
 
 
@@ -277,9 +288,9 @@ func _build() -> void:
 	vbox.add_theme_constant_override("separation", 8)
 	panel.add_child(MenuStyle.margin(vbox, 30, 18))
 	vbox.add_child(MenuStyle.label("CHOOSE YOUR MAP", 44, MenuStyle.WHITE, Color("1d4fae"), 10, HORIZONTAL_ALIGNMENT_CENTER))
-	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Mod maps with a preview image show it here.", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
+	vbox.add_child(MenuStyle.label("Pick a solo mode, then a map. Start with Tutorial, survive the Infinite Dungeon or roam Santa Hunt.", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER))
 
-	# Solo mode selector: Infinite Run, Arena Survival, Tutorial or Santa Hunt.
+	# Solo mode selector: Tutorial, Infinite Dungeon, Infinite Run or Santa Hunt.
 	var mode_panel := MenuStyle.panel(Color(0.09, 0.17, 0.36, 0.72), Color(0.62, 0.85, 1.0, 0.3), 2, 18, 0)
 	vbox.add_child(mode_panel)
 	var mode_col := VBoxContainer.new()
@@ -294,7 +305,7 @@ func _build() -> void:
 	_prev_mode_button.name = "PrevModeButton"
 	_prev_mode_button.pressed.connect(_cycle_mode.bind(-1))
 	mode_row.add_child(_prev_mode_button)
-	_mode_label = MenuStyle.label("MODE:  INFINITE RUN", 23, MenuStyle.SUNNY, MenuStyle.NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
+	_mode_label = MenuStyle.label("MODE:  TUTORIAL", 23, MenuStyle.SUNNY, MenuStyle.NAVY, 5, HORIZONTAL_ALIGNMENT_CENTER)
 	_mode_label.name = "ModeLabel"
 	_mode_label.custom_minimum_size = Vector2(280.0, 0.0)
 	_mode_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -459,6 +470,7 @@ func _make_card(id: String) -> Button:
 			sb.bg_color = base.darkened(0.28)
 			sb.border_color = Color(accent.r, accent.g, accent.b, 0.18)
 		button.add_theme_stylebox_override(state, sb)
+	MenuStyle.add_focus_lift(button)
 	button.focus_entered.connect(func() -> void: _selected = id)
 	button.mouse_entered.connect(func() -> void:
 		if not button.disabled:
@@ -543,7 +555,7 @@ func _cover_summary(config: Dictionary) -> String:
 	return "  •  ".join(PackedStringArray(words))
 
 
-## Cycle the solo mode (Infinite Run -> Arena Survival -> Tutorial).
+## Cycle the solo mode (Tutorial -> Infinite Dungeon -> Infinite Run -> Santa Hunt).
 func _cycle_mode(step: int) -> void:
 	var modes: Array[String] = GameModes.SOLO_MODES
 	var idx := maxi(0, modes.find(_selected_mode))
@@ -558,7 +570,11 @@ func _refresh_mode_row() -> void:
 		_mode_label.text = "MODE:  " + GameModes.display_name(_selected_mode).to_upper()
 	if _mode_desc != null:
 		var modes := GameMaps.maps_for_mode(_selected_mode)
-		_mode_desc.text = "%s  •  %d map%s ready" % [GameModes.description(_selected_mode), modes.size(), "" if modes.size() == 1 else "s"]
+		var line := "%s  •  %d map%s ready" % [GameModes.description(_selected_mode), modes.size(), "" if modes.size() == 1 else "s"]
+		if _selected_mode == GameModes.DUNGEON:
+			var best := Leaderboard.best_score()
+			line += "  •  BEST %05d" % best if best > 0 else "  •  NO SCORES YET"
+		_mode_desc.text = line
 
 
 ## Rebuild the card strip with only the maps compatible with the selected
@@ -577,13 +593,16 @@ func _refresh_cards() -> void:
 	if not compatible.has(_selected):
 		_selected = compatible[0] if not compatible.is_empty() else ""
 	var footer_text := "PLAY %s  »" % GameModes.display_name(_selected_mode).to_upper()
+	var made: Array = []
 	for id: String in compatible:
 		var card := _make_card(id)
 		_cards.add_child(card)
 		_buttons[id] = card
+		made.append(card)
 		var footer := _card_footers.get(id) as Label
 		if footer != null:
 			footer.text = footer_text
+	MenuStyle.stagger_in(made, 0.0, 0.045, 0.22, 0.96)
 	# If the focused card was rebuilt away, move focus to a compatible card.
 	if (focus_was_card or focus_owner == null) and not compatible.is_empty() and _nav != null:
 		_focus_selected.call_deferred()

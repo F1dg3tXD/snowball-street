@@ -214,6 +214,7 @@ func build(p_seed: int) -> void:
 	_area_container.name = "GeneratedArea"
 	_root.add_child(_area_container)
 	_bind_area_layout(_area_container)
+	_fill_street_grid()
 	_apply_street_textures()
 	_compute_mall_anchor()
 	_compute_gate_defs()
@@ -229,6 +230,7 @@ func build(p_seed: int) -> void:
 	_build_trees()
 	_build_street_traffic()
 	_build_street_lights()
+	_build_street_dressing()
 	_build_district_markers()
 	_build_boss_stage()
 	set_night(false)
@@ -435,6 +437,63 @@ func _room_transform(room: Node3D) -> Transform3D:
 	return room.transform
 
 
+## World grid cell (0..12, 0..12) that contains `pos`.
+func cell_of(pos: Vector3) -> Vector2i:
+	return Vector2i(clampi(roundi(pos.x / AREA_VOXEL + 6.0), 0, AREA_GRID - 1), clampi(roundi(pos.z / AREA_VOXEL + 6.0), 0, AREA_GRID - 1))
+
+
+## 3 x 3 grid cells covered by a district room (or the mall lot).
+func district_cells(district_id: String) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if _districts.is_empty() or not _districts.has(district_id):
+		return out
+	var c := cell_of(district_center(district_id))
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var gx := c.x + dx
+			var gz := c.y + dz
+			if gx >= 0 and gx < AREA_GRID and gz >= 0 and gz < AREA_GRID:
+				out.append(Vector2i(gx, gz))
+	return out
+
+
+## Complete the 1-cell street grid (rows/columns 0, 4, 8 and 12) around every
+## block with StreetCorridor tiles. SimpleDungeons only routes the corridors
+## its spanning tree needs, which left gaps where crossings should be and
+## isolated single corridor tiles with no road at all (painted all sidewalk).
+## Every street-line cell without a room now gets a corridor tile, so the
+## whole grid is connected, every crossing exists, and traffic has real
+## inner streets to drive on. Street cells are kept clear of cover and props.
+func _fill_street_grid() -> void:
+	if _area_container == null or not is_instance_valid(_area_container):
+		return
+	var occupied: Dictionary = {}
+	for child in _area_container.get_children():
+		if not (child is DungeonRoom3D):
+			continue
+		var p := (child as Node3D).position
+		occupied[Vector2i(roundi(p.x / AREA_VOXEL + 6.0), roundi(p.z / AREA_VOXEL + 6.0))] = true
+	var scene := load(AREA_CORRIDOR_PATH) as PackedScene
+	if scene != null:
+		for gz in AREA_GRID:
+			for gx in AREA_GRID:
+				if (gx % 4) != 0 and (gz % 4) != 0:
+					continue
+				if occupied.has(Vector2i(gx, gz)):
+					continue
+				var room := scene.instantiate() as DungeonRoom3D
+				if room == null:
+					continue
+				room.name = "StreetCorridor_%d_%d" % [gx, gz]
+				room.position = Vector3((float(gx) - 6.0) * AREA_VOXEL, 0.0, (float(gz) - 6.0) * AREA_VOXEL)
+				_area_container.add_child(room)
+	# Keep every paved street cell clear of snowbank cover, props and trees.
+	for cell: Vector2i in _corridor_cells():
+		var center := Vector3((float(cell.x) - 6.0) * AREA_VOXEL, 0.0, (float(cell.y) - 6.0) * AREA_VOXEL)
+		_add_keep_clear(center, Vector2(AREA_VOXEL + 0.5, AREA_VOXEL + 0.5))
+
+
+## Seeded car runs along straight paved street stretches; their lanes are
 func _bind_area_layout(container: Node3D) -> void:
 	for child in container.get_children():
 		if child is DungeonRoom3D and child.get("district_id") != null:
@@ -1089,7 +1148,8 @@ func _build_street_traffic() -> void:
 	_street_traffic = StreetTraffic.new()
 	_street_traffic.name = "StreetTraffic"
 	_root.add_child(_street_traffic)
-	_street_traffic.setup(seed_value, _corridor_cells())
+	var focus := district_center("a0")
+	_street_traffic.setup(seed_value, _corridor_cells(), focus)
 
 
 func traffic_cars() -> Array[TrafficCar]:
@@ -1125,29 +1185,16 @@ func _build_mall_from_lot() -> void:
 	_mall_doors.position = _mall_entrance + inward * 0.12
 	_mall_doors.rotation.y = _mall_yaw
 	var out_dir := -inward
-	# Signs above the sliding doors, facing the forecourt.
-	var sign := Label3D.new()
-	sign.name = "MallSign"
-	sign.text = "SNOWBALL MALL"
-	sign.font_size = 150
-	sign.pixel_size = 0.013
-	sign.outline_size = 28
-	sign.modulate = Color("ffd166")
-	sign.outline_modulate = Color("5a0d12")
-	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sign.position = _mall_entrance + out_dir * 0.8 + Vector3(0.0, 11.0, 0.0)
-	_root.add_child(sign)
-	var grotto := Label3D.new()
-	grotto.name = "MallSubSign"
-	grotto.text = "3 FLOORS  •  SHOPS  •  SLIDING DOORS  •  UPGRADE SHOP"
-	grotto.font_size = 64
-	grotto.pixel_size = 0.008
-	grotto.outline_size = 16
-	grotto.modulate = Color("fff7ed")
-	grotto.outline_modulate = Color("7a161d")
-	grotto.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	grotto.position = _mall_entrance + out_dir * 0.8 + Vector3(0.0, 8.0, 0.0)
-	_root.add_child(grotto)
+	# Emissive Blender text meshes above the sliding doors, facing the
+	# forecourt. The mesh material has an emission map and the sign carries a
+	# warm light so the name glows onto the facade.
+	var face_yaw := atan2(out_dir.x, out_dir.z)
+	var sign := EnvSign.make(_root, "snowball_mall", _mall_entrance + out_dir * 0.8 + Vector3(0.0, 11.0, 0.0), face_yaw, 1.9, Color("ffd166"), true)
+	if sign != null:
+		sign.name = "MallSign"
+	var grotto := EnvSign.make(_root, "mall_sub", _mall_entrance + out_dir * 0.8 + Vector3(0.0, 8.0, 0.0), face_yaw, 0.62, Color("fff7ed"), true)
+	if grotto != null:
+		grotto.name = "MallSubSign"
 	_trail_label = Label3D.new()
 	_trail_label.name = "TrailHint"
 	_trail_label.text = ""
@@ -1859,6 +1906,78 @@ func _build_district_markers() -> void:
 		sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		sign.position = center + Vector3(0.0, 4.65, 0.0)
 		marker.add_child(sign)
+
+
+## Benches, hydrants, mailboxes, snowmen, planters and bins at the sidewalk
+## corners of the street grid, so the streets feel lived in between waves.
+## Visual only (no colliders), kept off the road lanes and the sidewalk clear.
+func _build_street_dressing() -> void:
+	var cells := _corridor_cells()
+	if cells.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(seed_value) ^ 0x44524553
+	var kinds: Array[String] = ["bench", "hydrant", "mailbox", "snowman", "planter", "bin"]
+	for cell: Vector2i in cells:
+		if ((cell.x + cell.y) % 2) != 0:
+			continue
+		if rng.randf() < 0.30:
+			continue
+		var cx := (float(cell.x) - 6.0) * AREA_VOXEL
+		var cz := (float(cell.y) - 6.0) * AREA_VOXEL
+		var sx := 6.55 if rng.randf() < 0.5 else -6.55
+		var sz := 6.55 if rng.randf() < 0.5 else -6.55
+		var pos := Vector3(cx + sx, 0.05, cz + sz)
+		var kind: String = kinds[rng.randi() % kinds.size()]
+		var root := Node3D.new()
+		root.position = pos
+		# Vertical streets run along Z; the prop root is turned 90 degrees on
+		# horizontal streets so benches face the road correctly.
+		root.rotation.y = 0.0 if (cell.x % 4) == 0 else PI * 0.5
+		_root.add_child(root)
+		match kind:
+			"bench":
+				root.name = "StreetBench"
+				GameVisuals.box(root, Vector3(0.55, 0.12, 1.7), Vector3(0.0, 0.46, 0.0), Color("8c5a3c"), Vector3.ZERO, "Seat")
+				GameVisuals.box(root, Vector3(0.13, 0.62, 1.7), Vector3(0.25, 0.78, 0.0), Color("8c5a3c"), Vector3.ZERO, "Back")
+				for lz: float in [-0.68, 0.68]:
+					GameVisuals.box(root, Vector3(0.48, 0.42, 0.10), Vector3(0.0, 0.21, lz), Color("4b5563"), Vector3.ZERO, "Leg")
+				GameVisuals.box(root, Vector3(0.62, 0.05, 0.22), Vector3(0.0, 0.55, -0.4), Color("c1121f"), Vector3.ZERO, "Scarf")
+			"hydrant":
+				root.name = "StreetHydrant"
+				GameVisuals.cylinder(root, 0.14, 0.17, 0.58, Vector3(0.0, 0.29, 0.0), Color("d62839"), Vector3.ZERO, "Body")
+				GameVisuals.sphere(root, 0.17, Vector3(0.0, 0.60, 0.0), Color("d62839"), Vector3(1.0, 0.7, 1.0), "Cap")
+				GameVisuals.cylinder(root, 0.07, 0.07, 0.15, Vector3(0.0, 0.40, 0.0), Color("ffd166"), Vector3(0.0, 0.0, 90.0), "Nozzle")
+				GameVisuals.cylinder(root, 0.22, 0.22, 0.06, Vector3(0.0, 0.03, 0.0), Color("64748b"), Vector3.ZERO, "Base")
+			"mailbox":
+				root.name = "StreetMailbox"
+				GameVisuals.cylinder(root, 0.06, 0.07, 0.86, Vector3(0.0, 0.43, 0.0), Color("64748b"), Vector3.ZERO, "Post")
+				GameVisuals.box(root, Vector3(0.48, 0.36, 0.52), Vector3(0.0, 1.02, 0.0), Color("2563eb"), Vector3.ZERO, "Box")
+				GameVisuals.box(root, Vector3(0.5, 0.07, 0.54), Vector3(0.0, 1.23, 0.0), Color("1e3a8a"), Vector3.ZERO, "Cap")
+				GameVisuals.box(root, Vector3(0.04, 0.18, 0.30), Vector3(0.25, 1.02, 0.0), Color("ffd166"), Vector3.ZERO, "Flag")
+			"snowman":
+				root.name = "StreetSnowman"
+				GameVisuals.sphere(root, 0.48, Vector3(0.0, 0.42, 0.0), Color("f6faff"), Vector3(1.0, 0.9, 1.0), "Base")
+				GameVisuals.sphere(root, 0.35, Vector3(0.0, 0.99, 0.0), Color("f6faff"), Vector3.ONE, "Torso")
+				GameVisuals.sphere(root, 0.25, Vector3(0.0, 1.44, 0.0), Color("f6faff"), Vector3.ONE, "Head")
+				GameVisuals.cone(root, 0.06, 0.28, Vector3(0.0, 1.43, -0.33), Color("ff8c1a"), Vector3(-90.0, 0.0, 0.0), "Nose")
+				GameVisuals.cylinder(root, 0.27, 0.30, 0.10, Vector3(0.0, 1.25, 0.0), Color("e63946"), Vector3.ZERO, "Scarf")
+				GameVisuals.cylinder(root, 0.17, 0.22, 0.20, Vector3(0.0, 1.72, 0.0), Color("2b3a55"), Vector3.ZERO, "Hat")
+				GameVisuals.cylinder(root, 0.30, 0.30, 0.05, Vector3(0.0, 1.63, 0.0), Color("2b3a55"), Vector3.ZERO, "Brim")
+			"planter":
+				root.name = "StreetPlanter"
+				GameVisuals.box(root, Vector3(1.1, 0.48, 1.1), Vector3(0.0, 0.24, 0.0), Color("7c4a2d"), Vector3.ZERO, "Box")
+				GameVisuals.box(root, Vector3(1.22, 0.10, 1.22), Vector3(0.0, 0.50, 0.0), Color("9a6a45"), Vector3.ZERO, "Rim")
+				GameVisuals.cylinder(root, 0.10, 0.12, 0.9, Vector3(0.0, 0.95, 0.0), Color("6b4a35"), Vector3.ZERO, "Trunk")
+				GameVisuals.cone(root, 0.78, 0.85, Vector3(0.0, 1.35, 0.0), Color("2f6b4f"), Vector3.ZERO, "Tier1")
+				GameVisuals.cone(root, 0.60, 0.75, Vector3(0.0, 1.78, 0.0), Color("3b7a57"), Vector3.ZERO, "Tier2")
+				GameVisuals.cone(root, 0.40, 0.60, Vector3(0.0, 2.18, 0.0), Color("2f6b4f"), Vector3.ZERO, "Tier3")
+				GameVisuals.sphere(root, 0.38, Vector3(0.0, 2.55, 0.0), Color("f6faff"), Vector3(1.0, 0.6, 1.0), "SnowCap")
+			_:
+				root.name = "StreetBin"
+				GameVisuals.cylinder(root, 0.26, 0.30, 0.72, Vector3(0.0, 0.36, 0.0), Color("2f6b4f"), Vector3.ZERO, "Body")
+				GameVisuals.cylinder(root, 0.29, 0.29, 0.07, Vector3(0.0, 0.75, 0.0), Color("1f2937"), Vector3.ZERO, "Lid")
+				GameVisuals.sphere(root, 0.20, Vector3(0.0, 0.82, 0.0), Color("f6faff"), Vector3(1.0, 0.45, 1.0), "Snow")
 
 
 func _apply_visual_ranges() -> void:

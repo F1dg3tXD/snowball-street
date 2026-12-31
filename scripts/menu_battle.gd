@@ -11,6 +11,10 @@ const WINDUP_TIME := 0.24
 const DODGE_TIME := 0.45
 const DODGE_CHANCE := 0.35
 const STAGGER_TIME := 1.05
+## Real physics ragdoll time after a hit, then a short get-up blend back to the
+## standing kid at its home spot.
+const RAGDOLL_TIME := 1.15
+const GETUP_TIME := 0.32
 const FACE_YAW_RED := -PI * 0.5
 const FACE_YAW_BLUE := PI * 0.5
 
@@ -40,6 +44,8 @@ class BattleKid:
 	var windup := 0.0
 	var throw_anim := 0.0
 	var stagger_t := 0.0
+	var ragdoll_t := 0.0
+	var getup_t := 0.0
 	var dodge_t := 0.0
 	var dodge_dir := 1.0
 	var target: BattleKid = null
@@ -66,6 +72,8 @@ var _bursts: Array[Dictionary] = []
 var _camera: Camera3D
 var _time := 0.0
 var _rng := RandomNumberGenerator.new()
+var _active_ragdolls := 0
+var _total_ragdolls := 0
 
 
 func _ready() -> void:
@@ -98,6 +106,16 @@ func get_throw_count() -> int:
 	return swing_count
 
 
+## How many menu kids are ragdolling right now.
+func ragdoll_count() -> int:
+	return _active_ragdolls
+
+
+## Total ragdoll hits since the backdrop started (tests / debug).
+func total_ragdolls() -> int:
+	return _total_ragdolls
+
+
 # -- Frame update -------------------------------------------------------------
 
 func _process(delta: float) -> void:
@@ -122,6 +140,28 @@ func _update_camera(delta: float) -> void:
 
 
 func _update_kid(kid: BattleKid, delta: float) -> void:
+	# Real ragdoll in progress: physics drives the skeleton while it tumbles.
+	if kid.ragdoll_t > 0.0:
+		kid.ragdoll_t = maxf(0.0, kid.ragdoll_t - delta)
+		kid.windup = 0.0
+		kid.target = null
+		kid.throw_anim = 0.0
+		kid.held.visible = false
+		if kid.ragdoll_t <= 0.0:
+			_finish_ragdoll(kid)
+		return
+	# Get up: blend from the knockout pose back to standing before fighting again.
+	if kid.getup_t > 0.0:
+		kid.getup_t = maxf(0.0, kid.getup_t - delta)
+		kid.windup = 0.0
+		kid.target = null
+		kid.held.visible = false
+		kid.model.set_knockout(clampf(kid.getup_t / GETUP_TIME, 0.0, 1.0))
+		kid.model.drive_anim_smooth(0.35, 0.0, 0.0, delta)
+		if kid.getup_t <= 0.0:
+			kid.model.set_knockout(0.0)
+			kid.think_t = _rng.randf_range(0.4, 0.9)
+		return
 	var stunned := kid.stagger_t > 0.0
 	if stunned:
 		kid.stagger_t = maxf(0.0, kid.stagger_t - delta)
@@ -175,7 +215,7 @@ func _update_kid(kid: BattleKid, delta: float) -> void:
 func _begin_throw(kid: BattleKid) -> void:
 	var enemies: Array[BattleKid] = []
 	for other in _kids:
-		if other.team != kid.team and other.stagger_t <= 0.0:
+		if other.team != kid.team and other.stagger_t <= 0.0 and other.ragdoll_t <= 0.0 and other.getup_t <= 0.0:
 			enemies.append(other)
 	if enemies.is_empty():
 		kid.think_t = 0.25
@@ -191,7 +231,7 @@ func _release_throw(kid: BattleKid) -> void:
 	var target := kid.target
 	kid.target = null
 	swing_count += 1
-	if target == null or target.stagger_t > 0.0:
+	if target == null or target.stagger_t > 0.0 or target.ragdoll_t > 0.0 or target.getup_t > 0.0:
 		return
 	# The target may hop aside; the ball is already committed to this spot.
 	if _rng.randf() < DODGE_CHANCE:
@@ -244,20 +284,82 @@ func _update_balls(delta: float) -> void:
 			continue
 		_spawn_splat(ball.end, 13)
 		var target := ball.target
-		if target != null and target.stagger_t <= 0.0:
+		if target != null and target.stagger_t <= 0.0 and target.ragdoll_t <= 0.0 and target.getup_t <= 0.0:
 			var flat := Vector2(target.pos.x - ball.end.x, target.pos.z - ball.end.z).length()
 			if flat <= 0.95:
-				target.stagger_t = STAGGER_TIME
-				target.model.play_hit()
-				target.windup = 0.0
-				target.target = null
-				target.throw_anim = 0.0
+				_hit_kid(target, ball.end - ball.start)
 				if ball.team == RED:
 					red_score += 1
 				else:
 					blue_score += 1
 		ball.node.queue_free()
 		_balls.remove_at(i)
+
+
+## A snowball connected with `kid`: launch its real ragdoll (the KidRagdoll
+## from the game's rival kids) and restore the standing kid at home after it
+## settles. Falls back to the simple stagger if the model has no skeleton or
+## the backdrop is not in a physics world.
+func _hit_kid(kid: BattleKid, hit_dir: Vector3) -> void:
+	if kid == null or kid.model == null:
+		return
+	kid.windup = 0.0
+	kid.target = null
+	kid.throw_anim = 0.0
+	kid.dodge_t = 0.0
+	kid.stagger_t = 0.0
+	kid.held.visible = false
+	# Normalise the visual so the skeleton is upright at unit scale when the
+	# ragdoll captures its bone world poses.
+	kid.pos = kid.home
+	kid.root.position = Vector3(kid.home.x, 0.0, kid.home.z)
+	kid.visual.scale = Vector3.ONE
+	kid.visual.position = Vector3.ZERO
+	kid.visual.rotation.x = 0.0
+	kid.visual.rotation.z = 0.0
+	var launched := false
+	if is_inside_tree() and is_instance_valid(kid.model) and kid.model.is_inside_tree() and get_world_3d() != null:
+		kid.model.ensure_built()
+		if kid.model.skeleton != null:
+			var flat := Vector3(hit_dir.x, 0.0, hit_dir.z)
+			var back := Vector3(0.0, 0.0, 1.0 if kid.team == RED else -1.0)
+			var launch := KidRagdoll.knock_launch(flat, back, KidRagdoll.KNOCK_SPEED, KidRagdoll.KNOCK_LIFT)
+			launched = kid.model.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
+	if launched:
+		kid.ragdoll_t = RAGDOLL_TIME
+		kid.getup_t = 0.0
+		_active_ragdolls += 1
+		_total_ragdolls += 1
+		if kid.shadow != null and is_instance_valid(kid.shadow):
+			kid.shadow.visible = false
+	else:
+		kid.stagger_t = STAGGER_TIME
+		kid.model.play_hit()
+
+
+## Ragdoll settled: stop the physics, snap the kid back to its home spot and
+## start the short get-up blend.
+func _finish_ragdoll(kid: BattleKid) -> void:
+	if kid == null:
+		return
+	if kid.model != null and is_instance_valid(kid.model) and kid.model.is_ragdolled():
+		kid.model.stop_ragdoll()
+	_active_ragdolls = maxi(0, _active_ragdolls - 1)
+	kid.ragdoll_t = 0.0
+	kid.pos = kid.home
+	kid.root.position = Vector3(kid.home.x, 0.0, kid.home.z)
+	kid.root.rotation.y = FACE_YAW_RED if kid.team == RED else FACE_YAW_BLUE
+	kid.visual.position = Vector3.ZERO
+	kid.visual.rotation.x = 0.0
+	kid.visual.rotation.z = 0.0
+	kid.visual.scale = Vector3.ONE
+	if kid.shadow != null and is_instance_valid(kid.shadow):
+		kid.shadow.visible = true
+		kid.shadow.scale = Vector3.ONE
+	kid.model.set_knockout(0.0)
+	kid.held.visible = false
+	kid.getup_t = GETUP_TIME
+	kid.think_t = _rng.randf_range(0.5, 1.0)
 
 
 func _spawn_splat(pos: Vector3, amount: int) -> void:
@@ -379,6 +481,20 @@ func _build_environment() -> void:
 func _build_arena() -> void:
 	var ground := GameVisuals.box(self, Vector3(70.0, 0.2, 50.0), Vector3(0.0, -0.12, -6.0), Color("eef6ff"), Vector3.ZERO, "SnowGround")
 	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Floor collider (layer 1) so ragdolled kids land on the snow instead of
+	# falling through the backdrop world.
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "MenuFloorCollider"
+	floor_body.collision_layer = 1
+	floor_body.collision_mask = 0
+	floor_body.position = Vector3(0.0, -0.12, -6.0)
+	var floor_shape := BoxShape3D.new()
+	floor_shape.size = Vector3(70.0, 0.2, 50.0)
+	var floor_cs := CollisionShape3D.new()
+	floor_cs.name = "Shape"
+	floor_cs.shape = floor_shape
+	floor_body.add_child(floor_cs)
+	add_child(floor_body)
 
 	# Icy play pad with soft team zones on each side.
 	var pad := GameVisuals.sphere(self, 1.0, Vector3(0.0, -0.02, 0.0), Color("c6d8ee"), Vector3(10.6, 0.02, 5.2), "ArenaPad")

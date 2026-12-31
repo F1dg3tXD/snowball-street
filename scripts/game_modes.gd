@@ -1,12 +1,17 @@
 class_name GameModes
 extends RefCounted
-## Game mode registry for Snowball Street. Every mode id matches the names
-## listed in mods/ModHelp.txt (MapTypes): infinite, arena, koth, ctf, tdm, ffa.
+## Game mode registry for Snowball Street. Every arena map mode id matches the
+## names listed in mods/ModHelp.txt (MapTypes): infinite, arena, koth, ctf,
+## tdm, ffa. Arena is still a map type for mods and multiplayer maps, but it
+## is no longer offered as a solo mode.
 ##
-## Solo modes:  infinite (endless streamed street), arena (waves in an arena),
-##              tutorial (guided practice in the Training Yard map) and coop
-##              (Santa Hunt: "The Stolen Charity Fund" on a generated
-##              neighborhood, with the full story, in solo or co-op).
+## Solo modes:  tutorial (guided practice in the Training Yard map, the first
+##              mode shown on a new game), dungeon (Infinite Dungeon: one
+##              life, endless waves on the generated Santa Hunt neighborhood,
+##              high scores and a leaderboard), infinite (endless streamed
+##              street) and coop (Santa Hunt: "The Stolen Charity Fund" on a
+##              generated neighborhood, with the full story, in solo or
+##              co-op).
 ## Multiplayer: ffa (free for all), tdm (team deathmatch), koth (king of the
 ##              hill), ctf (capture the flag) and coop (co-op Santa Hunt, a
 ##              generated neighborhood run; the host shares its seed). Versus
@@ -14,6 +19,7 @@ extends RefCounted
 
 const INFINITE := "infinite"
 const ARENA := "arena"
+const DUNGEON := "dungeon"
 const TUTORIAL := "tutorial"
 const KOTH := "koth"
 const CTF := "ctf"
@@ -26,9 +32,10 @@ const STORY := "story"
 
 ## The six arena map modes from mods/ModHelp.txt (used for mods and maps).
 const ALL: Array[String] = [INFINITE, ARENA, KOTH, CTF, TDM, FFA]
-## Every mode the game knows, including the solo-only Tutorial.
-const KNOWN: Array[String] = [TUTORIAL, INFINITE, ARENA, KOTH, CTF, TDM, FFA, COOP]
-const SOLO_MODES: Array[String] = [INFINITE, ARENA, TUTORIAL, COOP]
+## Every mode the game knows, including the solo-only Tutorial and Dungeon.
+const KNOWN: Array[String] = [TUTORIAL, DUNGEON, INFINITE, ARENA, KOTH, CTF, TDM, FFA, COOP]
+## Tutorial is first so a new game shows it first in the solo mode picker.
+const SOLO_MODES: Array[String] = [TUTORIAL, DUNGEON, INFINITE, COOP]
 const MULTIPLAYER_MODES: Array[String] = [FFA, TDM, KOTH, CTF, COOP]
 ## Versus modes are played in rounds; after each round the losing players pick
 ## upgrade cards and the round winners get nothing.
@@ -63,13 +70,14 @@ const PLAYER_PALETTES: Array[Dictionary] = [
 
 const DESCRIPTIONS := {
 	INFINITE: "Endless streamed street. Survive waves of rival kids and run as far as you can.",
-	ARENA: "Free-area arena survival. Fight waves of rival kids around the whole map.",
+	ARENA: "Free-area arena map type for mods.",
+	DUNGEON: "Infinite Dungeon: one life, endless rival waves on the generated Snowball Street neighborhood from Santa Hunt. Survive, score high and climb the leaderboard.",
 	TUTORIAL: "Coach Frost teaches you the controls step by step in a quiet training yard: move, jump, cover, throw, aim, homing shot and lob.",
 	FFA: "Every player for themselves. Best of 3 rounds; first to 3 knockouts takes a round. Losers pick a modifier card.",
 	TDM: "Red against blue. Best of 3 rounds; first team to 8 knockouts takes a round. Losers pick a modifier card.",
 	KOTH: "Hold the hill. Stand alone on the hill to score; first to 10 s takes a round in a best-of-3. Losers pick a modifier card.",
 	CTF: "Steal the other team's flag and bring it home. Best of 3 rounds; first team to 1 capture takes a round. Losers pick a modifier card.",
-	COOP: "Solo Santa Hunt: The Stolen Charity Fund. Clear districts, take giant keys, open gates, talk to three witnesses, find Santa's hidden hideout and bring the charity fund back from the Mall Santa and his Mall Cops. Solo play runs the full story; in co-op the host shares the map seed and the team hunts Santa and his Mall Cops together.",
+	COOP: "Solo Santa Hunt: The Stolen Charity Fund. Clear districts, take giant keys, open gates, talk to witnesses for optional clues, find Santa's hidden hideout and bring the charity fund back from the Mall Santa and his Mall Cops. Solo play runs the full story; in co-op the host shares the map seed and the team hunts Santa and his Mall Cops together.",
 }
 
 
@@ -83,6 +91,10 @@ static func normalize(id: String, multiplayer: bool = false) -> String:
 		return id if MULTIPLAYER_MODES.has(id) else FFA
 	if id == STORY:
 		return COOP
+	# Arena is no longer a listed solo mode: only the mods menu still runs a
+	# mod's arena map with it. Every unlisted mode falls back to Infinite Run.
+	if id == ARENA:
+		return ARENA
 	return id if SOLO_MODES.has(id) else INFINITE
 
 
@@ -104,6 +116,8 @@ static func display_name(id: String) -> String:
 			return "Infinite Run"
 		ARENA:
 			return "Arena Survival"
+		DUNGEON:
+			return "Infinite Dungeon"
 		TUTORIAL:
 			return "Tutorial"
 		FFA:
@@ -125,6 +139,8 @@ static func short_name(id: String) -> String:
 			return "INFINITE RUN"
 		ARENA:
 			return "ARENA SURVIVAL"
+		DUNGEON:
+			return "INFINITE DUNGEON"
 		TUTORIAL:
 			return "TUTORIAL"
 		FFA:
@@ -174,6 +190,8 @@ static func round_title(id: String) -> String:
 			return "FIND AND DEFEAT MALL SANTA"
 		ARENA:
 			return "ARENA SURVIVAL"
+		DUNGEON:
+			return "INFINITE DUNGEON"
 		INFINITE:
 			return "INFINITE RUN"
 		TUTORIAL:
@@ -221,6 +239,10 @@ static func required_features(id: String) -> Array[String]:
 			return ["stream"]
 		ARENA:
 			return ["any_spawn"]
+		DUNGEON:
+			# Infinite Dungeon builds the same generated neighborhood as Santa
+			# Hunt, so it needs no entities from the map scene.
+			return []
 		TUTORIAL:
 			return ["any_spawn"]
 		FFA:

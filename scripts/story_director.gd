@@ -10,13 +10,13 @@ extends Node
 ##   explore   - three witnesses stand in different districts: Milo in South
 ##               Gate (a0), Rosa in Maple Row Center (a2) and Sam in Station
 ##               Square (a5). Talk to them with A; their speech bubble keeps
-##               the clue. Reaching them needs rival waves cleared and gates
-##               opened with the giant keys they drop.
-##   clues_done- all three clues found.
-##   search    - all clues found: track Santa to his hideout. Wait for the
-##               hideout district's wave to be cleared (and the sliding mall
-##               doors opened for the mall) and walk up to the stage. Santa
-##               stays hidden until the kid actually finds him.
+##               the clue. Clues are OPTIONAL: the kid can fight Mall Santa
+##               with zero, one, two or all three clues.
+##   clues_done- all three clues found (flavour only).
+##   search    - track Santa to his hideout. Wait for the hideout district's
+##               wave to be cleared (and the sliding mall doors opened for the
+##               mall) and walk up to the stage. Santa stays hidden until the
+##               kid actually finds him.
 ##   confront  - Santa is cornered behind his Mall Cops: letterboxed
 ##               confrontation with Santa and the Mall Cops.
 ##   boss      - snowball fight against the Mall Santa and his Mall Cops
@@ -109,6 +109,11 @@ func is_busy() -> bool:
 func objective_text() -> String:
 	match stage:
 		"explore":
+			var hideout_ready := false
+			if _main != null and is_instance_valid(_main) and _main.has_method("hunt_hideout_ready"):
+				hideout_ready = bool(_main.call("hunt_hideout_ready"))
+			if hideout_ready:
+				return "FIND SANTA'S HIDEOUT  •  CLUES OPTIONAL  %d / 3" % clues
 			return "CLUES  %d / 3  •  FIND THE WITNESSES IN THE DISTRICTS" % clues
 		"clues_done":
 			return "CLUES  3 / 3"
@@ -116,7 +121,7 @@ func objective_text() -> String:
 			var keys := 0
 			if _main != null and is_instance_valid(_main):
 				keys = int(_main.get("_keys"))
-			return "FIND SANTA'S HIDEOUT  •  KEYS %d  •  CLEAR DISTRICTS, OPEN GATES" % keys
+			return "FIND SANTA'S HIDEOUT  •  KEYS %d  •  CLUES OPTIONAL %d / 3" % [keys, clues]
 		"confront":
 			return "CAUGHT UP WITH THE MALL SANTA"
 		"boss":
@@ -145,10 +150,11 @@ func update(_delta: float, allow_talk: bool = true) -> void:
 		return
 	if _active_balloon != null or not _playing() or _player == null:
 		return
-	match stage:
-		"explore":
-			_update_explore(allow_talk)
-		"search":
+	if stage == "explore" or stage == "search":
+		_update_explore(allow_talk)
+		# Clues are optional: once the hideout district is cleared the kid can
+		# walk up to Santa even without talking to every witness.
+		if not _busy and _player.active:
 			_update_search()
 
 
@@ -202,7 +208,7 @@ func _update_explore(allow_talk: bool = true) -> void:
 
 
 func _talk_to(npc: StoryNpc) -> void:
-	if _busy or stage != "explore" or npc == null or not is_instance_valid(npc) or npc.talked:
+	if _busy or (stage != "explore" and stage != "search") or npc == null or not is_instance_valid(npc) or npc.talked:
 		return
 	_busy = true
 	npc.set_prompt_shown(false)
@@ -255,9 +261,6 @@ func _spawn_npcs() -> void:
 # -- Search for the hidden Santa -----------------------------------------------
 
 func _update_search() -> void:
-	for npc: StoryNpc in _npcs:
-		if is_instance_valid(npc):
-			npc.set_prompt_shown(false)
 	if _main == null or not is_instance_valid(_main) or _neighborhood == null:
 		return
 	if not bool(_main.call("hunt_hideout_ready")):
@@ -303,7 +306,7 @@ func _npc_spot(district_id: String, index: int) -> Vector3:
 # -- Confrontation and boss ----------------------------------------------------
 
 func _begin_confrontation() -> void:
-	if _busy or stage != "search":
+	if _busy or (stage != "search" and stage != "explore"):
 		return
 	_busy = true
 	stage = "confront"

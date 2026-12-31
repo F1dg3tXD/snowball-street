@@ -23,6 +23,10 @@ const SPEED_MIN := 7.5
 const SPEED_MAX := 10.0
 ## Clear strip kept free of new cover/props along each lane (m from centreline).
 const LANE_CLEAR_HALF := 5.5
+## Street grid lines (rows/columns) inside the outer ring. Traffic prefers
+## these so cars drive around the district blocks and through the crossings
+## the kid walks over, not only on the far outer ring.
+const INNER_LINES: Array[int] = [4, 8]
 
 var _cars: Array[TrafficCar] = []
 
@@ -91,9 +95,11 @@ static func _cell_center(gx: int, gz: int) -> Vector3:
 	return Vector3((float(gx) - GRID_HALF_CELLS) * CELL_SIZE, 0.0, (float(gz) - GRID_HALF_CELLS) * CELL_SIZE)
 
 
-## Build the traffic for `seed_value` on the given corridor cells. Clears any
-## previous cars and children.
-func setup(seed_value: int, cells: Array[Vector2i]) -> void:
+## Build the traffic for `seed_value` on the given corridor cells. `focus` is
+## the player's start point: inner street runs near it are picked first so a
+## car is a real threat in the playable area, not only on the far outer ring.
+## Clears any previous cars and children.
+func setup(seed_value: int, cells: Array[Vector2i], focus: Vector3 = Vector3.ZERO) -> void:
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -103,15 +109,34 @@ func setup(seed_value: int, cells: Array[Vector2i]) -> void:
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(seed_value) ^ 0x54524146
-	# Longest runs first, with a seeded shuffle inside equal lengths.
+	# Inner street runs first (they pass the district blocks and gates), then
+	# the runs closest to the player start, then the longest runs, with a
+	# seeded shuffle for ties.
 	var ranked: Array[Dictionary] = []
 	for i in runs.size():
-		ranked.append({"index": i, "rank": rng.randf()})
+		var run: Dictionary = runs[i]
+		var a: Vector3 = run["start_center"] as Vector3
+		var b: Vector3 = run["end_center"] as Vector3
+		var mid := (a + b) * 0.5
+		var along := clampf((focus - a).dot((b - a).normalized()), 0.0, (b - a).length())
+		var closest := a + (b - a).normalized() * along
+		ranked.append({
+			"index": i, "rank": rng.randf(),
+			"inner": 1 if INNER_LINES.has(int(run["line"])) else 0,
+			"dist": Vector2(closest.x - focus.x, closest.z - focus.z).length(),
+			"mid_dist": Vector2(mid.x - focus.x, mid.z - focus.z).length(),
+		})
 	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["inner"]) != int(b["inner"]):
+			return int(a["inner"]) > int(b["inner"])
+		if absf(float(a["dist"]) - float(b["dist"])) > 0.5:
+			return float(a["dist"]) < float(b["dist"])
 		var ca := int(runs[int(a["index"])]["cells"])
 		var cb := int(runs[int(b["index"])]["cells"])
 		if ca != cb:
 			return ca > cb
+		if absf(float(a["mid_dist"]) - float(b["mid_dist"])) > 0.5:
+			return float(a["mid_dist"]) < float(b["mid_dist"])
 		return float(a["rank"]) < float(b["rank"])
 	)
 	var chosen: Array[int] = []

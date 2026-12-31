@@ -5,7 +5,7 @@ extends Node
 ## the "SFX" bus, the main menu tune plays on the "Music" bus (see Game).
 
 const RATE := 22050
-const VOICE_COUNT := 8
+const VOICE_COUNT := 16
 
 static var _menu_music_cache: AudioStreamWAV = null
 
@@ -62,6 +62,41 @@ func _build_streams() -> void:
 	_streams["capture"] = _sequence(0.52, [523.0, 659.0, 784.0, 1046.0, 1319.0], 0.38, "triangle")
 	# Winning a multiplayer match.
 	_streams["win"] = _sequence(0.90, [523.0, 659.0, 784.0, 1046.0, 1319.0, 1568.0], 0.42, "triangle")
+	# Car horn: two rising beeps with a warm body.
+	_streams["honk"] = _mix([
+		_sequence(0.38, [392.0, 392.0, 493.88, 493.88], 0.32, "square"),
+		_sequence(0.38, [392.0, 392.0, 493.88, 493.88], 0.18, "triangle"),
+	])
+	# Snowball smacking a person.
+	_streams["splat"] = _mix([_noise_burst(0.22, 0.48, 0.45), _tone(0.20, 220.0, 80.0, 0.34, "sine")])
+	# Mall shopper reactions.
+	_streams["shopper_gasp"] = _tone(0.22, 480.0, 980.0, 0.26, "sine")
+	_streams["shopper_grunt"] = _tone(0.26, 210.0, 95.0, 0.30, "square")
+	_streams["shopper_scream"] = _sequence(0.44, [784.0, 987.77, 1174.66, 987.77, 784.0], 0.22, "triangle")
+	# Shove from an angry shopper.
+	_streams["push"] = _mix([_noise_burst(0.24, 0.36, 0.28), _tone(0.20, 145.0, 70.0, 0.28, "sine")])
+	# Menu and UI ticks.
+	_streams["ui_move"] = _tone(0.07, 520.0, 600.0, 0.18, "triangle")
+	_streams["ui_confirm"] = _sequence(0.16, [659.25, 987.77], 0.24, "triangle")
+	_streams["ui_back"] = _sequence(0.16, [523.25, 392.0], 0.22, "triangle")
+	# Minimap reveal ping.
+	_streams["minimap_ping"] = _sequence(0.22, [880.0, 1318.51], 0.20, "sine")
+	# Sliding doors and giant gates.
+	_streams["door_open"] = _mix([_noise_burst(0.42, 0.24, 0.12), _tone(0.40, 150.0, 110.0, 0.18, "sine")])
+	_streams["gate_open"] = _mix([_noise_burst(0.58, 0.30, 0.18), _tone(0.58, 90.0, 160.0, 0.24, "square")])
+	# Holiday bell, coin pickup and high-score fanfare.
+	_streams["bell"] = _mix([_tone(0.70, 1318.51, 1318.51, 0.20, "sine"), _tone(0.55, 1760.0, 1760.0, 0.11, "sine")])
+	_streams["coin"] = _sequence(0.22, [1174.66, 1567.98], 0.24, "triangle")
+	_streams["highscore"] = _sequence(0.80, [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98], 0.34, "triangle")
+	# Infinite Dungeon start sting.
+	_streams["dungeon_start"] = _mix([
+		_sequence(0.70, [196.0, 164.81, 123.47, 146.83], 0.32, "square"),
+		_sequence(0.70, [392.0, 329.63, 246.94, 293.66], 0.14, "triangle"),
+	])
+	# Boss growl.
+	_streams["boss_roar"] = _mix([_tone(0.75, 130.0, 48.0, 0.30, "square"), _noise_burst(0.75, 0.34, 0.14)])
+	# Looping mall ambience (soft pad and distant crowd murmur).
+	_streams["ambient_mall"] = _ambient_mall()
 
 
 func stop_all() -> void:
@@ -166,6 +201,36 @@ static func make_menu_music() -> AudioStreamWAV:
 	return wav
 
 
+## Soft looping mall ambience: a warm A-major pad with filtered crowd noise.
+func _ambient_mall() -> AudioStreamWAV:
+	var duration := 2.6
+	var count := int(duration * float(RATE))
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var p1 := 0.0
+	var p2 := 0.0
+	var p3 := 0.0
+	var murmur := 0.0
+	for i in count:
+		var t := float(i) / float(RATE)
+		# Fade the pad against the loop seam with a slow swell.
+		var swell := 0.85 + 0.15 * sin(TAU * t / duration)
+		p1 += TAU * 220.0 / float(RATE)
+		p2 += TAU * 277.18 / float(RATE)
+		p3 += TAU * 329.63 / float(RATE)
+		var s := (sin(p1) + sin(p2) * 0.65 + sin(p3) * 0.45) * 0.055 * swell
+		var raw := fposmod(sin(float(i) * 12.9898) * 43758.5453, 1.0) * 2.0 - 1.0
+		murmur = lerpf(murmur, raw, 0.03)
+		var chatter := 0.5 + 0.5 * sin(t * 5.3) * sin(t * 1.7)
+		s += murmur * chatter * 0.09
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32767.0))
+	var wav := _wrap(data)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = count
+	return wav
+
+
 static func _wrap(data: PackedByteArray) -> AudioStreamWAV:
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
@@ -175,7 +240,7 @@ static func _wrap(data: PackedByteArray) -> AudioStreamWAV:
 	return wav
 
 
-func _tone(duration: float, freq_start: float, freq_end: float, volume: float, wave: String) -> AudioStreamWAV:
+static func _tone(duration: float, freq_start: float, freq_end: float, volume: float, wave: String) -> AudioStreamWAV:
 	var count := maxi(1, int(duration * RATE))
 	var data := PackedByteArray()
 	data.resize(count * 2)
@@ -194,7 +259,7 @@ func _tone(duration: float, freq_start: float, freq_end: float, volume: float, w
 	return _wrap(data)
 
 
-func _noise_burst(duration: float, volume: float, smoothness: float) -> AudioStreamWAV:
+static func _noise_burst(duration: float, volume: float, smoothness: float) -> AudioStreamWAV:
 	var count := maxi(1, int(duration * RATE))
 	var data := PackedByteArray()
 	data.resize(count * 2)
@@ -208,7 +273,7 @@ func _noise_burst(duration: float, volume: float, smoothness: float) -> AudioStr
 	return _wrap(data)
 
 
-func _sequence(duration: float, freqs: Array, volume: float, wave: String) -> AudioStreamWAV:
+static func _sequence(duration: float, freqs: Array, volume: float, wave: String) -> AudioStreamWAV:
 	var count := maxi(1, int(duration * RATE))
 	var data := PackedByteArray()
 	data.resize(count * 2)
@@ -230,7 +295,7 @@ func _sequence(duration: float, freqs: Array, volume: float, wave: String) -> Au
 	return _wrap(data)
 
 
-func _mix(parts: Array) -> AudioStreamWAV:
+static func _mix(parts: Array) -> AudioStreamWAV:
 	var longest := 0
 	for wav in parts:
 		var stream := wav as AudioStreamWAV

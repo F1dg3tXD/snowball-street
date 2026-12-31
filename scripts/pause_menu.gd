@@ -18,6 +18,8 @@ const WHITE := Color("f8fbff")
 const OPTIONS_SCENE := "res://menuExamples/scenes/windows/pause_menu_options_window.tscn"
 
 var _root: Control
+var _panel: PanelContainer
+var _panel_tween: Tween
 var _subtitle: Label
 var _resume_button: Button
 var _restart_button: Button
@@ -60,15 +62,47 @@ func open(is_multiplayer: bool) -> void:
 	_main_button.text = "Leave Match" if _multiplayer else "Main Menu"
 	visible = true
 	UiModal.push(_root)
+	_animate_open()
 	if _nav != null:
 		_nav.set_enabled(true)
 	_resume_button.grab_focus()
+
+
+## Panel pop + fade on open (220 ms ease-out, runs while the tree is paused).
+## The root keeps the exact compact UI scale set by UiScale.wrap_layer().
+func _animate_open() -> void:
+	if _panel == null or not is_instance_valid(_panel):
+		return
+	if _panel_tween != null and _panel_tween.is_valid():
+		_panel_tween.kill()
+	_panel.modulate.a = 0.0
+	_panel.scale = Vector2(0.96, 0.96)
+	if not is_inside_tree():
+		_panel.modulate.a = 1.0
+		_panel.scale = Vector2.ONE
+		return
+	_panel_tween = _panel.create_tween()
+	_panel_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_panel_tween.set_ease(Tween.EASE_OUT)
+	_panel_tween.set_trans(Tween.TRANS_CUBIC)
+	_panel_tween.tween_callback(func() -> void:
+		if is_instance_valid(_panel):
+			_panel.pivot_offset = _panel.size * 0.5
+	)
+	_panel_tween.tween_property(_panel, "modulate:a", 1.0, 0.22)
+	_panel_tween.parallel().tween_property(_panel, "scale", Vector2.ONE, 0.22)
 
 
 func close() -> void:
 	if not visible:
 		return
 	_close_options()
+	if _panel_tween != null and _panel_tween.is_valid():
+		_panel_tween.kill()
+	_panel_tween = null
+	if _panel != null and is_instance_valid(_panel):
+		_panel.scale = Vector2.ONE
+		_panel.modulate.a = 1.0
 	visible = false
 	UiModal.pop(_root)
 	if _nav != null:
@@ -178,6 +212,7 @@ func _make_button(text: String, accent: Color, base_bg: Color) -> Button:
 	var button := Button.new()
 	button.text = text
 	_style_button(button, accent, base_bg)
+	MenuStyle.add_focus_lift(button)
 	return button
 
 
@@ -200,6 +235,7 @@ func _build() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var panel := PanelContainer.new()
+	_panel = panel
 	panel.add_theme_stylebox_override("panel", _panel_style(NAVY_PANEL, Color(0.62, 0.85, 1.0, 0.75), 4, 28))
 	center.add_child(panel)
 

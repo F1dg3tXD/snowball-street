@@ -1088,6 +1088,21 @@ func _start_knockdown(from_dir: Vector3) -> void:
 	_pawn.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
 
 
+## Shoved by a mall shopper: ragdoll and get up, with NO heart loss and no
+## hit feedback. Returns true when the shove started.
+func apply_push(from_dir: Vector3) -> bool:
+	if not active or downed or knocked_down:
+		return false
+	if invuln_time > 0.0 or is_protected() or is_airborne() or dashing:
+		return false
+	var dir := from_dir
+	dir.y = 0.0
+	if dir.length() < 0.05:
+		dir = -facing
+	_start_knockdown(dir.normalized())
+	return true
+
+
 ## Stand back up where the ragdoll came to rest (after a car run-over).
 func _recover_from_knockdown() -> void:
 	var hip := global_position

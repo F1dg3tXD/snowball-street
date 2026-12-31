@@ -31,14 +31,41 @@ const ELEVATOR_SPEED := 2.6
 const CUTOUT_RADIUS := 10.0
 const CUTOUT_HEIGHT := 1.2
 const CUTOUT_SHADER_PATH := "res://shaders/mall_cutout.gdshader"
-const SHOP_NAMES: Array[String] = [
-	"TOY EMPORIUM", "BOOK NOOK", "COCOA CORNER", "SPORTS DEPOT",
-	"GAME ARCADE", "BAKERY", "WINTER WEAR", "TECH HUT", "GIFT GALLERY",
-]
 const DECO_NAMES: Array[String] = [
 	"TOYS", "BOOKS", "COFFEE", "GAMES", "BAKERY", "FASHION",
 	"SPORTS", "ELECTRONICS", "CARDS", "CANDLES", "SHOES", "HATS",
+	"JEWELRY", "CANDY", "MUSIC", "PIZZA", "PHOTOS", "TEA",
+	"SKI SHOP", "SNOW GLOBES", "STATIONERY", "SCARVES", "PETS", "FLOWERS",
 ]
+## Themed stores for the four combat shop cells (name, facade wall, awning
+## accent, trim/glow colour and merchandise kind used by the room prefab).
+## Blender sign mesh for every storefront bay name (see DECO_NAMES).
+const STORE_SIGN_IDS := {
+	"TOYS": "bay_toys", "BOOKS": "bay_books", "COFFEE": "bay_coffee",
+	"GAMES": "bay_games", "BAKERY": "bay_bakery", "FASHION": "bay_fashion",
+	"SPORTS": "bay_sports", "ELECTRONICS": "bay_electronics", "CARDS": "bay_cards",
+	"CANDLES": "bay_candles", "SHOES": "bay_shoes", "HATS": "bay_hats",
+	"JEWELRY": "bay_jewelry", "CANDY": "bay_candy", "MUSIC": "bay_music",
+	"PIZZA": "bay_pizza", "PHOTOS": "bay_photos", "TEA": "bay_tea",
+	"SKI SHOP": "bay_ski", "SNOW GLOBES": "bay_snowglobes",
+	"STATIONERY": "bay_stationery", "SCARVES": "bay_scarves",
+	"PETS": "bay_pets", "FLOWERS": "bay_flowers",
+}
+const STORE_THEMES: Array[Dictionary] = [
+	{"name": "TOY SHOP", "kind": "toys", "wall": Color("7fb3ff"), "accent": Color("e63946"), "trim": Color("ffd166")},
+	{"name": "BAKERY", "kind": "bakery", "wall": Color("f6d7a7"), "accent": Color("c97b3c"), "trim": Color("ffe6b0")},
+	{"name": "BOOK SHOP", "kind": "books", "wall": Color("b7d3c4"), "accent": Color("2a6f6b"), "trim": Color("d9f2e6")},
+	{"name": "GIFT SHOP", "kind": "gifts", "wall": Color("e8b7c8"), "accent": Color("b5175a"), "trim": Color("ffd9e6")},
+	{"name": "SPORTS DEPOT", "kind": "sports", "wall": Color("a9c8e8"), "accent": Color("1d4ed8"), "trim": Color("bfe3ff")},
+	{"name": "SWEET SHOP", "kind": "sweets", "wall": Color("f3c1dc"), "accent": Color("e0568c"), "trim": Color("fff0b8")},
+	{"name": "COCOA CORNER", "kind": "coffee", "wall": Color("d9b99b"), "accent": Color("7c4a2d"), "trim": Color("ffe0b2")},
+	{"name": "FOOD COURT", "kind": "food", "wall": Color("f2c99a"), "accent": Color("d1495b"), "trim": Color("fff1c2")},
+	{"name": "GAME ARCADE", "kind": "arcade", "wall": Color("b8a8ee"), "accent": Color("5b21b6"), "trim": Color("b9f3ff")},
+	{"name": "WINTER WEAR", "kind": "winter", "wall": Color("a9c7e6"), "accent": Color("1d4ed8"), "trim": Color("e0f2fe")},
+]
+## Walkable mall shoppers on the open floor cells and in the lobby.
+const LOBBY_SHOPPER_COUNT := 2
+const FLOOR_SHOPPER_COUNTS: Array[int] = [5, 4, 4]
 const WALL_PALETTE: Array[Color] = [
 	Color("d7e3f0"), Color("e8d5c4"), Color("cde7df"), Color("f1ddc0"),
 	Color("dccfe8"), Color("f3c9c9"), Color("c9d8f0"),
@@ -102,13 +129,18 @@ var _elevator_moving := false
 var _elevator_wait := 0.0
 var _elevator_dir := 1
 var _elevator_light: OmniLight3D
-var _elevator_label: Label3D
+var _elevator_label: Node3D
 var _elev_rails: Array = []
 var _lights: Array[OmniLight3D] = []
 var _cutout_materials: Array[ShaderMaterial] = []
 var _cutout_cache: Dictionary = {}
 var _cutout_center := Vector3.ZERO
 var _cutout_active := false
+## Grid cells (gx, floor, gz) occupied by non-corridor rooms; used to keep
+## walkways, storefronts and shoppers off room floors, stairs and shafts.
+var _occupied_cells: Dictionary = {}
+var _shoppers: Array[MallShopper] = []
+var _shopper_root: Node3D = null
 
 
 func build(p_seed: int) -> void:
@@ -135,6 +167,13 @@ func build(p_seed: int) -> void:
 	_cutout_cache.clear()
 	_cutout_center = Vector3.ZERO
 	_cutout_active = false
+	_occupied_cells.clear()
+	_shoppers.clear()
+	if _shopper_root != null and is_instance_valid(_shopper_root):
+		if _shopper_root.get_parent() != null:
+			_shopper_root.get_parent().remove_child(_shopper_root)
+		_shopper_root.queue_free()
+	_shopper_root = null
 	_shop = {}
 	_boss = {}
 	_shop_door = null
@@ -197,13 +236,16 @@ func build(p_seed: int) -> void:
 	_rooms_container.name = "RoomsContainer"
 	_rooms_container.position = Vector3(0.0, CONTAINER_Y, 0.0)
 	_interior_root.add_child(_rooms_container)
+	_collect_occupied_cells()
 	_bind_generated_layout()
 	_build_shell()
 	_build_floor_slabs()
+	_build_walkway_visuals()
 	_build_roof()
 	_build_elevator_and_gates()
 	_build_facade()
 	_install_cutout_materials()
+	_spawn_shoppers()
 	_compute_signature()
 	update_view([])
 
@@ -470,8 +512,8 @@ func _bind_generated_layout() -> void:
 		var cb := _room_tf(b) * Vector3(0.0, _room_base_y(b), 0.0)
 		return Vector2(ca.x - lobby_center.x, ca.z - lobby_center.z).length_squared() < Vector2(cb.x - lobby_center.x, cb.z - lobby_center.z).length_squared()
 	)
-	var names_pool: Array = SHOP_NAMES.duplicate()
-	_shuffle(names_pool)
+	var themes_pool: Array = STORE_THEMES.duplicate()
+	_shuffle(themes_pool)
 	for i in shop_rooms.size():
 		var room3 := shop_rooms[i] as Node3D
 		_cell_rooms.append(room3)
@@ -479,7 +521,8 @@ func _bind_generated_layout() -> void:
 		var tf := _room_tf(room3)
 		var base_y := _room_base_y(room3)
 		var center_local := tf * Vector3(0.0, base_y, 0.0)
-		var cell_name := str(names_pool[i % names_pool.size()])
+		var theme: Dictionary = themes_pool[i % themes_pool.size()] as Dictionary
+		var cell_name := str(theme["name"])
 		var sz := room3.get("size_in_voxels") as Vector3i
 		var w := float(sz.x) * VOXEL.x
 		var depth := float(sz.z) * VOXEL.z
@@ -492,14 +535,16 @@ func _bind_generated_layout() -> void:
 			var dpos_local: Vector3 = tf * (face["pos"] as Vector3)
 			var exit_dir: Vector3 = tf.basis * (face["dir"] as Vector3)
 			door = MallCellDoor.new()
-			door.setup("%s  •  WAVE %d" % [cell_name, i + 1], i == 0)
+			door.setup(cell_name, i == 0)
 			door.position = dpos_local
 			door.rotation.y = atan2(exit_dir.x, exit_dir.z)
 			_door_root.add_child(door)
 			_cell_doors.append(door)
-		var sign := room3.get_node_or_null("CellSign") as Label3D
-		if sign != null:
-			sign.text = "%s  •  WAVE %d" % [cell_name, i + 1]
+		# Dress the room prefab as its themed store (sign, facade, awning, goods).
+		if room3.has_method("set_cell_sign"):
+			room3.call("set_cell_sign", cell_name, i + 1, theme)
+		if room3.has_method("dress_store"):
+			room3.call("dress_store", cell_name, theme)
 		var slots_local: Array[Vector3] = []
 		for k in 8:
 			var lx := -w * 0.28 + float(k % 4) * (w * 0.18)
@@ -509,7 +554,7 @@ func _bind_generated_layout() -> void:
 			"index": i, "name": cell_name, "floor": floor_i,
 			"center_local": center_local, "slots_local": slots_local,
 			"size": Vector2(w, depth), "yaw": room3.rotation.y,
-			"room": room3, "door": door,
+			"room": room3, "door": door, "theme": str(theme["kind"]),
 		})
 		_build_cell_cover(room3, i, base_y, w, depth)
 	if _shop_room != null:
@@ -672,16 +717,9 @@ func _build_facade() -> void:
 		for side: float in [-1.0, 1.0]:
 			GameVisuals.box(_shell_root, Vector3(12.0, 2.0, 0.2), Vector3(side * 14.0, wy, fz), Color("9fd8ff"), Vector3.ZERO, "MallWindow")
 		GameVisuals.box(_shell_root, Vector3(HALF_W * 2.0 - 2.0, 0.3, 0.4), Vector3(0.0, wy + 1.45, fz), Color("a4161a"), Vector3.ZERO, "MallFacadeTrim")
-	var sign := Label3D.new()
-	sign.name = "MallFacadeSign"
-	sign.text = "SNOWBALL MALL  •  %d FLOORS  •  SHOPS  •  SANTA" % FLOOR_COUNT
-	sign.font_size = 80
-	sign.pixel_size = 0.012
-	sign.outline_size = 18
-	sign.modulate = Color("ffd166")
-	sign.outline_modulate = Color("5a0d12")
-	sign.position = Vector3(0.0, 16.2, fz + 0.2)
-	_shell_root.add_child(sign)
+	var facade_sign := EnvSign.make(_shell_root, "snowball_mall", Vector3(0.0, 16.2, fz + 0.2), 0.0, 1.2, Color("ffd166"), true)
+	if facade_sign != null:
+		facade_sign.name = "MallFacadeSign"
 
 
 func _build_floor_slabs() -> void:
@@ -815,17 +853,9 @@ func _build_elevator_and_gates() -> void:
 	_elevator_light.omni_range = 12.0
 	_elevator_light.position = pos + Vector3(0.0, 2.4, 0.0)
 	_connector_root.add_child(_elevator_light)
-	_elevator_label = Label3D.new()
-	_elevator_label.name = "ElevatorLabel"
-	_elevator_label.font_size = 42
-	_elevator_label.pixel_size = 0.0075
-	_elevator_label.outline_size = 12
-	_elevator_label.modulate = Color("ffd166")
-	_elevator_label.outline_modulate = Color("0b1730")
-	_elevator_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_elevator_label.position = pos + Vector3(0.0, 5.6, 0.0)
-	_connector_root.add_child(_elevator_label)
-	_update_elevator_label()
+	_elevator_label = EnvSign.make(_connector_root, "elevator", pos + Vector3(0.0, 5.6, 0.0), 0.0, 0.55, Color("ffd166"), true)
+	if _elevator_label != null:
+		_elevator_label.name = "ElevatorLabel"
 	# Safety rails around the shaft opening on every floor; they open when the
 	# car is stopped at that floor so players can step on and off.
 	_elev_rails.clear()
@@ -863,10 +893,13 @@ func _update_elevator_rails() -> void:
 
 
 func _update_elevator_label() -> void:
-	if _elevator_label == null:
+	# The elevator sign is a fixed Blender mesh; its glow light pulses while the
+	# car moves so riders can see it from the atrium.
+	if _elevator_label == null or not is_instance_valid(_elevator_label):
 		return
-	var status := "MOVING" if _elevator_moving else "FLOOR %d" % (_elevator_index + 1)
-	_elevator_label.text = "ELEVATOR  •  %s  •  STEP ON TO RIDE" % status
+	var glow := _elevator_label.get_node_or_null("SignGlow") as OmniLight3D
+	if glow != null:
+		glow.light_energy = 1.7 if _elevator_moving else 1.1
 
 
 func elevator_position() -> Vector3:
@@ -970,65 +1003,404 @@ func _set_carried_players_y() -> void:
 
 # -- Decor / signing -------------------------------------------------------------
 
-func _build_decor() -> void:
-	var names := DECO_NAMES.duplicate()
-	_shuffle(names)
-	var labels_used := 0
-	# Hanging floor signs on open slab cells near the lobby.
+## Grid cells (gx, floor, gz) covered by non-corridor rooms (lobby, shops,
+## upgrade shop, boss room, stairs, escalator, elevator).
+func _collect_occupied_cells() -> void:
+	_occupied_cells.clear()
+	if _rooms_container == null or not is_instance_valid(_rooms_container):
+		return
+	for child in _rooms_container.get_children():
+		if not (child is DungeonRoom3D):
+			continue
+		var room := child as DungeonRoom3D
+		if str(room.get("room_kind")) == "corridor":
+			continue
+		var origin := _room_cell_origin(room)
+		var sz := room.get("size_in_voxels") as Vector3i
+		var f0 := _room_floor_index(room)
+		for df in sz.y:
+			for dz in sz.z:
+				for dx in sz.x:
+					_occupied_cells[Vector3i(origin.x + dx, f0 + df, origin.y + dz)] = true
+
+
+## True for an open, walkable floor cell on `f` (slab visual present, no room
+## footprint, no floor hole). Corridors and open atrium cells count as walkway.
+func _cell_is_walkable(f: int, gx: int, gz: int) -> bool:
+	if f < 0 or f >= FLOOR_COUNT or gx < 0 or gx >= GRID_X or gz < 0 or gz >= GRID_Z:
+		return false
+	if bool(_floor_holes[f][gz * GRID_X + gx]) or bool(_floor_visual_holes[f][gz * GRID_X + gx]):
+		return false
+	return not _occupied_cells.has(Vector3i(gx, f, gz))
+
+
+func _floor_walk_cells(f: int) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for gz in GRID_Z:
+		for gx in GRID_X:
+			if _cell_is_walkable(f, gx, gz):
+				out.append(Vector2i(gx, gz))
+	return out
+
+
+func _largest_component(f: int, cells: Array[Vector2i]) -> Array[Vector2i]:
+	var remaining: Dictionary = {}
+	for c: Vector2i in cells:
+		remaining[c] = true
+	var best: Array[Vector2i] = []
+	while not remaining.is_empty():
+		var start: Vector2i = remaining.keys()[0] as Vector2i
+		var queue: Array[Vector2i] = [start]
+		remaining.erase(start)
+		var comp: Array[Vector2i] = []
+		while not queue.is_empty():
+			var cur: Vector2i = queue.pop_front() as Vector2i
+			comp.append(cur)
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var n := cur + d
+				if remaining.has(n):
+					remaining.erase(n)
+					queue.append(n)
+		if comp.size() > best.size():
+			best = comp
+	return best
+
+
+func _bfs_path(f: int, from: Vector2i, to: Vector2i) -> Array[Vector2i]:
+	if from == to:
+		return [from] as Array[Vector2i]
+	var parent: Dictionary = {from: from}
+	var queue: Array[Vector2i] = [from]
+	while not queue.is_empty():
+		var cur: Vector2i = queue.pop_front() as Vector2i
+		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var n := cur + d
+			if parent.has(n) or not _cell_is_walkable(f, n.x, n.y):
+				continue
+			parent[n] = cur
+			if n == to:
+				var path: Array[Vector2i] = [n]
+				var back: Vector2i = cur
+				while back != from:
+					path.append(back)
+					back = parent[back] as Vector2i
+				path.append(from)
+				path.reverse()
+				return path
+			queue.append(n)
+	return [] as Array[Vector2i]
+
+
+## Closed loop of 4-neighbour walkable cell centres on floor `f` for one
+## shopper: a random walk from a start cell plus the shortest path back.
+func _floor_walk_loop(f: int, rng: RandomNumberGenerator) -> Array[Vector3]:
+	var cells := _floor_walk_cells(f)
+	if cells.size() < 4:
+		return [] as Array[Vector3]
+	var comp := _largest_component(f, cells)
+	if comp.size() < 4:
+		return [] as Array[Vector3]
+	var cur: Vector2i = comp[rng.randi() % comp.size()]
+	var start := cur
+	var path: Array[Vector2i] = [cur]
+	var used: Dictionary = {cur: true}
+	for step in 9:
+		var opts: Array[Vector2i] = []
+		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var n := cur + d
+			if _cell_is_walkable(f, n.x, n.y) and not used.has(n):
+				opts.append(n)
+		if opts.is_empty():
+			break
+		cur = opts[rng.randi() % opts.size()]
+		path.append(cur)
+		used[cur] = true
+	var back := _bfs_path(f, cur, start)
+	for i in range(1, back.size() - 1):
+		path.append(back[i])
+	var pts: Array[Vector3] = []
+	for c: Vector2i in path:
+		pts.append(Vector3(float(c.x) * VOXEL.x - HALF_W + VOXEL.x * 0.5, floor_y_local(f) + 0.045, BACK_Z + (float(c.y) + 0.5) * VOXEL.z))
+	return pts
+
+
+## Light tiled walkway on every open floor cell with a red carpet runner down
+## the middle of multi-cell runs. Sits just above the slab visual (never
+## coplanar with floor tops) and is converted to the cutout shader later.
+func _build_walkway_visuals() -> void:
 	for f in FLOOR_COUNT:
 		var fr := _floor_roots[f]
 		var fy := floor_y_local(f)
-		var floor_sign := Label3D.new()
-		floor_sign.name = "MallFloorSign%d" % f
-		floor_sign.text = "FLOOR %d  •  %s" % [f + 1, ["LOBBY SHOPS", "UPGRADE SHOP & SHOPS", "SANTA'S GROTTO"][f]]
-		floor_sign.font_size = 48
-		floor_sign.pixel_size = 0.0075
-		floor_sign.outline_size = 12
-		floor_sign.modulate = Color("fff7ed")
-		floor_sign.outline_modulate = Color("5a0d12")
-		floor_sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		floor_sign.position = Vector3(0.0, fy + 4.2, FRONT_Z - 4.0)
-		fr.add_child(floor_sign)
-	# Decorative snow piles / signs on a few open slab cells per floor.
+		var tile_col := Color("f4ecdf") if f % 2 == 0 else Color("eaf0f8")
+		var tile_top := fy + 0.041
+		for gz in GRID_Z:
+			var gx := 0
+			while gx < GRID_X:
+				if not _cell_is_walkable(f, gx, gz):
+					gx += 1
+					continue
+				var run_start := gx
+				while gx < GRID_X and _cell_is_walkable(f, gx, gz):
+					gx += 1
+				var run_len := gx - run_start
+				var cx := float(run_start) * VOXEL.x - HALF_W + float(run_len) * VOXEL.x * 0.5
+				var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
+				GameVisuals.box(fr, Vector3(float(run_len) * VOXEL.x, 0.012, VOXEL.z), Vector3(cx, tile_top + 0.006, cz), tile_col, Vector3.ZERO, "MallWalkwayTile")
+				if run_len >= 2:
+					GameVisuals.box(fr, Vector3(float(run_len) * VOXEL.x - 1.0, 0.01, 2.6), Vector3(cx, tile_top + 0.012 + 0.005, cz), Color("9b2335"), Vector3.ZERO, "MallWalkwayRunner")
+
+
+## Deterministic shoppers: two in the lobby loop plus shoppers on the open
+## walkway cells of every floor. Each shopper gets its own closed waypoint
+## loop so they never cross walls or room floors.
+func _spawn_shoppers() -> void:
+	_shoppers.clear()
+	var parent := get_parent()
+	if parent == null or not is_inside_tree():
+		return
+	if _shopper_root == null or not is_instance_valid(_shopper_root):
+		_shopper_root = Node3D.new()
+		_shopper_root.name = "MallShoppers"
+		parent.add_child(_shopper_root)
+		_shopper_root.transform = transform
+	var shopper_i := 0
+	# Lobby loop (inside the lobby room, clear of the doorway centre line).
+	if _lobby_room != null:
+		var tf := _room_tf(_lobby_room)
+		var lbase := _room_base_y(_lobby_room)
+		var lobby_pts: Array[Vector3] = []
+		for p: Vector3 in [Vector3(-5.5, 0.0, -7.5), Vector3(5.5, 0.0, -7.5), Vector3(5.5, 0.0, 7.5), Vector3(-5.5, 0.0, 7.5)]:
+			lobby_pts.append(tf * Vector3(p.x, lbase + 0.045, p.z))
+		for i in LOBBY_SHOPPER_COUNT:
+			_add_shopper(shopper_i, lobby_pts, shopper_i, 0)
+			shopper_i += 1
+	# Open walkway cells on each floor.
+	for f in FLOOR_COUNT:
+		for i in FLOOR_SHOPPER_COUNTS[f]:
+			var pts := _floor_walk_loop(f, _rng)
+			if pts.size() < 3:
+				# Sparse floor: try the next floors before giving up on this one.
+				for alt in FLOOR_COUNT:
+					var f2 := (f + 1 + alt) % FLOOR_COUNT
+					pts = _floor_walk_loop(f2, _rng)
+					if pts.size() >= 3:
+						break
+			if pts.size() < 3:
+				continue
+			_add_shopper(shopper_i, pts, shopper_i, f)
+			shopper_i += 1
+
+
+func _add_shopper(index: int, points: Array[Vector3], variant: int, f: int) -> void:
+	if _shopper_root == null or not is_instance_valid(_shopper_root) or points.size() < 2:
+		return
+	var shopper := MallShopper.new()
+	shopper.name = "MallShopper_%d" % index
+	var mood := "stressed" if index % 3 == 0 else "happy"
+	var palette: Dictionary = GameModes.player_palette(index + seed_value)
+	var speed := _rng.randf_range(MallShopper.SPEED_MIN, MallShopper.SPEED_MAX)
+	shopper.setup(mood, points, _rng.randi() % points.size(), speed, _rng.randi(), palette)
+	_shopper_root.add_child(shopper)
+	_shoppers.append(shopper)
+
+
+func shoppers() -> Array[MallShopper]:
+	return _shoppers.duplicate()
+
+
+## Bar row of storefronts, benches, planters and fairy lights that make the
+## open mall floor feel busy. Storefronts back onto walls/room edges so the
+## centre of every walkway stays clear.
+func _build_decor() -> void:
+	var names := DECO_NAMES.duplicate()
+	_shuffle(names)
+	var name_i := 0
+	# Hanging floor signs near the lobby.
+	for f in FLOOR_COUNT:
+		var fr := _floor_roots[f]
+		var fy := floor_y_local(f)
+		var floor_sign := EnvSign.make(fr, "floor_%d" % (f + 1), Vector3(0.0, fy + 4.2, FRONT_Z - 4.0), PI, 0.42, Color("fff7ed"), false)
+		if floor_sign != null:
+			floor_sign.name = "MallFloorSign%d" % f
+	# Storefront bays along room edges / shell walls on every floor.
+	var accents: Array[Color] = [Color("e63946"), Color("2ec4b6"), Color("3a86ff"), Color("ff9f1c"), Color("e0568c"), Color("7c5cff"), Color("2a9d8f")]
 	for f in FLOOR_COUNT:
 		var fr2 := _floor_roots[f]
 		var fy2 := floor_y_local(f)
-		for i in 6:
-			var gx := (i * 2 + f + 1) % GRID_X
-			var gz := (i * 3 + f * 2 + 1) % GRID_Z
-			if bool(_floor_holes[f][gz * GRID_X + gx]):
-				continue
-			var x := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
-			var z := BACK_Z + (float(gz) + 0.5) * VOXEL.z
-			var color: Color = WALL_PALETTE[_rng.randi() % WALL_PALETTE.size()]
-			var panel := GameVisuals.box(fr2, Vector3(0.35, 3.0, 4.0), Vector3(x - VOXEL.x * 0.5 + 0.4, fy2 + 1.5, z), color.darkened(0.15), Vector3.ZERO, "MallStorefront")
-			panel.name = "MallStorefront"
-			if labels_used % 2 == 0:
-				var sign := Label3D.new()
-				sign.name = "MallStoreSign"
-				sign.text = str(names[labels_used % names.size()])
-				sign.font_size = 36
-				sign.pixel_size = 0.007
-				sign.outline_size = 10
-				sign.modulate = Color("ffd166") if labels_used % 4 == 0 else Color("9fd8ff")
-				sign.outline_modulate = Color("0b1730")
-				sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-				sign.position = Vector3(x - VOXEL.x * 0.5 + 0.8, fy2 + 2.4, z)
-				fr2.add_child(sign)
-			labels_used += 1
-	# Atrium props on each floor.
+		var built := 0
+		for gz in GRID_Z:
+			for gx in GRID_X:
+				if built >= 9:
+					break
+				if not _cell_is_walkable(f, gx, gz):
+					continue
+				if (gx + gz * 2 + f) % 3 != 0:
+					continue
+				var dirs: Array[Vector2i] = [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]
+				var chosen := Vector2i.ZERO
+				var found := false
+				for s in 4:
+					var d: Vector2i = dirs[(s + gx + gz + f) % 4]
+					var nx := gx + d.x
+					var nz := gz + d.y
+					if _cell_is_walkable(f, nx, nz):
+						continue
+					# Do not back a storefront onto a stair / shaft opening.
+					if nx >= 0 and nx < GRID_X and nz >= 0 and nz < GRID_Z and bool(_floor_holes[f][nz * GRID_X + nx]):
+						continue
+					chosen = d
+					found = true
+					break
+				if not found:
+					continue
+				var store_name: String = str(names[name_i % names.size()])
+				_build_storefront(fr2, f, gx, gz, chosen, store_name, accents[(name_i + f) % accents.size()] as Color, name_i)
+				name_i += 1
+				built += 1
+			if built >= 9:
+				break
+	# Benches, planters, ceiling fairy lights and a soft atrium light per floor.
 	for f in FLOOR_COUNT:
 		var fr3 := _floor_roots[f]
 		var fy3 := floor_y_local(f)
+		var placed := 0
+		for gz in GRID_Z:
+			for gx in GRID_X:
+				if placed >= 4:
+					break
+				if not _cell_is_walkable(f, gx, gz) or (gx * 2 + gz + f) % 5 != 0:
+					continue
+				var cx := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
+				var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
+				_mall_bench(fr3, Vector3(cx - VOXEL.x * 0.5 + 1.2, fy3, cz + 2.2), PI * 0.5)
+				_mall_planter(fr3, Vector3(cx + VOXEL.x * 0.5 - 1.3, fy3, cz - 2.4))
+				placed += 1
+		for i in 11:
+			var bx := -HALF_W + 4.0 + float(i) * ((HALF_W * 2.0 - 8.0) / 10.0)
+			var bulb := GameVisuals.sphere(fr3, 0.1, Vector3(bx, fy3 + 4.55 + 0.08 * sin(float(i) * 1.9), FRONT_Z - 5.6), Color("ffe6b0"), Vector3.ONE, "MallFairyLight")
+			bulb.material_override = GameVisuals.mat(Color("ffe6b0"), 0.35, 2.2)
+			bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var atrium_light := OmniLight3D.new()
+		atrium_light.name = "MallAtriumLight%d" % f
+		atrium_light.light_color = Color("ffe6c0")
+		atrium_light.light_energy = 0.8
+		atrium_light.omni_range = 22.0
+		atrium_light.position = Vector3(0.0, fy3 + 4.2, FRONT_Z - 9.0)
+		fr3.add_child(atrium_light)
+		_lights.append(atrium_light)
+	# Atrium physics props on each floor.
+	for f in FLOOR_COUNT:
+		var fr4 := _floor_roots[f]
+		var fy4 := floor_y_local(f)
 		var spots: Array[Vector3] = [
-			Vector3(-HALF_W + 1.5, fy3 + 0.03, BACK_Z + 2.0),
-			Vector3(HALF_W - 1.5, fy3 + 0.03, FRONT_Z - 3.0),
+			Vector3(-HALF_W + 1.5, fy4 + 0.03, BACK_Z + 2.0),
+			Vector3(HALF_W - 1.5, fy4 + 0.03, FRONT_Z - 3.0),
 		]
 		for i in spots.size():
 			var prop := PhysicsProp.new()
 			prop.setup(PhysicsProp.Kind.TRASHCAN if (i + f) % 2 == 0 else PhysicsProp.Kind.BOX)
 			prop.position = spots[i]
-			fr3.add_child(prop)
+			fr4.add_child(prop)
+
+
+## One storefront facade rooted on the floor: panel, glowing display window,
+## striped awning, door and a Label3D shop name (mesh signs replace these).
+func _build_storefront(parent: Node3D, f: int, gx: int, gz: int, dir: Vector2i, store_name: String, accent: Color, variant: int) -> void:
+	var fy := floor_y_local(f)
+	var cx := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
+	var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
+	var root := Node3D.new()
+	root.name = "MallStorefront"
+	var pos := Vector3(cx, fy, cz)
+	var yaw := 0.0
+	if dir.x < 0:
+		pos.x -= VOXEL.x * 0.5 - 0.35
+	elif dir.x > 0:
+		pos.x += VOXEL.x * 0.5 - 0.35
+		yaw = PI
+	elif dir.y < 0:
+		pos.z -= VOXEL.z * 0.5 - 0.35
+		yaw = -PI * 0.5
+	else:
+		pos.z += VOXEL.z * 0.5 - 0.35
+		yaw = PI * 0.5
+	root.position = pos
+	root.rotation.y = yaw
+	parent.add_child(root)
+	var wall_col: Color = WALL_PALETTE[(variant + f) % WALL_PALETTE.size()] as Color
+	var trim_col := Color("c7b299")
+	GameVisuals.box(root, Vector3(0.32, 3.0, 5.6), Vector3(0.0, 1.5, 0.0), wall_col.darkened(0.1), Vector3.ZERO, "StorefrontPanel")
+	GameVisuals.box(root, Vector3(0.14, 0.6, 5.8), Vector3(0.2, 0.3, 0.0), trim_col, Vector3.ZERO, "StorefrontBase")
+	var glass := GameVisuals.box(root, Vector3(0.08, 1.5, 3.3), Vector3(0.2, 1.65, -0.6), Color("9fd8ff"), Vector3.ZERO, "StorefrontWindow")
+	glass.material_override = GameVisuals.mat(Color("9fd8ff"), 0.2, 0.65)
+	GameVisuals.box(root, Vector3(0.16, 0.14, 3.6), Vector3(0.22, 2.46, -0.6), accent, Vector3.ZERO, "StorefrontFrame")
+	GameVisuals.box(root, Vector3(0.16, 0.14, 3.6), Vector3(0.22, 0.84, -0.6), accent, Vector3.ZERO, "StorefrontFrame")
+	GameVisuals.box(root, Vector3(0.16, 1.76, 0.14), Vector3(0.22, 1.65, -2.4), accent, Vector3.ZERO, "StorefrontFrame")
+	GameVisuals.box(root, Vector3(0.16, 1.76, 0.14), Vector3(0.22, 1.65, 1.2), accent, Vector3.ZERO, "StorefrontFrame")
+	for a in 5:
+		GameVisuals.box(root, Vector3(0.9, 0.12, 1.02), Vector3(0.5, 2.8, -2.2 + float(a) * 1.0), accent if a % 2 == 0 else Color("f8fbff"), Vector3.ZERO, "StorefrontAwning")
+	GameVisuals.box(root, Vector3(0.08, 2.1, 1.2), Vector3(0.18, 1.1, 1.9), Color("5a3a2a"), Vector3.ZERO, "StorefrontDoor")
+	GameVisuals.box(root, Vector3(0.12, 0.12, 0.5), Vector3(0.24, 1.25, 1.9), Color("ffd166"), Vector3.ZERO, "StorefrontHandle")
+	var goods: Array[Color] = [Color("e63946"), Color("ffd166"), Color("2ec4b6"), Color("7c5cff")]
+	for g in 3:
+		GameVisuals.box(root, Vector3(0.22, 0.34 + 0.12 * float(g % 2), 0.4), Vector3(0.34, 1.03 + 0.17 * float(g % 2), -1.8 + float(g) * 0.95), goods[(variant + g) % goods.size()] as Color, Vector3.ZERO, "StorefrontGoods")
+	var bay_sign := EnvSign.make(root, _store_sign_id(store_name), Vector3(0.42, 3.12, -0.6), PI * 0.5, 0.36, Color("ffd166") if variant % 3 == 0 else Color("9fd8ff"), true)
+	if bay_sign != null:
+		bay_sign.name = "MallStoreSign"
+
+
+## Pick the Blender sign mesh for a storefront name; unknown shops use the
+## generic SHOP sign so every bay still has a real glowing mesh sign.
+static func _store_sign_id(store_name: String) -> String:
+	var upper := store_name.to_upper()
+	if STORE_SIGN_IDS.has(upper):
+		return str(STORE_SIGN_IDS[upper])
+	if upper.contains("TOY"):
+		return "shop_toy"
+	if upper.contains("BAKERY") or upper.contains("BREAD"):
+		return "shop_bakery"
+	if upper.contains("BOOK"):
+		return "shop_books"
+	if upper.contains("GIFT"):
+		return "shop_gifts"
+	if upper.contains("SPORT") or upper.contains("SKATE"):
+		return "shop_sports"
+	if upper.contains("SWEET") or upper.contains("CANDY"):
+		return "shop_sweets"
+	if upper.contains("COCOA") or upper.contains("COFFEE") or upper.contains("CAFE"):
+		return "shop_coffee"
+	if upper.contains("FOOD") or upper.contains("DINER"):
+		return "shop_food_court"
+	if upper.contains("ARCADE") or upper.contains("GAME"):
+		return "shop_arcade"
+	if upper.contains("WINTER") or upper.contains("SCARF") or upper.contains("HAT"):
+		return "shop_winter"
+	return "store_generic"
+
+
+func _mall_bench(parent: Node3D, pos: Vector3, yaw: float) -> void:
+	var root := Node3D.new()
+	root.name = "MallBench"
+	root.position = pos
+	root.rotation.y = yaw
+	parent.add_child(root)
+	GameVisuals.box(root, Vector3(0.5, 0.12, 2.2), Vector3(0.0, 0.48, 0.0), Color("8c6a4f"), Vector3.ZERO, "BenchSeat")
+	GameVisuals.box(root, Vector3(0.14, 0.62, 2.2), Vector3(-0.24, 0.78, 0.0), Color("8c6a4f"), Vector3.ZERO, "BenchBack")
+	for side: float in [-0.85, 0.85]:
+		GameVisuals.box(root, Vector3(0.5, 0.46, 0.14), Vector3(0.0, 0.23, side), Color("5a3a2a"), Vector3.ZERO, "BenchLeg")
+	GameVisuals.box(root, Vector3(0.36, 0.06, 2.1), Vector3(0.0, 0.57, 0.0), Color("f6faff"), Vector3.ZERO, "BenchSnow")
+
+
+func _mall_planter(parent: Node3D, pos: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "MallPlanter"
+	root.position = pos
+	parent.add_child(root)
+	GameVisuals.box(root, Vector3(0.95, 0.62, 0.95), Vector3(0.0, 0.31, 0.0), Color("8c6a4f"), Vector3.ZERO, "PlanterBox")
+	GameVisuals.box(root, Vector3(1.02, 0.1, 1.02), Vector3(0.0, 0.64, 0.0), Color("c7b299"), Vector3.ZERO, "PlanterRim")
+	GameVisuals.sphere(root, 0.46, Vector3(0.0, 0.98, 0.0), Color("4f8a5b"), Vector3(1.0, 1.1, 1.0), "Shrub")
+	GameVisuals.sphere(root, 0.34, Vector3(0.24, 1.24, 0.1), Color("5b9c6a"), Vector3.ONE, "Shrub")
+	GameVisuals.sphere(root, 0.27, Vector3(-0.2, 1.18, -0.16), Color("f6faff"), Vector3(1.0, 0.5, 1.0), "PlanterSnow")
 
 
 func _shuffle(arr: Array) -> void:
@@ -1358,6 +1730,10 @@ func update_view(viewer_positions: Array[Vector3], allow_cutout: bool = true) ->
 		_roof.visible = not any_inside
 	if _roof_snow != null and is_instance_valid(_roof_snow):
 		_roof_snow.visible = not any_inside
+	if _shopper_root != null and is_instance_valid(_shopper_root):
+		# Shoppers live beside the mall subtree (outside the cutout material
+		# pass) and only show while the interior is visible.
+		_shopper_root.visible = any_inside
 	if _interior_root != null and is_instance_valid(_interior_root):
 		_interior_root.visible = any_inside
 	elif not _floor_roots.is_empty():
@@ -1438,3 +1814,9 @@ func cutout_active() -> bool:
 
 func cutout_center() -> Vector3:
 	return _cutout_center
+
+
+func _exit_tree() -> void:
+	if _shopper_root != null and is_instance_valid(_shopper_root):
+		_shopper_root.queue_free()
+	_shopper_root = null

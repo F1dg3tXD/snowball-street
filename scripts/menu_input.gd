@@ -78,6 +78,7 @@ func move_focus(step: int) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
 	target.grab_focus()
+	Game.play_ui("ui_move")
 	return true
 
 
@@ -147,6 +148,11 @@ func _handle_key(kev: InputEventKey) -> void:
 	var focus_owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
 	if focus_owner is LineEdit or focus_owner is TextEdit:
 		return
+	if kev.pressed and not kev.echo:
+		if InputMap.event_is_action(kev, "ui_accept"):
+			Game.play_ui("ui_confirm")
+		elif InputMap.event_is_action(kev, "ui_cancel") or kev.is_action("start"):
+			Game.play_ui("ui_back")
 	_try_back(kev)
 	_try_confirm(kev)
 
@@ -168,6 +174,7 @@ func _try_back(event: InputEvent) -> bool:
 	if not on_back.is_valid() or not event.is_pressed() or event.is_echo() or not event.is_action("button_b") or InputMap.event_is_action(event, "ui_cancel"):
 		return false
 	_consume()
+	Game.play_ui("ui_back")
 	on_back.call()
 	return true
 
@@ -181,6 +188,7 @@ func _try_confirm(event: InputEvent) -> bool:
 		if event.is_echo():
 			return false
 		_synth_accept_down = true
+		Game.play_ui("ui_confirm")
 		_parse_action("ui_accept", true)
 		_consume()
 		return true
@@ -193,6 +201,11 @@ func _try_confirm(event: InputEvent) -> bool:
 
 
 func _handle_joy_button(jb: InputEventJoypadButton) -> void:
+	if jb.pressed:
+		if jb.is_action("ui_accept"):
+			Game.play_ui("ui_confirm")
+		elif jb.is_action("ui_cancel") or jb.is_action("start"):
+			Game.play_ui("ui_back")
 	# Back (controller B action) when the screen gave us a back handler.
 	if _try_back(jb):
 		return
