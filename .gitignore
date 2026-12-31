@@ -3,6 +3,7 @@
 /android/
 .venv/
 .freebuff/
+.agents/
 build/
 /itch/
 

@@ -189,6 +189,9 @@ var _coop_seed := 0
 var _coop_seed_ready := false
 var _coop_enemy_next_id := 1
 var _coop_wave_spawned := 0
+## True after a plot wave begins but before any player enters the active
+## district / mall cell: rival spawning waits for that entry.
+var _hunt_wave_pending := false
 ## Plot wave progress: which rival wave of the active district plot runs now
 ## and how many waves the plot has in total (clearing it drops that many keys).
 var _coop_district_wave := 1
@@ -320,6 +323,11 @@ func _ready() -> void:
 	_actors_root.add_child(player)
 	player.reset_state()
 	player.lane_bounds = not _uses_arena_scene() and not is_coop
+	# The neighborhood was built before the player existed in _ready(), so wire
+	# the floor provider here too: without it the kid cannot stand on mall
+	# floors, stairs or the escalator on the first run.
+	if is_coop and neighborhood != null and is_instance_valid(neighborhood):
+		player.surface_provider = Callable(neighborhood, "surface_height_at")
 	# Solo and multiplayer both use the over-the-shoulder aim camera.
 	player.aim_camera = camera
 	# Solo Infinite/Arena/Tutorial: hits grant brief invulnerability.
@@ -488,6 +496,7 @@ func _reset_run_values() -> void:
 	_coop_phase = "wave"
 	_coop_enemy_next_id = 1
 	_coop_wave_spawned = 0
+	_hunt_wave_pending = false
 	_coop_district_wave = 1
 	_coop_district_wave_total = 1
 	_coop_views.clear()
@@ -1837,7 +1846,12 @@ func _spawn_puff(pos: Vector3, color: Color = Color("f6faff")) -> void:
 
 func _setup_multiplayer() -> void:
 	if player != null:
-		player.surface_provider = Callable()
+		# Online co-op Santa Hunt still uses the generated neighborhood floors;
+		# only the arena/street PvP match has no surface provider.
+		if is_coop and neighborhood != null and is_instance_valid(neighborhood):
+			player.surface_provider = Callable(neighborhood, "surface_height_at")
+		else:
+			player.surface_provider = Callable()
 	match_sync = MatchSync.new()
 	match_sync.name = "MatchSync"
 	add_child(match_sync)
@@ -1981,7 +1995,7 @@ func _spawn_for_peer(peer_id: int) -> Vector3:
 		if neighborhood != null:
 			var points := neighborhood.player_spawn_points(maxi(1, ids.size()))
 			return points[idx % points.size()]
-		return Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+		return Vector3.ZERO
 	if is_team_mode:
 		var team := _team_of(peer_id)
 		if team == GameModes.TEAM_NONE:
@@ -2111,19 +2125,20 @@ func _on_death_replay_finished(skipped: bool, respawn_now: bool) -> void:
 
 
 func _coop_respawn_pos(peer_id: int) -> Vector3:
-	if neighborhood == null:
-		return Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return Vector3.ZERO
+	var fallback_center := neighborhood.player_spawn_points(1)[0]
 	# Save house checkpoint: wake up in the bed of the last save house entered,
 	# with all upgrades kept (revive() never touches player.cards).
 	if peer_id == my_peer_id and _checkpoint_house >= 0 and _checkpoint_house < neighborhood.save_house_count():
 		return neighborhood.bed_spot(_checkpoint_house)
-	var center := Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+	var center := fallback_center
 	if _coop_phase == "boss" or _coop_phase == "boss_intro":
 		center = neighborhood.hideout_center()
 	elif _active_district != "" and neighborhood.has_district(_active_district):
 		center = neighborhood.wave_center(_active_district)
 	else:
-		center = Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)
+		center = fallback_center
 	var idx := maxi(0, _sorted_peer_ids().find(peer_id))
 	var angle := float(idx) * 2.1 + 0.6
 	return center + Vector3(cos(angle) * 2.8, 0.0, 4.2 + sin(angle) * 1.6)
@@ -2819,7 +2834,10 @@ func _update_roof_reveal() -> void:
 		var rp := node as RemotePlayer
 		if rp != null and is_instance_valid(rp):
 			positions.append(rp.global_position)
-	neighborhood.update_roofs(positions)
+	var allow_cutout := true
+	if camera != null and is_instance_valid(camera):
+		allow_cutout = not camera.is_aiming_view() and camera.get_aim_blend() < 0.05
+	neighborhood.update_roofs(positions, allow_cutout)
 
 
 ## Coach Frost, the tutorial character who teaches each step with dialogue
@@ -2986,6 +3004,7 @@ func _init_hunt_state() -> void:
 	_active_district = "a0"
 	_a_swallowed_until_release = false
 	_hideout_revealed = false
+	_hunt_wave_pending = false
 	_checkpoint_house = -1
 	_cops_active = false
 	_cops.clear()
@@ -2993,6 +3012,7 @@ func _init_hunt_state() -> void:
 	enemies.clear()
 	santa = null
 	_coop_wave_spawned = 0
+	_hunt_wave_pending = false
 	_coop_district_wave = 1
 	_coop_district_wave_total = 1
 	_mall_doors = neighborhood.mall_doors_node() if neighborhood != null and is_instance_valid(neighborhood) else null
@@ -3057,6 +3077,7 @@ func _coop_host_begin_plot_wave(district_id: String, plot_wave: int) -> void:
 	if wave <= 0:
 		wave = 1
 	_coop_wave_spawned = 0
+	_hunt_wave_pending = true
 	_coop_snap_timer = 0.0
 	# Remove any leftover rival kids from the previous wave.
 	for i in range(enemies.size() - 1, -1, -1):
@@ -3077,10 +3098,27 @@ func _coop_host_begin_plot_wave(district_id: String, plot_wave: int) -> void:
 		toast = "%s  •  WAVE %d/%d  •  CLEAR TO UNLOCK THE NEXT SHOP" % [cell_name, _coop_district_wave, _coop_district_wave_total]
 		if twist_text != "":
 			toast += "  •  " + twist_text
-	hud.show_toast(toast, 3.0)
+	hud.show_toast(toast + "  •  ENTER TO START", 3.0)
 	audio.play("wave")
 	if match_sync != null:
 		match_sync.broadcast_data("coop_next", {"phase": "wave", "wave": wave, "district": district_id, "keys": _keys, "plot_wave": _coop_district_wave, "plot_waves": _coop_district_wave_total, "twist": twist})
+	# Rival spawning is held back until a player actually enters the active
+	# district (or the active mall cell). See _spawn_active_wave / _hunt_wave_entry_check.
+
+
+## True while the current plot wave has not spawned yet because no player has
+## entered its district / mall cell.
+func hunt_wave_pending() -> bool:
+	return _hunt_wave_pending and _coop_phase == "wave"
+
+
+## Host: spawn every rival of the active wave inside the district / mall cell.
+func _spawn_active_wave() -> void:
+	if not _coop_phase == "wave":
+		return
+	var district_id := _active_district
+	var twist := _coop_plot_twist(district_id)
+	var mall_plot := _mall_complex()
 	var slots: Array[Vector3] = neighborhood.wave_slots(district_id) if neighborhood != null and is_instance_valid(neighborhood) else ([] as Array[Vector3])
 	if district_id == "mall" and mall_plot != null:
 		slots = mall_plot.cell_wave_slots(clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1))
@@ -3093,6 +3131,50 @@ func _coop_host_begin_plot_wave(district_id: String, plot_wave: int) -> void:
 			pos = neighborhood.wave_center(district_id) + Vector3(-8.0 + float(i) * 3.0, 0.0, -6.0)
 		_coop_spawn_enemy(wave, pos, twist)
 	_coop_wave_spawned = count
+	_hunt_wave_pending = false
+
+
+## Host: true once at least one living player is inside the active district or
+## inside the active mall shop cell.
+func _hunt_wave_entry_check() -> bool:
+	if neighborhood == null or not is_instance_valid(neighborhood):
+		return false
+	if _active_district == "mall":
+		var mall := _mall_complex()
+		if mall == null:
+			return false
+		var cell_index := clampi(_coop_district_wave - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)
+		for node: Node3D in _hunt_player_nodes():
+			if mall.is_inside_cell(cell_index, node.global_position):
+				return true
+		return false
+	if not neighborhood.has_district(_active_district):
+		return false
+	for node2: Node3D in _hunt_player_nodes():
+		if neighborhood.district_of(node2.global_position) == _active_district:
+			return true
+	return false
+
+
+## Living actor nodes of every player (local kid + remote players in co-op).
+func _hunt_player_nodes() -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if not is_multiplayer:
+		if player != null and is_instance_valid(player) and not downed:
+			out.append(player)
+		return out
+	for id: int in _sorted_peer_ids():
+		if id == my_peer_id:
+			if not downed and player != null and is_instance_valid(player):
+				out.append(player)
+			continue
+		var rec: Dictionary = mp_players.get(id, {})
+		if bool(rec.get("downed", false)):
+			continue
+		var remote := rec.get("node") as Node3D
+		if remote != null and is_instance_valid(remote):
+			out.append(remote)
+	return out
 
 
 func _coop_spawn_enemy(wave_number: int, pos: Vector3, twist: String = "") -> void:
@@ -3240,6 +3322,7 @@ func _cops_alive_count() -> int:
 func _coop_wave_cleared() -> void:
 	if _coop_phase != "wave":
 		return
+	_hunt_wave_pending = false
 	var cleared := _active_district
 	var plot_wave := _coop_district_wave
 	var plot_waves := maxi(1, _coop_district_wave_total)
@@ -3426,11 +3509,14 @@ func _update_hunt_host(delta: float) -> void:
 				var mall_wave := _mall_complex()
 				if mall_wave != null and player != null and player.active and not downed and not UiModal.any() and not player.aiming and Input.is_action_just_pressed("button_a") and not Input.is_action_pressed("button_b") and mall_wave.is_near_shop(player.global_position):
 					_open_shop()
+			if _hunt_wave_pending:
+				if _hunt_wave_entry_check():
+					_spawn_active_wave()
 			var alive := 0
 			for enemy: Enemy in enemies:
 				if is_instance_valid(enemy) and not enemy.is_knocked_out():
 					alive += 1
-			if alive == 0 and _coop_wave_spawned >= _coop_wave_size_for(_active_district, _coop_district_wave):
+			if not _hunt_wave_pending and alive == 0 and _coop_wave_spawned >= _coop_wave_size_for(_active_district, _coop_district_wave):
 				_coop_wave_cleared()
 		"explore":
 			_host_update_explore(delta)
@@ -3814,24 +3900,13 @@ func _sync_coop_key_views(raw_positions: Array) -> void:
 		_key_pickups.append(pickup)
 
 
-## Which district a gate leads to from a player's side. Approach from the
-## far side opens back toward `from_district` instead of wasting a key.
-func _gate_target_for(gate: Gate, pos: Vector3) -> String:
+## Which district a gate leads to. Every generated gate sits on one door of
+## its destination room (the random layout has no fixed compass axis), so a
+## gate always leads to `to_district`.
+func _gate_target_for(gate: Gate, _pos: Vector3) -> String:
 	if gate == null:
 		return ""
-	if gate.to_district == "mall":
-		return "mall"
-	if neighborhood == null or not is_instance_valid(neighborhood):
-		return gate.to_district
-	var from_c := neighborhood.district_center(gate.from_district)
-	var to_c := neighborhood.district_center(gate.to_district)
-	var axis := Vector3(to_c.x - from_c.x, 0.0, to_c.z - from_c.z)
-	if axis.length() < 0.01:
-		return gate.to_district
-	axis = axis.normalized()
-	var rel := Vector3(pos.x - gate.position.x, 0.0, pos.z - gate.position.z)
-	# On the from_district side (negative dot) opens toward to_district.
-	return gate.to_district if rel.dot(axis) < 0.0 else gate.from_district
+	return gate.to_district
 
 
 ## Client: host snapshot of the rival kids, mall cops and Santa becomes views.
@@ -3919,7 +3994,7 @@ func _coop_on_next(data: Dictionary) -> void:
 		var twist_text := Neighborhood.plot_twist_name(str(data.get("twist", "")))
 		if twist_text != "":
 			toast += "  •  " + twist_text
-		hud.show_toast(toast, 2.6)
+		hud.show_toast(toast + "  •  ENTER TO START", 2.6)
 	audio.play("wave", 1.0)
 	_send_mp_state()
 

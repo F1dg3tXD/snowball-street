@@ -49,6 +49,10 @@ const AIM_DISTANCE_DEFAULT := 14.0
 ## Metres per second the A + B arc distance grows or shrinks while held.
 const AIM_DISTANCE_RATE := 11.0
 const RESPAWN_INVULN := 2.6
+## Car run-over: the kid ragdolls for this long, loses one heart, then gets
+## back up; invulnerability covers the tumble plus a short grace period.
+const KNOCKDOWN_TIME := 1.4
+const KNOCKDOWN_INVULN := 2.2
 const DASH_SPEED := 23.0
 const DASH_DURATION := 0.24
 const DASH_COOLDOWN := 0.65
@@ -115,6 +119,10 @@ var shield_wetness := 0.0
 var surface_provider: Callable = Callable()
 ## Cover or physics prop the kid is standing on top of after a jump.
 var standing_cover: Node = null
+## Traffic car the kid is riding on the roof after a jump.
+var standing_car: TrafficCar = null
+## True while a car run-over ragdoll tumbles before the kid gets back up.
+var knocked_down := false
 ## Palette index picked from the sorted peer index (0-7).
 var color_index := 0
 ## True in the streamed infinite lane: the kid stays inside the street bounds.
@@ -151,6 +159,7 @@ var _time := 0.0
 var _last_move_dir := Vector3.ZERO
 var _throw_anim := 0.0
 var _land_squash := 0.0
+var _knockdown_time := 0.0
 ## Set when a jump ends so the next physics frame can push the kid out of a
 ## solid collider if the landing spot is inside low cover.
 var _landing_resolve_pending := false
@@ -184,6 +193,9 @@ func _ready() -> void:
 	_visual = _pawn.visual
 	_shadow = _pawn.shadow
 	_held_ball = _pawn.held_ball
+	# Leg IK: the feet follow the ground under them (mall stairs/ramps, cover
+	# tops) while the walk/run clips keep their own swing and stride.
+	_pawn.set_leg_ground(Callable(self, "leg_ground_at"))
 
 	_cover_label = Label3D.new()
 	_cover_label.name = "CoverLabel"
@@ -300,6 +312,9 @@ func reset_state() -> void:
 	_land_squash = 0.0
 	_landing_resolve_pending = false
 	standing_cover = null
+	standing_car = null
+	knocked_down = false
+	_knockdown_time = 0.0
 	_clear_shield_silent()
 	if _lift_label != null:
 		_lift_label.visible = false
@@ -376,8 +391,15 @@ func on_game_paused() -> void:
 
 ## Put the kid at a spawn point and face a direction (arena maps, restarts).
 func set_spawn(pos: Vector3, look_dir: Vector3) -> void:
+	if knocked_down:
+		_pawn.stop_ragdoll()
+		collision_layer = 2
+		collision_mask = BODY_MASK
 	position = pos
 	standing_cover = null
+	standing_car = null
+	knocked_down = false
+	_knockdown_time = 0.0
 	velocity = Vector3.ZERO
 	current_velocity = Vector3.ZERO
 	# A spawn/seed teleport ends any jump in progress, so the visual and its
@@ -506,6 +528,11 @@ func is_airborne() -> bool:
 	return jumping
 
 
+## True while a car run-over ragdoll is tumbling before the kid gets back up.
+func is_knocked_down() -> bool:
+	return knocked_down
+
+
 func is_protected() -> bool:
 	return active and crouched and in_cover
 
@@ -539,6 +566,9 @@ func revive() -> void:
 	current_velocity = Vector3.ZERO
 	_landing_resolve_pending = false
 	standing_cover = null
+	standing_car = null
+	knocked_down = false
+	_knockdown_time = 0.0
 	_clear_shield_silent()
 	_det_a.reset()
 	_det_b.reset()
@@ -573,11 +603,15 @@ func _physics_process(delta: float) -> void:
 	if _landing_resolve_pending:
 		_landing_resolve_pending = false
 		_resolve_landing_overlap()
+	if knocked_down:
+		_knockdown_time = maxf(0.0, _knockdown_time - delta)
+		if _knockdown_time <= 0.0:
+			_recover_from_knockdown()
 
 	# Feed both button state machines every frame, even when inactive, so a
 	# button held across a pause/restart cannot fire a stale tap or hold.
 	# While B-aiming, A is the strafe switch, so A's tap/hold actions pause.
-	var can_control := active and not downed
+	var can_control := active and not downed and not knocked_down
 	var a_phys := can_control and Input.is_action_pressed("button_a")
 	if _a_swallow and not a_phys:
 		_a_swallow = false
@@ -675,6 +709,8 @@ func _physics_process(delta: float) -> void:
 		# car or cover after a jump, or on the street at y = 0.
 		if jumping:
 			_check_cover_landing(jump_prev_feet)
+		if jumping:
+			_check_car_landing(jump_prev_feet)
 		if not jumping:
 			_apply_ground_support()
 		# move_and_slide() zeroes velocity along a contact normal (a head-on
@@ -730,7 +766,7 @@ func _push_ragdolls(delta: float, walk_velocity: Vector3) -> void:
 
 func _update_cover_status() -> void:
 	var now_in_cover := false
-	if active and crouched and not jumping and not downed:
+	if active and crouched and not jumping and not downed and not knocked_down:
 		for node: Node in get_tree().get_nodes_in_group("cover"):
 			if not _cover_alive(node):
 				continue
@@ -802,6 +838,7 @@ func _on_a_hold_ended() -> void:
 func _start_jump() -> void:
 	if jumping:
 		return
+	standing_car = null
 	jumping = true
 	jump_t = 0.0
 	_jump_start_pos = global_position
@@ -954,8 +991,8 @@ func _throw(mode: String) -> void:
 ## Returns true when damage was applied. False means the player was protected
 ## by cover, was invulnerable (after a hit in solo, or spawn protection after a
 ## multiplayer respawn), was airborne, or is inactive.
-func take_hit(amount: int = 1, from_dir: Vector3 = Vector3.ZERO) -> bool:
-	if not active or downed:
+func take_hit(amount: int = 1, from_dir: Vector3 = Vector3.ZERO, knockdown: bool = false) -> bool:
+	if not active or downed or knocked_down:
 		return false
 	if has_shield():
 		_absorb_shield_hit(amount)
@@ -985,6 +1022,10 @@ func take_hit(amount: int = 1, from_dir: Vector3 = Vector3.ZERO) -> bool:
 		_cover_label.visible = false
 		for dot in _aim_dots:
 			dot.visible = false
+		standing_cover = null
+		standing_car = null
+		knocked_down = false
+		_knockdown_time = 0.0
 		# Go limp: the kid ragdolls away from the snowball (no direction: falls
 		# backward). Normalise the visual first so the skeleton is at unit scale
 		# and upright when the ragdoll captures its bone world poses. The dead
@@ -1002,15 +1043,102 @@ func take_hit(amount: int = 1, from_dir: Vector3 = Vector3.ZERO) -> bool:
 		collision_mask = 0
 		var launch := KidRagdoll.knock_launch(from_dir, -facing, KidRagdoll.KNOCK_SPEED, KidRagdoll.KNOCK_LIFT)
 		_pawn.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
+	elif knockdown:
+		_start_knockdown(from_dir)
 	return true
+
+
+## Car run-over knockdown: lose the heart already taken by take_hit(), go
+## limp into a short ragdoll and get back up after KNOCKDOWN_TIME.
+func _start_knockdown(from_dir: Vector3) -> void:
+	knocked_down = true
+	_knockdown_time = KNOCKDOWN_TIME
+	invuln_time = maxf(invuln_time, KNOCKDOWN_INVULN)
+	if crouched:
+		crouched = false
+		crouched_changed.emit(false)
+	running = false
+	if aiming:
+		aiming = false
+		aiming_changed.emit(false)
+	aim_pitch = 0.0
+	strafe_holding = false
+	dashing = false
+	dash_t = 0.0
+	dash_dir = Vector3.ZERO
+	jumping = false
+	jump_t = 0.0
+	_landing_resolve_pending = false
+	standing_cover = null
+	standing_car = null
+	velocity = Vector3.ZERO
+	current_velocity = Vector3.ZERO
+	_cover_label.visible = false
+	for dot: MeshInstance3D in _aim_dots:
+		dot.visible = false
+	_visual.scale = Vector3.ONE
+	_visual.position = Vector3.ZERO
+	_visual.rotation.x = 0.0
+	_visual.rotation.z = 0.0
+	if _body_shape != null:
+		_body_shape.position.y = BODY_CENTER_Y
+	collision_layer = 0
+	collision_mask = 0
+	var launch := KidRagdoll.knock_launch(from_dir, -facing, KidRagdoll.KNOCK_SPEED, KidRagdoll.KNOCK_LIFT)
+	_pawn.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
+
+
+## Stand back up where the ragdoll came to rest (after a car run-over).
+func _recover_from_knockdown() -> void:
+	var hip := global_position
+	if _pawn.is_ragdolled():
+		hip = _pawn.ragdoll_hip_position()
+	var support := 0.0
+	if surface_provider.is_valid():
+		var raw: Variant = surface_provider.call(Vector3(hip.x, global_position.y, hip.z), global_position.y)
+		if raw is float or raw is int:
+			support = maxf(0.0, float(raw))
+	global_position = Vector3(hip.x, support, hip.z)
+	if lane_bounds:
+		global_position.x = clampf(global_position.x, -6.45, 6.45)
+		global_position.z = minf(global_position.z, 12.0)
+	knocked_down = false
+	_knockdown_time = 0.0
+	standing_car = null
+	standing_cover = null
+	jumping = false
+	jump_t = 0.0
+	velocity = Vector3.ZERO
+	current_velocity = Vector3.ZERO
+	_pawn.stop_ragdoll()
+	collision_layer = 2
+	collision_mask = BODY_MASK
+	_visual.visible = true
+	_visual.position = Vector3.ZERO
+	_visual.rotation.x = 0.0
+	_visual.rotation.z = 0.0
+	_visual.scale = Vector3.ONE
+	if _body_shape != null:
+		_body_shape.position.y = BODY_CENTER_Y
+	_shadow.position = Vector3(0.0, 0.03, 0.0)
+	_shadow.scale = Vector3.ONE
+	invuln_time = maxf(invuln_time, 1.0)
+	_land_squash = 1.0
+	_det_a.reset()
+	_det_b.reset()
+	_pawn.reset_anim()
 
 
 # -- Presentation -------------------------------------------------------------
 
 func _animate(delta: float) -> void:
-	if downed:
-		# Knocked out: the ragdoll drives the skeleton. Keep the ground shadow
-		# under the tumbling body and hide the throw hand and aim helpers.
+	# Leg IK only while standing on the ground: the Jump clip and the ragdoll
+	# stay untouched.
+	_pawn.set_leg_ik_enabled(active and not downed and not knocked_down and not jumping)
+	if downed or knocked_down:
+		# Knocked out or knocked down by a car: the ragdoll drives the skeleton.
+		# Keep the ground shadow under the tumbling body and hide the throw hand
+		# and aim helpers.
 		_visual.visible = true
 		if _body_shape != null:
 			_body_shape.position.y = BODY_CENTER_Y
@@ -1273,9 +1401,63 @@ func _check_cover_landing(prev_feet: float) -> void:
 	current_velocity = Vector3(velocity.x, 0.0, velocity.z)
 
 
-## Feet height while grounded: the cover top being stood on (if still over its
-## footprint) or the floor provider's walkable height (mall floors / ramps).
+## Jumping onto a traffic car: once the descending feet cross the roof top
+## while the kid is over the car, the kid lands on the roof and rides it.
+func _check_car_landing(prev_feet: float) -> void:
+	if not jumping or jump_t < 0.42:
+		return
+	var new_feet := global_position.y + _jump_curve()
+	var best_car: TrafficCar = null
+	var best_top := -1.0e9
+	for node: Node in get_tree().get_nodes_in_group("traffic_cars"):
+		var car := node as TrafficCar
+		if car == null or not is_instance_valid(car) or not car.supports_xz(global_position, 0.12):
+			continue
+		var top := car.top_y()
+		if top < global_position.y - 0.25:
+			continue
+		if prev_feet >= top - 0.04 and new_feet <= top + 0.06 and top > best_top:
+			best_top = top
+			best_car = car
+	if best_car == null:
+		return
+	jumping = false
+	jump_t = 0.0
+	standing_car = best_car
+	global_position.y = best_top
+	_land_squash = 1.0
+	_landing_resolve_pending = false
+	current_velocity = Vector3(velocity.x, 0.0, velocity.z)
+
+
+## Ground height (world Y) under one foot for the leg IK: the car roof or cover
+## top the kid stands on when the foot is over it, else the floor provider
+## (mall floors, stairs, escalator, elevator), else the kid's feet level.
+func leg_ground_at(foot_world: Vector3) -> float:
+	if standing_car != null and is_instance_valid(standing_car) and standing_car.supports_xz(foot_world, 0.16):
+		return standing_car.top_y()
+	if standing_cover != null and _cover_alive(standing_cover) and _cover_supports_xz(standing_cover, foot_world, 0.16):
+		return _cover_top(standing_cover)
+	if surface_provider.is_valid():
+		var raw: Variant = surface_provider.call(Vector3(foot_world.x, global_position.y, foot_world.z), global_position.y)
+		if raw is float or raw is int:
+			return maxf(0.0, float(raw))
+	return global_position.y
+
+
+## Feet height while grounded: the moving car roof being ridden (if still over
+## its footprint, carried by the car's step), the cover top being stood on (if
+## still over its footprint) or the floor provider's walkable height.
 func _apply_ground_support() -> void:
+	if standing_car != null:
+		if downed or knocked_down or not is_instance_valid(standing_car) or not standing_car.supports_xz(global_position, 0.08):
+			standing_car = null
+		else:
+			var car_step := standing_car.last_move_delta()
+			global_position.x += car_step.x
+			global_position.z += car_step.z
+			global_position.y = standing_car.top_y()
+			return
 	if standing_cover != null:
 		if not _cover_alive(standing_cover) or not _cover_supports_xz(standing_cover, global_position, 0.08):
 			standing_cover = null

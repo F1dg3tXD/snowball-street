@@ -3681,6 +3681,260 @@ reaching a menu behind the one in focus.
   and the mall were not viewed visually; only headless control rectangles and
   runtime checks were verified.
 
+## 24d. Round 24 fixes: SimpleDungeons area and mall generation, real traversal and deferred waves
+
+- **SimpleDungeons addon** (`addons/SimpleDungeons/`, enabled in
+  `project.godot`): copied from `https://github.com/majikayogames/SimpleDungeons`
+  (CC0), with its sample assets removed. It now generates both the
+  neighborhood area and the mall from project prefab rooms under
+  `scenes/dungeon_rooms/` and `scripts/dungeon_rooms/`.
+- **Generated area** (`scripts/neighborhood.gd`): `DungeonGenerator3D` uses a
+  13 x 13 grid with 16 x 16 x 4 m voxels (208 x 208 m). Seven 3 x 3 room
+  blocks (48 x 48 m) hold six districts and the mall forecourt lot; 1 x 1
+  street corridor tiles connect them. The lot is placed on a random perimeter
+  edge and slot (`[1, 5, 9]`) with a matching rotation; the six district
+  rooms are shuffled across the remaining slots and rotated at random. Area
+  rooms open in the middle of each face; 21 gates connect them (four per
+  a1..a5 plus the `g_a5_mall_0` lot gate; a0 is the open spawn district).
+  `Neighborhood.layout_signature()` fingerprints the rooms, rotations, gates
+  and mall layout. The mall attaches outward behind the lot's back face, so
+  its world position and yaw follow the lot. Ground, outer walls, world
+  bounds, houses, cover, lights and spawn points all use the generated
+  layout instead of fixed world coordinates.
+- **Generated mall** (`scripts/mall_complex.gd`): `DungeonGenerator3D` uses an
+  8 x 3 x 10 grid with 12 x 6 x 12.5 m voxels (96 x 125 m, floors at y = 0, 6
+  and 12). Fixed logical rooms find a fit with retries over four seeds: lobby
+  on floor 0, four shop combat cells cloned from one shop prefab (floors 0,
+  0, 1, 2), upgrade shop on floor 1, boss room on floor 2, a stair room
+  (floor 0 -> 1), an escalator room (floor 1 -> 2) and an elevator room
+  serving all three floors. `MallComplex.layout_signature()` changes with the
+  seed. The rooms are detached from the generator's demo scene and added
+  under the mall interior root at y = 9.
+- **Traversal fixed**:
+  - `RoomGeometry.build_walls_with_openings` merged every wall cut into one
+    piece, so every door and stair opening was filled by a solid wall. The
+    merge is removed: door gaps are cut at the real door position, upper
+    floors have slab holes at the stairwell, escalator and shaft, and the
+    floor slabs collide correctly.
+  - Stairs and escalator carry the kid along real ramp geometry through
+    `surface_height_at` (bottom landing, linear ramp, top landing and the
+    landing rectangles past both ends), so the kid walks up without jumping.
+    The ramps are wider, landing pads reach the side walls, and sloped
+    collision barriers run along both ramp edges, so the kid cannot step off
+    the side into the open floor hole.
+  - Shops are dressed prefab rooms with counters, shelves, signs, lights and
+    seeded cover, not bare shells.
+  - The elevator is an `AnimatableBody3D` named `ElevatorPlatform` with
+    collision. It moves at 2.6 m/s in `_physics_process`; players can call it
+    from a floor landing or wait on it. It cycles up and down with direction
+    reversal at the top and bottom and a 2.0 s dwell. Safety rails are visible
+    except at the stopped floor. The floor 0 rails start open (the car starts
+    at floor 0), and the surface provider returns the platform height (or the
+    walkable landing ring around the open shaft on the upper floors), so the
+    kid can board at load and ride the moving platform between floors.
+  - Failed SimpleDungeons attempts free their detached room container instead
+    of leaking it, and `MallComplex.build()` clears every cached room, door,
+    roof and elevator reference before a rebuild.
+  - Known limit: the elevator simulation is local to each peer. Online co-op
+    does not broadcast elevator position, so two peers can call it
+    independently; local solo, Story and same-PC play ride one shared car.
+- **Top-down mall cutout** (`shaders/mall_cutout.gdshader`,
+  `MallComplex._install_cutout_materials`): while the local kid is inside the
+  mall, all opaque mall meshes use a surface override with a small spatial
+  shader. Its fragment step discards every fragment in a vertical cylinder
+  above chest height (`CUTOUT_RADIUS = 10.0` m, `CUTOUT_HEIGHT = 1.2` m above
+  the feet), so upper floor slabs, ceilings, walls and the roof no longer hide
+  the kid from the top-down camera. The radius is sized for the camera offset
+  (16.5 m up, 11 m back): the floor 2 slab crosses the view line about 8 m
+  behind a kid on floor 0, so a smaller circle would leave the top floor in
+  the way. The cutout turns off in the shoulder/aim view (`Main._update_roof_reveal`
+  checks `FollowCamera.is_aiming_view()` and the aim blend), on the top floor
+  (no floor slab is above the kid) and outside the mall. Meshes with a
+  `material_override` get their override replaced, so door frames, lintels and
+  car headlights are cut too. The shader keeps lighting simple (albedo,
+  roughness, metallic, emission) and uses one world-space varying plus
+  `discard`; it has no screen textures, depth textures, stencil or other
+  advanced passes, so WebGL2 renders it safely. Transparent glass materials
+  keep their normal materials.
+- **Deferred rival waves** (`scripts/main.gd`): opening a plot or the mall
+  doors no longer spawns rivals at once. `_hunt_wave_pending` holds the wave
+  and the toast adds `ENTER TO START`. `_hunt_wave_entry_check()` scans living
+  local and remote players (`_hunt_player_nodes`); a wave spawns only when a
+  player enters the active district or the active mall shop cell. Clients see
+  the same pending hint. The fallback respawn/fallback spawn points use the
+  generated `player_spawn_points`, and `StoryDirector` checks the mall by
+  `is_inside_mall` plus floor height instead of fixed coordinates.
+- **Tests and docs**: acceptance checks cover the addon and enabled plugin,
+  generated room counts, generation determinism and seed-varied mall/district
+  placement, the mall lot gate, dynamic roof/interaction points, ramp surface
+  heights, a real kid walking up the stairs with movement input, ramp
+  colliders and side barriers, floor 0
+  elevator rails and a clear boarding ray at load, elevator movement, rails,
+  landing ring and a kid riding the platform to floor 2 and back, the
+  WebGL-safe top-down cutout (shader, radius, full opaque-mesh coverage
+  including overrides, aim/top-floor/outside on/off states), deferred waves
+  in co-op, Story Mode and mall shops, and the Story
+  end-to-end flow.
+  `README.txt` and this section describe the new layout and controls. The
+  full acceptance run passed 2044 checks with only the known heart-model
+  check failing. Both the mall and the UI were checked headlessly (physics
+  probes, surface heights and simulated player nodes); they were not viewed
+  in a window.
+
+## 24e. Round 24 fixes: seamless cells, walkable stairs and leg IK
+
+- **Cell stitching** (`scripts/dungeon_rooms/street_corridor_room.gd`,
+  `district_block_room.gd`, `mall_lot_room.gd`, `mall_dungeon_room.gd`):
+  the visible "preview cell squares" came from per-cell inset floors. Street
+  corridor cells now lay one full-cell `StreetTile` (16 x 16 m, no inset
+  `StreetTileSnow`); district blocks and the mall forecourt lot lay paved
+  floors over the whole cell under the walls (48 x 48 m, flush with the
+  street top), so every gate and entrance threshold has continuous paving;
+  mall lobby, shop, upgrade and boss floors span their full room cells under
+  the walls (`_inner_floor`, top flush with the slab visual at 0.041 m); mall
+  corridors add no `MallTile` over the continuous floor slab. Neighbouring
+  cells now meet edge to edge with no snow trench at the 21 gates.
+- **Stairs and escalator cells are walkable**:
+  - `Main._ready` built the neighborhood before `Player.new()`, so the first
+    run never got `player.surface_provider` (it only worked after a
+    restart). The provider is now wired right after the player is created
+    and kept for online co-op in `_setup_multiplayer`.
+  - Stair and escalator rooms (`is_stair_room` prefabs) build a sloped
+    `StaticBody3D` ramp collider (`StairRampCollision` /
+    `EscalatorRampCollision`, BoxShape3D 0.3 m thick, layer 1) along the ramp
+    run plus flat landing colliders at both doors (`StairLandingCollisionBottom`
+    / `StairLandingCollisionTop`, 1.0 m deep, 0.3 m past the room boundary),
+    so movement collision matches the steps and closes the upper-floor hole
+    seam next to rotated stair cells.
+  - Geometry and provider were aligned: the walkable ramp runs from 0.7 m
+    inside each door (tread tops sit on the ramp line at each tread centre),
+    0.7 m flat landing strips sit at both doors, the mall provider returns
+    the exact ramp/landing height from xz (no feet-height gate), and the
+    handrail/glass/barrier slope sign is fixed (`+slope`).
+  - Acceptance replaces the old teleport probe with real D-pad input: a kid
+    walks from floor 0 to floor 1 in under 260 physics frames, max height
+    step 0.043 m per frame (smooth), and a ray check finds both ramp
+    colliders.
+- **Leg IK** (`scripts/kid_model.gd`, `scripts/player_pawn.gd`,
+  `scripts/player.gd`): `KidModel` adds a `TwoBoneIK3D` (`SkeletonModifier3D`
+  / `IKModifier3D`) named `LegIK` under the 25-bone skeleton with two leg
+  settings: `UpperLeg_L -> LowerLeg_L -> Foot_L` and the right leg, knee pole
+  direction `SECONDARY_DIRECTION_PLUS_Z` (knees bend forward). `LegTargetL/R`
+  and `KneePoleL/R` `Marker3D` nodes are skeleton children; the targets sit
+  on the animated foot pose each frame plus the ground height difference
+  under that foot (`Player.leg_ground_at`: cover top, mall floor provider,
+  else feet level), clamped to 0.42 m. IK `influence` blends from 0 on flat
+  ground to 1 at 0.07 m difference with eased offsets and weights, so the
+  walk/run/crouch/aim clips keep their stride and swing. The model's
+  `process_priority` is 10 (after the child `AnimationTree` at 0), so the
+  targets use the current frame's animated foot pose, not the previous
+  frame's. The IK switches off while jumping, downed (ragdoll) and during
+  victory clips; the model starts with it off until the Player sets its
+  ground query. Acceptance checks the IK rig, weight 1.0 and 0.004 m foot
+  target error on 0.24 m raised ground, fade-out on flat ground, off while
+  jumping, and weight 0.97 during the real stair walk. The modified foot pose
+  is read in `skeleton_updated`.
+- **Checks and docs**: compile check 96 scripts, 0 failed; acceptance
+  `ACCEPTANCE checks=2067 fails=1` (only the pre-existing heart-model check;
+  0 `SCRIPT ERROR`); WebRTC match test host 177 / client 152 / late 5 checks,
+  0 failed, `MP TEST PASSED`. `README.txt` and this section are updated. The
+  new cell edges, stairs and IK were checked headlessly (physics probes,
+  pose reads, simulated player input); not viewed in a window.
+
+## 24f. Round 25: street and parking lot textures, mall z-fighting fix and street traffic
+
+- **`.agents` ignore**: `.gitignore` ignores `.agents/`; the folder stays
+  untracked and absent from `origin/main`.
+- **Mall z-fighting fix** (`scripts/mall_complex.gd`,
+  `scripts/dungeon_rooms/mall_dungeon_room.gd`): the room `_inner_floor` top
+  (`floor_y + 0.041`) was exactly coplanar with the `MallFloorVisual` slab top
+  (`fy + 0.041`) over every lobby, shop, upgrade and boss room cell, and the
+  lower `StairLanding` visual box overlapped the stair slab top. `MallComplex`
+  now keeps `_floor_visual_holes` (reset in `build()`, marked in
+  `_bind_generated_layout` through `_mark_visual_hole()` for room cells with
+  their own walkable floor); `_build_floor_slabs` skips those cells in the
+  visual slab runs, while the collision slabs stay continuous. Room floors
+  stay flush at 0.041 m with the corridor slabs. The duplicate lower
+  `StairLanding` visual box is removed (the upper landing stays).
+- **Street and parking lot textures** (new
+  `shaders/street_texture.gdshader`, `shaders/parking_lot_texture.gdshader`;
+  `GameVisuals.street_mat()` / `street_mat_for()` / `parking_lot_mat()` cached
+  shader materials):
+  - `StreetTile` (`scripts/dungeon_rooms/street_corridor_room.gd`) gets a
+    per-tile street material from `Neighborhood._apply_street_textures()`
+    (called after `_bind_area_layout`): `street_mat_for(center, use_v, use_h)`
+    uses the real generated corridor neighbours (N/S -> `use_v`, E/W ->
+    `use_h`, both -> crossing tile) and the tile centre (`tile_center`), so
+    street lines on any grid row/column, including off-grid corridor blocks
+    filled by the generator (for example seed 7's street at z=-48), get
+    asphalt. The shader paints asphalt noise/speckle, darker wheel tracks,
+    snow against the curb, dashed yellow centre lines along each arm, white
+    edge lines, zebra crosswalks across crossing arms, pavers/seams, curbs and
+    drifted snow sidewalks; world-space coordinates keep noise, dashes, seams
+    and crosswalks continuous across neighbouring tiles.
+  - `MallPlaza` (`scripts/dungeon_rooms/mall_lot_room.gd`, 48 x 48 m) uses the
+    parking lot shader with lot-local coordinates from the mesh vertices
+    (`lot_uv = VERTEX.xz / lot_size + 0.5`, `lot_size = 48.0`), not the BoxMesh
+    atlas UVs: asphalt, two driving aisles with dashed yellow centre lines and
+    tyre tracks, four rows of parking bays with white dividers, two blue
+    accessible bays, zebra crossings at the gate and mall ends, a central
+    snow-covered promenade from the gate to the mall doors and a snowy
+    perimeter rim. Both shaders use simple per-fragment maths only (no screen
+    or depth textures, no reversed `smoothstep` edges), so they work on
+    WebGL.
+- **Street traffic and riding**:
+  - `TrafficCar` (`scripts/traffic_car.gd`, `AnimatableBody3D`, layer 1,
+    group `traffic_cars`) is a moving box-collider car (roof top `1.56` m,
+    `supports_xz` / `top_y` / `last_move_delta`) with a snow-topped car model
+    and spinning wheels. `StreetTraffic` (`scripts/street_traffic.gd`)
+    finds straight corridor runs of 3+ cells, picks the 3 longest runs and
+    spawns up to 6 cars in both directions in the right-hand lane (`2.4` m
+    from the centreline, 5.8 m edge margin), using a seeded RNG
+    (`seed ^ 0x54524146`) so every run keeps its traffic. Cars loop at the
+    route ends (teleport back with no carry delta) and skip kids with a zero
+    `speed`. `TrafficCar._should_yield()` gives simple right-of-way: a car
+    waits behind a parallel car ahead, and at perpendicular crossings the car
+    nearest to (or already through) the crossing goes first, with the lower
+    scene index breaking an exact tie. The rule is stateless, deterministic
+    for co-op and cannot deadlock; a waiting car skips movement and run-over
+    for that frame.
+  - Run-over (`TrafficCar._check_run_over`, `Player.take_hit` third
+    `knockdown` argument): a moving car that reaches a standing kid on the
+    ground calls `take_hit(1, direction, true)`. A non-lethal knockdown costs
+    one heart, sets `knocked_down` for `KNOCKDOWN_TIME = 1.4` s, spawns the
+    `KidRagdoll` and sets collision layer and mask to 0 and gives
+    `KNOCKDOWN_INVULN = 2.2` s of invulnerability. `_recover_from_knockdown()`
+    stands the kid up at the ragdoll hip xz, restores `BODY_MASK` and ends the
+    ragdoll; a lethal hit still uses the normal downed flow.
+  - Riding (`Player.standing_car`, `_check_car_landing`,
+    `_apply_ground_support`): a descending jump whose feet cross a car roof for
+    the first time lands on the car, sets `standing_car`, disables leg IK and
+    carries the kid by `car.last_move_delta()` each physics frame; the car
+    skips riders in `_check_run_over`. Walking or jumping off clears
+    `standing_car` and the kid drops back to the street. `leg_ground_at`
+    returns the car roof under a rider. Kids on other covers or in the air are
+    not hit, and cars are not in the `cover` group.
+- **Neighborhood wiring** (`scripts/neighborhood.gd`): `_apply_street_textures()`
+  runs after `_bind_area_layout()`; `_compute_traffic_runs()` runs after
+  `_build_district_grounds()`; `_build_street_traffic()` runs after
+  `_build_trees()` and builds `StreetTraffic`; lane rectangles are added to
+  the keep-clear list before covers are placed. `traffic_cars()` and
+  `traffic_runs()` read the result.
+- **Checks and docs**: compile check 98 scripts, 0 failed; acceptance
+  `ACCEPTANCE checks=2091 fails=1` (only the pre-existing heart-model check;
+  0 `SCRIPT ERROR`); WebRTC match test host 177 / client 152 / late 5 checks,
+  0 failed, `MP TEST PASSED`. `_test_round25` in `tests/acceptance_test.gd`
+  covers the `.gitignore` rule, both shaders and WebGL safety, per-tile street
+  materials with matching centres and road axes, the 48 m parking lot mesh and
+  lot-local coordinates, seed 7's off-grid street tiles and cars driving on
+  them, traffic runs, right-hand lanes and both directions, driving, cars
+  yielding without box overlaps for 5 s, run-over (one heart, ragdoll,
+  collision off, recovery), a real timed jump onto a moving car roof (no test
+  teleport), riding it, leg IK on the roof, jumping off safely, and no coplanar
+  floor overlaps in a seeded mall. `README.txt` and this section are updated.
+  The textures, floor surfaces and cars were checked headlessly (shader load,
+  probes, acceptance checks); not viewed in a window.
+
 ## 25. How the game works today
 
 ### Controls
@@ -3746,12 +4000,16 @@ button, so a touch player can always play again.
   and gift stacks are solid. Knock-over physics props (trash cans, boxes) also
   block snowballs, count as cover, tip when hit and break apart.
 - Santa Hunt / Story save houses are rare: only two of the six hunt districts
-  get a save-spot house per seed. The Snowball Mall entrance opens into a
-  huge seeded 3-floor mall: clear four shop waves to open the sliding doors to
-  the next shop, the floor 1 upgrade shop (buy cards with rival money drops of
-  $2-$5) and the floor 2 Santa boss room. Stairs, an escalator and an elevator
-  join the floors. Up to two +1 HEART cards raise the maximum from 5 to 7 and
-  healing now reaches that full upgraded maximum.
+  get a save-spot house per seed. The neighborhood and the Snowball Mall are
+  generated with SimpleDungeons: the mall lot sits on a random edge of the
+  district grid and turns with the lot, so the mall moves between seeds. A
+  rival wave waits until a player enters its district (or mall shop cell).
+  The mall entrance opens into a huge seeded 3-floor mall: clear four shop
+  waves to open the sliding doors to the next shop, the floor 1 upgrade shop
+  (buy cards with rival money drops of $2-$5) and the floor 2 Santa boss room.
+  Walkable stairs, a walkable escalator and a rideable moving elevator join the
+  floors. Up to two +1 HEART cards raise the maximum from 5 to 7 and healing
+  now reaches that full upgraded maximum.
 - Throws leave the kid's hand: normal (tap B, 0.30 s cooldown), aimed (hold B,
   tilt up/down, release; 0.35 s, 18 m/s gravity arc), homing (double-tap B, 6 s
   cooldown, turns toward the nearest target). B alone turns the look only; B +
@@ -4061,19 +4319,21 @@ round 6 and was not run again in later rounds):
 
 | Check | Result |
 | :--- | :--- |
-| Compile check | Round 24: 91 scripts, 0 failed (Godot 4.8). Round 16: 61 scripts, 0 failed; round 17: 70 scripts, 0 failed (adds `upgrades.gd`, `upgrade_overlay.gd`, `ui_modal.gd`, `neighborhood.gd`, `santa_boss.gd`, `santa_model.gd`, `coop_enemy_view.gd`, `death_replay_overlay.gd`, `victory_cinematic.gd`; also loads all entity, map, menu, viewer, options and tools scripts) |
+| Compile check | Round 25: 98 scripts, 0 failed (Godot 4.8). Round 24: 96 scripts, 0 failed (Godot 4.8). Round 16: 61 scripts, 0 failed; round 17: 70 scripts, 0 failed (adds `upgrades.gd`, `upgrade_overlay.gd`, `ui_modal.gd`, `neighborhood.gd`, `santa_boss.gd`, `santa_model.gd`, `coop_enemy_view.gd`, `death_replay_overlay.gd`, `victory_cinematic.gd`; also loads all entity, map, menu, viewer, options and tools scripts) |
 | Round 24 (Godot 4.8, headless) | Compile check: 91 scripts, 0 failed. Acceptance suite: `ACCEPTANCE checks=1997 fails=1`; the only failure is the pre-existing `heart model RigidBody is frozen with physics off`; 0 `SCRIPT ERROR`; `_test_round24` checks compact UI scale wiring and rectangles, seeded 3-floor mall cells, sliding doors and vertical connectors, two save houses per seed, healing above 5 hearts, landing on cars, rival money drops and the mall shop, physics props and the Do U Lift trash can / box shields. WebRTC match test: host 177, client 152, late 5 checks, 0 failed, `MP TEST PASSED`. Windowed visual UI and mall tour: not run. |
+| Round 24 fixes (Godot 4.8, headless) | Compile check: 96 scripts, 0 failed. Acceptance suite: `ACCEPTANCE checks=2067 fails=1`; the only failure is the pre-existing `heart model RigidBody is frozen with physics off`; 0 `SCRIPT ERROR`. New checks cover full-cell street tiles, full-cell district/mall-lot paving and full-cell mall room floors (no inset preview squares or gate trenches), sloped `StairRampCollision` / `EscalatorRampCollision` colliders, top landing colliders closing the floor seam past the boundary, a kid walking up the stairs with real movement input (max 0.043 m height step per frame), Main's first-load surface provider, the `TwoBoneIK3D` leg IK rig, IK weight 1.0 with 0.004 m foot error on raised ground, fade-out on flat ground, off while jumping, and weight 0.97 during the stair walk. WebRTC match test: host 177, client 152, late 5 checks, 0 failed, `MP TEST PASSED`. Not viewed in a window. |
+| Round 25 (Godot 4.8, headless) | Compile check: 98 scripts, 0 failed. Acceptance suite: `ACCEPTANCE checks=2091 fails=1`; the only failure is the pre-existing `heart model RigidBody is frozen with physics off`; 0 `SCRIPT ERROR`. New checks cover the `.gitignore` `.agents/` rule, the WebGL-safe street and parking lot shaders (no screen/depth textures, no reversed `smoothstep`), all 42 street tiles carrying their own centre and road axes (41 road tiles), the 48 x 48 m forecourt using lot-local coordinates instead of BoxMesh UVs, seed 7's off-grid street line (5/5 horizontal tiles at z=-48) and its 6 cars on asphalt, seeded traffic runs (9 runs, 6 cars) in right-hand lanes in both directions, driving, traffic yielding with 0 box-overlap frames in 5 s, a run-over costing one heart with a ragdoll and collision off, recovery with collisions restored, a real timed jump onto a moving car roof without damage, riding a moving roof (3.54 m carried), leg IK on the roof, jumping off safely, and no coplanar overlapping floor tops in a seeded mall (14 floor meshes, 0 overlaps, 33 room-floor visual holes). WebRTC match test: host 177, client 152, late 5 checks, 0 failed, `MP TEST PASSED`. Textures, floor surfaces and cars were not viewed in a window. |
 | Round 17 (Godot 4.8, headless) | Compile check: 70 scripts, 0 failed. Acceptance suite: `ACCEPTANCE checks=1517 fails=1`; the only failure is the pre-existing `heart model RigidBody is frozen with physics off`; 0 `SCRIPT ERROR`; the new `_test_round7` checks and the best-of-3 / modifier-card / death-replay / victory-cinematic checks in `_test_single_peer_modes` all pass. WebRTC match test: host 174, client 150, late 5 checks, 0 failed, `MP TEST PASSED` (3 FFA rounds with loser cards and winner waiting panel, 1v1 death replay with skippable respawn, persistent ragdolls, victory cinematic before PotG, return to lobby). Blender 5.3.0 builds: `models/santa.glb` (73 parts, 11,728 quads, 0 warnings) + baked maps, 5 victory clips on Santa and kid. Not run this round: windowed visual tour, windowed screenshots of the new UI, export builds |
 | Ragdolls (round 16) | Headless probes: 22 bodies + 21 joints, settles on the floor (min body y 0.046, max joint drift 3 mm, skeleton matches bodies), enemy KO ragdolls 1.46 m and frees by frame 150, player lethal hit ragdolls 2.57 m and `revive()` restores standing, remote downed ragdolls 1.03 m, replay actors keep `Knockout`; emerge KO normalised to unit scale (hips-head 0.61 m); revive keeps the facing yaw; downed player layer and mask 0, layer 2 and mask 1\|4\|16 after revive. Lane ground probe: `StreetWorld` `Ground` layer 1 box 160 x 1 x 20000, ragdoll lands and rests (hips y 0.255). Walk probe (6 runs, after fix): collides every time, deflected 0.43-0.69 m, shoves 0.003-1.45 m (five runs 0.2-1.45 m), y = 0. Rival fade: solid at 1.18 s, layer and mask 0 at 1.38 s (fade 1.0), freed by 1.5 s; a probe walk into a rival body at about 1 s collides. Joint probes: elbow +2.35/-0.12, knee -2.35/+0.10, hip +1.9/-0.9, neck ±0.45 for yaw 0 and 1.1. Windowed captures: collider overlay fit (front, side, 3/4, top), in-flight and settled poses. Acceptance 1370 checks / 1 pre-existing failure (37 ragdoll checks, incl. walking into a fading rival and frame-by-frame fade-off); compile check 61 scripts, 0 failed; MP test 149 + 134 + 5 checks, 0 failed. |
 | Kid model asset | Blender 5.3.0 build exit 0: `models/kid.glb` 1,568,820 bytes (7,728 triangles, 3,930 vertices, 25 bones, 8 actions, 6 materials, 3 embedded 512² maps); baked maps `models/kid_textures/kid_{diffuse,normal,roughness}.png` (270,109 / 347,032 / 261,554 bytes); `src/kid.blend` saved and opened in the live Blender window (objects `Kid`, `KidRig`, studio lights and camera; 8 actions). Poses were inspected on Cycles contact sheets and stills (front, three-quarter, side, back, face; Run, Jump, Crouch, Aim, Throw, Hit, Knockout) |
 | Kid in Godot 4.8 | Windowed Forward+ probe rendered on this computer's RTX 5070 Ti: three recoloured kids (player palette 0, rivals palette 2 and 3 with their own skin tones), Aim pose, Run and Throw one-shot; caught screenshots look right (palette coats, hats and scarves, baked fur normal map on trim and hem, faces, mittens, shadow). Headless runtime probe: 6 surfaces with material overrides, 25 bones, 8 clips, 16 blend-tree nodes, blend params read back, held snowball at the hand in Idle (0.49, 0.51, -0.02), in Aim by the ear (0.47, 1.23, 0.39) and forward in Throw (0.08, 0.51, -0.87). The same probe with `--rendering-method gl_compatibility` (OpenGL, the mobile/web renderer) rendered the same three kids; Godot 4.8 printed "Texture streaming is not supported with the Compatibility renderer" and the streamed maps displayed as ordinary textures |
 | Visual tour (round 13, Godot 4.8) | Windowed at 1280x720 on this computer's display: 71 `TOUR ok`, 1 `TOUR FAIL` ("lobby mode switches to Team Deathmatch", the multiplayer lobby mode row; unrelated to the round 13 files), 30 PNGs and `tour_highlight_clip.avi` (45 frames, 1,133,706 bytes) saved to `/tmp/snowball_shots13`, no script errors. The new kid is visible in the real game screenshots: the main-menu diorama kids, park top-down gameplay (player and a peeking rival), the street throw with the held snowball in hand, and the over-the-shoulder aim view (hand raised by the ear, yellow aim dots). Round 9 on 4.7.2 had 72 checks, 0 failed |
 | Map builder | 4 arena scenes saved (`street`, `park`, `plaza`, `tutorial`), 0 failed (round 8; `tutorial.tscn` is new; `street`, `park` and `plaza` were then restored to their committed versions because the rebuild only changed scenery variants and `unique_id`s, and the committed scenes load fine) |
-| Acceptance | **Round 24 (Godot 4.8): 1997 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 24 adds `_test_round24` for compact UI scaling, the seeded three-floor Snowball Mall with wave-unlocked sliding doors and stairs/escalator/elevator, two save houses per run, healing past 5 hearts, jumping onto cars and cover, rival money drops, the floor-1 upgrade-card shop, knock-over physics props and the Do U Lift trash can/box shields). **Round 23 (Godot 4.8): 1897 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 23 adds PLAY AGAIN and MAIN MENU buttons to every result screen (game over, arena game over, tutorial complete, story ending, solo Santa Hunt win, multiplayer result) with D-pad / A focus, adds the MP Play Again return-to-lobby RPC and MAIN MENU leaving to the main menu, and adds checks for button size/layout, focus, request signals, focus restore after recaps and the pause menu, and real solo button restarts / menu return, plus local multiplayer PLAY AGAIN reloading the match; WebRTC match test `MP TEST PASSED` host 177 / client 152 / late 5 checks, 0 failed, with the client PLAY AGAIN request returning both peers to the lobby). **Round 22 (Godot 4.8): 1876 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 22 moves all live player HUD to a compact bottom strip and adds checks that the status panel, map chip, homing panel, sound hint, cover badge and tutorial panel sit in the bottom half with compact sizes, long mode text wraps clear of the map chip, the mobile joystick stays above the strip, the help panel clears the sound hint, and game-over, result and scoreboard panels stay on screen). **Round 21 (Godot 4.8): 1868 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 21 adds checks for multi-wave plots, keys per wave and labels, plot twists, second_wind/quick_dash cards, smooth blend easing, district signs/banners/medallions, house occluders, visibility ranges and light distance fade, and rewrites the co-op and story runs to clear full plots). **Round 19 (Godot 4.8): 1821 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 19 adds checks for the gated neighborhood districts/gates/mall, giant keys, branching hideout distribution, Mall Cops rig/guard/red light, Blender props/clips/textures, solo and story cutscenes, save house smoke/door light/bed respawn with upgrades kept, day/night sky and night lights, red/green/warm light colours, clamp + horizontal scroll map picker, Santa inside the mall, closed gate blocker span, and Santa waiting inside the doors; WebRTC match test `MP TEST PASSED` host 174 / client 150 / late 5 checks, 0 failed). **Round 18 (Godot 4.8): 1688 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 18 adds checks for input icons and tokens, Dialogue Manager balloons, Options tab Select, replay fly look/speed, solo Santa Hunt knockout without a death recap, StoryNpc bubble restore, Story Mode, Coach Frost's bubble and the physical D-pad default bindings). **Round 13 (Godot 4.8): 1327 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check, which already failed on 4.8 before round 13; 41 new checks: kid.glb exists and loads; baked diffuse, normal and roughness maps exist and import as `StreamedTexture2D`; 25-bone skeleton; all 8 actions; 6 colour materials with embedded baked maps; streaming enabled with the 128 MB budget; occlusion culling on; mobile renderer `gl_compatibility`; houses carry a `BoxOccluder3D`; streamed segments set visibility range 95 m with `FADE_SELF`; `PlayerPawn` builds the rigged `KidModel`; the `AnimationTree` blend tree is active with the 7 blend and one-shot nodes; `drive_anim` sets the Locomotion, Ground and Aim blends; `set_knockout` and `reset_anim`; the coat is a plain palette colour material; palette materials use the streamed normal and roughness maps; trim keeps the baked (streamed) diffuse plus normal and roughness; every surface gets a runtime material; `apply_palette` and `apply_team`; a rival uses the same rig, its own palette coat and skin tone material, the shared mesh resource and a different coat material. The arcing-throw-over-cover check now uses a 0.10 aim pitch because the Aim pose raises the throwing hand to about 1.23 m). **Round 12 (Godot 4.7.2): 1286 checks, 0 failed** (headless, 0 script errors; round 12 added 22 checks for the custom Web loading shell: `html/shell.html` exists and is a full page; the Web preset in `export_presets.cfg` uses it; the shell keeps the five Godot placeholders, the `$GODOT_URL` script tag, the game canvas, `new Engine(GODOT_CONFIG)`, `engine.startGame()`, `getMissingFeatures()` and `installServiceWorker()`; the loading overlay has the progress bar, notice, title and subtitle; the 2D scene canvas draws `drawScene`, `drawKid`, `drawSnowball` and the `BALLS` list; the frame loop uses `requestAnimationFrame` and `prefers-reduced-motion`; `onProgress` drives the bar; the overlay fades and is removed after start; errors show the notice; and the shell has no external URLs. The pause test follows the committed `project.godot` Start action (Escape): the old "Escape alone does not open the pause menu" check is replaced by "Escape opens the pause menu (Start includes Escape)" and "Escape closes the pause menu again" (+1 net check). Round 11 added 25 checks for the Tutorial training dummy: THROW places it in `training_dummies` with no rival kids and a solid `DummyBody` on layer 4; a real normal snowball hits it (no KO, no score); the dummy is still in the yard 1.2 s after the hit and the director still points at it; `take_hit(999999, ...)` adds the damage and never knocks it out; HOMING moves the same dummy 8 m ahead, the homing snowball locks onto it and hits it while it stays standing; LOB completes with the dummy still in the yard and the result hides the FINAL SCORE row; after Start the old dummy is cleared and a second full throwing run with a fresh dummy completes at LOB), plus 22 checks for keyboard A / B in menus: keyboard A (X) opens the map picker from Play Solo without leaving `ui_accept` held; keyboard A (K) confirms Next Mode in the picker; keyboard B (J) cancels the picker and restores focus to Play Solo; keyboard A (K) opens the Options window and keyboard B (Z) closes it; keyboard B (Z) cancels the exit confirmation; X and Z still type in the focused multiplayer name field and keep focus; keyboard K types the focused on-screen keyboard key (A) and keyboard Z closes the keyboard and returns focus to the Type button. Round 10 ran it with the subtitle check expecting "Malicious Compliance Covered in Snow", after the restore from the rebase stash, with the user's exported `example_arena.pck` in the real mods folder; the tutorial test starts through the real picker (Play Solo at 1280x720, Next Mode twice, the strip scrolls the Training Yard card fully into view, the card press starts Main on map `tutorial` in mode `tutorial`; net +8 checks for the picker scroll fix). Round 9 added 21 checks: debug shapes visible in the stored map scene and in each entity scene before `_ready()`, hidden once each entity runs, hidden in running TDM, KOTH and CTF matches (team pads, hill ring/rim/label, flag cloth/pole/label), Blue team spawn label and colour, Blue flag label and "(TAKEN)" text, and a radius-6 hill scaling both Ring and Rim; the CTF cloth assertions now check `flag.carried`. A run after the `@tool` rewrite caught `ent/hill.gd` not hiding its markers at runtime (2 failures); fixed and re-run |
+| Acceptance | **Round 25 (Godot 4.8): 2091 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 25 adds `_test_round25` for the `.agents/` ignore rule, the WebGL-safe per-tile street shader (including seed 7's off-grid street line) and lot-local-coordinate parking lot shader, seeded street traffic in right-hand lanes in both directions that yields at crossings without box overlaps, a car running a kid over (one heart, ragdoll, collision off, recovery), a timed jump onto a moving car roof and riding it, and no coplanar overlapping mall floor tops). **Round 24 (Godot 4.8): 2067 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 24 adds `_test_round24` for compact UI scaling, the seeded three-floor Snowball Mall with wave-unlocked sliding doors and stairs/escalator/elevator, two save houses per run, healing past 5 hearts, jumping onto cars and cover, rival money drops, the floor-1 upgrade-card shop, knock-over physics props and the Do U Lift trash can/box shields, plus full-cell street, district, mall-lot and mall room floors, sloped stair/escalator ramp and landing colliders, a kid walking up the stairs with movement input, and `TwoBoneIK3D` leg IK blending on stairs, raised ground, flat ground and jumps). **Round 23 (Godot 4.8): 1897 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 23 adds PLAY AGAIN and MAIN MENU buttons to every result screen (game over, arena game over, tutorial complete, story ending, solo Santa Hunt win, multiplayer result) with D-pad / A focus, adds the MP Play Again return-to-lobby RPC and MAIN MENU leaving to the main menu, and adds checks for button size/layout, focus, request signals, focus restore after recaps and the pause menu, and real solo button restarts / menu return, plus local multiplayer PLAY AGAIN reloading the match; WebRTC match test `MP TEST PASSED` host 177 / client 152 / late 5 checks, 0 failed, with the client PLAY AGAIN request returning both peers to the lobby). **Round 22 (Godot 4.8): 1876 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 22 moves all live player HUD to a compact bottom strip and adds checks that the status panel, map chip, homing panel, sound hint, cover badge and tutorial panel sit in the bottom half with compact sizes, long mode text wraps clear of the map chip, the mobile joystick stays above the strip, the help panel clears the sound hint, and game-over, result and scoreboard panels stay on screen). **Round 21 (Godot 4.8): 1868 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 21 adds checks for multi-wave plots, keys per wave and labels, plot twists, second_wind/quick_dash cards, smooth blend easing, district signs/banners/medallions, house occluders, visibility ranges and light distance fade, and rewrites the co-op and story runs to clear full plots). **Round 19 (Godot 4.8): 1821 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 19 adds checks for the gated neighborhood districts/gates/mall, giant keys, branching hideout distribution, Mall Cops rig/guard/red light, Blender props/clips/textures, solo and story cutscenes, save house smoke/door light/bed respawn with upgrades kept, day/night sky and night lights, red/green/warm light colours, clamp + horizontal scroll map picker, Santa inside the mall, closed gate blocker span, and Santa waiting inside the doors; WebRTC match test `MP TEST PASSED` host 174 / client 150 / late 5 checks, 0 failed). **Round 18 (Godot 4.8): 1688 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check; round 18 adds checks for input icons and tokens, Dialogue Manager balloons, Options tab Select, replay fly look/speed, solo Santa Hunt knockout without a death recap, StoryNpc bubble restore, Story Mode, Coach Frost's bubble and the physical D-pad default bindings). **Round 13 (Godot 4.8): 1327 checks, 1 failed** (headless, 0 script errors; the only failure is the pre-existing "heart model RigidBody is frozen with physics off" check, which already failed on 4.8 before round 13; 41 new checks: kid.glb exists and loads; baked diffuse, normal and roughness maps exist and import as `StreamedTexture2D`; 25-bone skeleton; all 8 actions; 6 colour materials with embedded baked maps; streaming enabled with the 128 MB budget; occlusion culling on; mobile renderer `gl_compatibility`; houses carry a `BoxOccluder3D`; streamed segments set visibility range 95 m with `FADE_SELF`; `PlayerPawn` builds the rigged `KidModel`; the `AnimationTree` blend tree is active with the 7 blend and one-shot nodes; `drive_anim` sets the Locomotion, Ground and Aim blends; `set_knockout` and `reset_anim`; the coat is a plain palette colour material; palette materials use the streamed normal and roughness maps; trim keeps the baked (streamed) diffuse plus normal and roughness; every surface gets a runtime material; `apply_palette` and `apply_team`; a rival uses the same rig, its own palette coat and skin tone material, the shared mesh resource and a different coat material. The arcing-throw-over-cover check now uses a 0.10 aim pitch because the Aim pose raises the throwing hand to about 1.23 m). **Round 12 (Godot 4.7.2): 1286 checks, 0 failed** (headless, 0 script errors; round 12 added 22 checks for the custom Web loading shell: `html/shell.html` exists and is a full page; the Web preset in `export_presets.cfg` uses it; the shell keeps the five Godot placeholders, the `$GODOT_URL` script tag, the game canvas, `new Engine(GODOT_CONFIG)`, `engine.startGame()`, `getMissingFeatures()` and `installServiceWorker()`; the loading overlay has the progress bar, notice, title and subtitle; the 2D scene canvas draws `drawScene`, `drawKid`, `drawSnowball` and the `BALLS` list; the frame loop uses `requestAnimationFrame` and `prefers-reduced-motion`; `onProgress` drives the bar; the overlay fades and is removed after start; errors show the notice; and the shell has no external URLs. The pause test follows the committed `project.godot` Start action (Escape): the old "Escape alone does not open the pause menu" check is replaced by "Escape opens the pause menu (Start includes Escape)" and "Escape closes the pause menu again" (+1 net check). Round 11 added 25 checks for the Tutorial training dummy: THROW places it in `training_dummies` with no rival kids and a solid `DummyBody` on layer 4; a real normal snowball hits it (no KO, no score); the dummy is still in the yard 1.2 s after the hit and the director still points at it; `take_hit(999999, ...)` adds the damage and never knocks it out; HOMING moves the same dummy 8 m ahead, the homing snowball locks onto it and hits it while it stays standing; LOB completes with the dummy still in the yard and the result hides the FINAL SCORE row; after Start the old dummy is cleared and a second full throwing run with a fresh dummy completes at LOB), plus 22 checks for keyboard A / B in menus: keyboard A (X) opens the map picker from Play Solo without leaving `ui_accept` held; keyboard A (K) confirms Next Mode in the picker; keyboard B (J) cancels the picker and restores focus to Play Solo; keyboard A (K) opens the Options window and keyboard B (Z) closes it; keyboard B (Z) cancels the exit confirmation; X and Z still type in the focused multiplayer name field and keep focus; keyboard K types the focused on-screen keyboard key (A) and keyboard Z closes the keyboard and returns focus to the Type button. Round 10 ran it with the subtitle check expecting "Malicious Compliance Covered in Snow", after the restore from the rebase stash, with the user's exported `example_arena.pck` in the real mods folder; the tutorial test starts through the real picker (Play Solo at 1280x720, Next Mode twice, the strip scrolls the Training Yard card fully into view, the card press starts Main on map `tutorial` in mode `tutorial`; net +8 checks for the picker scroll fix). Round 9 added 21 checks: debug shapes visible in the stored map scene and in each entity scene before `_ready()`, hidden once each entity runs, hidden in running TDM, KOTH and CTF matches (team pads, hill ring/rim/label, flag cloth/pole/label), Blue team spawn label and colour, Blue flag label and "(TAKEN)" text, and a radius-6 hill scaling both Ring and Rim; the CTF cloth assertions now check `flag.carried`. A run after the `@tool` rewrite caught `ent/hill.gd` not hiding its markers at runtime (2 failures); fixed and re-run |
 | itch.io media | `bash tools/make_itch_media.sh` exit 0 (round 10 rebuild with the new subtitle "Malicious Compliance Covered in Snow" on the title card, end card, cover and main menu shot): 13 screenshots at 1920x1080, `trailer.mp4` (H.264 High 1920x1080 60 fps `yuv420p` limited BT.709 + AAC LC 48 kHz stereo, 60.7 s, 32.8 MB, 11 chapters, -16.5 LUFS integrated, range 9.2 LU), `gameplay.gif` (640x360, 15 fps, 5.4 s, 2.3 MB), `cover.png` (1260x1000, 249,421 bytes); `ITCH MEDIA done fails=0` for the shots and the trailer run. End card and cover footer still say "WINDOWS • MACOS • LINUX • WEB BROWSER". Round 11 did not rebuild the media: the tutorial capture (`05_tutorial.png` and the trailer's tutorial chapter) shows the JUMP step, before the THROW step where the dummy first appears |
 | macOS export | `godot --headless --path . --export-release "macOS" /tmp/mac_test.zip` exit 0 (round 9, after the export exclusions): 70,198,114-byte zip holding `Snowball Street.app` (universal binary, ad-hoc `_CodeSignature`), `Snowball Street.pck` 11,137,960 bytes, `icon.icns` and the universal `libwebrtc_native` framework; no `res://itch/` or `res://build/` files in the pack. Export works from Linux with the installed 4.7.2 templates; the build was not run on a Mac and is not uploaded |
 | Web export | `godot --headless --path . --export-release "Web" /tmp/sb-web/index.html` exit 0 (round 12): 16 files in the output folder; `index.html` (34,361 bytes) is the custom `html/shell.html` with the title, all placeholders and the head filled in (0 leftover `$GODOT_` placeholders; icon, apple-touch icon and manifest links injected); `index.pck` 11,151,588 bytes, `index.js` 2,958,897 bytes, `index.wasm` 1,601,069 bytes, `index.side.wasm` 43,275,872 bytes; the only export warning is the known missing `webrtc_native` wasm32 GDExtension library. The build was served with COOP/COEP headers and loaded in Chromium on this computer: `crossOriginIsolated == true`, the loading overlay was removed after start and the main menu rendered (the console only showed the known web `webrtc_native` GDExtension load errors). The loading overlay was also rendered from the exported HTML with a stub engine and inspected on screenshots at 1280x720, 1920x1080, 740x360 and 390x844: indeterminate bar, 42% bar, error notice, kid run cycle and snowball passes with trails |
-| WebRTC match test | Round 24 (Godot 4.8, `bash tests/run_mp_test.sh`): host 177, client 152, late joiner 5 checks (334 total), 0 failed, `MP TEST PASSED`. Round 23 (Godot 4.8, `bash tests/run_mp_test.sh`): host 177, client 152, late joiner 5 checks (334 total), 0 failed, `MP TEST PASSED` (result overlay offers PLAY AGAIN and MAIN MENU buttons with the 20 s lobby countdown; client PLAY AGAIN asks the host and both return to the lobby). Round 13 (Godot 4.8, `bash tests/run_mp_test.sh`): host 149, client 134, late joiner 5 checks (288 total), 0 failed, `MP TEST PASSED` (remote kids are the rigged `PlayerPawn` with per-peer palette colours; the remote colour check reads `KidModel.surface_material`). Round 6 (4.7.2): host 149, client 134, late joiner 5 checks (288 total), 0 failed (replays, Play of the Game, lobby return, same-id mod mismatch rejection, host mod map transfer with fingerprint check, second round on the mod map) |
+| WebRTC match test | Round 25 (Godot 4.8, `bash tests/run_mp_test.sh`): host 177, client 152, late joiner 5 checks (334 total), 0 failed, `MP TEST PASSED`. Round 24 (Godot 4.8, `bash tests/run_mp_test.sh`): host 177, client 152, late joiner 5 checks (334 total), 0 failed, `MP TEST PASSED`. Round 23 (Godot 4.8, `bash tests/run_mp_test.sh`): host 177, client 152, late joiner 5 checks (334 total), 0 failed, `MP TEST PASSED` (result overlay offers PLAY AGAIN and MAIN MENU buttons with the 20 s lobby countdown; client PLAY AGAIN asks the host and both return to the lobby). Round 13 (Godot 4.8, `bash tests/run_mp_test.sh`): host 149, client 134, late joiner 5 checks (288 total), 0 failed, `MP TEST PASSED` (remote kids are the rigged `PlayerPawn` with per-peer palette colours; the remote colour check reads `KidModel.surface_material`). Round 6 (4.7.2): host 149, client 134, late joiner 5 checks (288 total), 0 failed (replays, Play of the Game, lobby return, same-id mod mismatch rejection, host mod map transfer with fingerprint check, second round on the mod map) |
 | Visual tour | 72 checks, 0 failed (round 9, run with gamescope at 1280x720 and a throwaway user folder), 30 PNGs at 1280x720 + `tour_highlight_clip.avi` (640x360, 30 fps, 45 frames, 1,098,282 bytes, MJPEG). Round 8 changed the solo game over block: it now expects no Play of the Game overlay, no replay recorder/data/saved replay, and saves `29_solo_game_over_result.png` instead of `solo_game_over_replay_saved.png` |
 | 1080p60 render probe | Windowed 0.5 s clip from the tour replay: 30 frames, 1920x1080, 60 fps, 3,307,732 bytes; `ffprobe` / `ffmpeg` exit 0 |
 | Android / low-end targets (round 13) | Not run: no Godot 4.8 export templates are installed (only 4.6.1 and 4.7.2), `export_presets.cfg` has no Android preset and no emulator AVD exists, so no Android build was exported or run in an emulator. No Raspberry Pi 400 or Chromebook was available, so frame rate and memory were not measured |
@@ -4207,6 +4467,7 @@ connection.
 | Menus, options windows, opening scene, theme, credits | Maaack's Godot Menus Template 1.8.1 (`addons/maaacks_menus_template`, copies in `menuExamples/`) | MIT. See `addons/maaacks_menus_template/ATTRIBUTION.md` and `menuExamples/ATTRIBUTION.md`. |
 | Input prompt images | Kenney Input Prompts (`menuExamples/assets/kenney_input-prompts/`) | CC0. |
 | Dialogue system | Dialogue Manager 4.3.0 by Nathan Hoad (`addons/dialogue_manager/`) | MIT. |
+| Area and mall dungeon generation | SimpleDungeons by majikayogames (`addons/SimpleDungeons/`, `https://github.com/majikayogames/SimpleDungeons`) | CC0. Sample assets removed; project room prefabs live in `scripts/dungeon_rooms/` and `scenes/dungeon_rooms/`. |
 | Godot logo | Andrea Calabró, godotengine.org press kit | CC BY 4.0. |
 | `godot-webrtc-logo.png` | WebRTC logo with the Godot robot; used only in the opening intro | — |
 | Game icon `icon.svg` | Meta Muse.ai | Listed in `menuExamples/ATTRIBUTION.md` as "Game Icon by Meta Muse.ai". |

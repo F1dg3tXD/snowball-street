@@ -84,13 +84,59 @@ class AcceptanceDriver extends Node:
 			if e != null and is_instance_valid(e):
 				e.despawn()
 
+	## Put the kid inside the active district / active mall shop cell so the
+	## deferred rival wave spawns (waves wait until a player enters).
+	func _enter_active_objective(main_node: Node, player_node: Node) -> void:
+		if main_node == null or player_node == null or not is_instance_valid(player_node):
+			return
+		var district := str(main_node.get("_active_district"))
+		if district == "mall":
+			var mall := main_node.get("neighborhood").call("mall_complex") as MallComplex if main_node.get("neighborhood") != null else null
+			if mall == null:
+				mall = main_node.call("_mall_complex") as MallComplex
+			if mall != null:
+				var ci := clampi(int(main_node.get("_coop_district_wave")) - 1, 0, MallComplex.COMBAT_CELL_COUNT - 1)
+				var c := mall.cell_center(ci)
+				player_node.global_position = Vector3(c.x, c.y, c.z)
+		else:
+			var nb := main_node.get("neighborhood") as Neighborhood
+			if nb != null:
+				var c2 := nb.district_center(district)
+				player_node.global_position = Vector3(c2.x, 0.0, c2.z)
+
+	## A point in the mall forecourt in front of the sliding doors (outside the
+	## mall footprint), works for any random mall placement/rotation.
+	func _mall_lot_side_point(nb: Neighborhood, dist: float = 3.0) -> Vector3:
+		if nb == null or nb.mall_doors_node() == null:
+			return Vector3.ZERO
+		var doors := nb.mall_doors_node()
+		var dir := nb.lot_center() - doors.global_position
+		dir.y = 0.0
+		if dir.length() < 0.1:
+			dir = Vector3(0.0, 0.0, 1.0)
+		dir = dir.normalized()
+		return Vector3(doors.global_position.x + dir.x * dist, 0.0, doors.global_position.z + dir.z * dist)
+
+	func _mall_complex_of(main_node: Node) -> MallComplex:
+		if main_node == null:
+			return null
+		var nb := main_node.get("neighborhood") as Neighborhood
+		return nb.mall_complex() if nb != null else null
+
 	## Clear every rival wave of the active district plot, picking one card after
-	## each wave. Returns how many waves were cleared.
+	## each wave. Enters the active district / mall cell first so deferred waves
+	## spawn. Returns how many waves were cleared.
 	func _clear_plot(main_node: Node, player_node: Node) -> int:
 		var waves := 0
 		var guard := 0
 		while str(main_node.get("_coop_phase")) == "wave" and guard < 12:
 			guard += 1
+			if bool(main_node.call("hunt_wave_pending")):
+				_enter_active_objective(main_node, player_node)
+				await frames(2)
+				await wait_until(func() -> bool:
+					return not bool(main_node.call("hunt_wave_pending")) and not (main_node.get("enemies") as Array).is_empty()
+				, 2.0)
 			_despawn_enemies(main_node)
 			await frames(3)
 			if str(main_node.get("_coop_phase")) != "pick":
@@ -246,6 +292,7 @@ class AcceptanceDriver extends Node:
 		await _test_round8()
 		await _test_round9()
 		await _test_round24()
+		await _test_round25()
 		# Restore the saved settings the tests changed.
 		ReplayStore.dir_override = ""
 		ReplayStore.highlights_dir_override = ""
@@ -536,6 +583,23 @@ class AcceptanceDriver extends Node:
 				if clip_node == null or not model.anim_player.has_animation(clip_node.animation) or model.anim_player.get_animation(clip_node.animation).loop_mode != entry[1]:
 					clips_ok = false
 		check(clips_ok, "blend tree plays the imported clips with the right loop modes")
+		# Leg IK: TwoBoneIK3D (IKModifier3D) for both legs under the skeleton.
+		var kid_ik := model.leg_ik as TwoBoneIK3D if model != null else null
+		check(kid_ik != null and kid_ik.get_parent() == model.skeleton and kid_ik.setting_count == 2, "kid rig has a TwoBoneIK3D (IKModifier3D) leg modifier with two leg settings")
+		var kid_ik_chains := kid_ik != null
+		if kid_ik != null:
+			for li in 2:
+				var ik_side := "L" if li == 0 else "R"
+				if kid_ik.get_root_bone_name(li) != StringName("UpperLeg_" + ik_side) or kid_ik.get_middle_bone_name(li) != StringName("LowerLeg_" + ik_side) or kid_ik.get_end_bone_name(li) != StringName("Foot_" + ik_side):
+					kid_ik_chains = false
+				if kid_ik.get_target_node(li) != NodePath("../LegTarget" + ik_side) or kid_ik.get_pole_node(li) != NodePath("../KneePole" + ik_side):
+					kid_ik_chains = false
+				if model.skeleton.get_node_or_null("LegTarget" + ik_side) == null or model.skeleton.get_node_or_null("KneePole" + ik_side) == null:
+					kid_ik_chains = false
+				if int(kid_ik.get_pole_direction(li)) != SkeletonModifier3D.SECONDARY_DIRECTION_PLUS_Z:
+					kid_ik_chains = false
+		check(kid_ik_chains, "leg IK chains UpperLeg, LowerLeg and Foot on both sides to skeleton leg targets and forward knee poles")
+		check(kid_ik != null and not kid_ik.active and kid_ik.influence <= 0.001, "leg IK starts off until the Player enables it on the ground")
 		if model != null:
 			pawn.drive_anim(1.0, 1.0, 1.0)
 			check_near(model.blend_amount("Locomotion"), 1.0, 0.001, "drive_anim sets the Idle<->Run blend")
@@ -4944,7 +5008,8 @@ class AcceptanceDriver extends Node:
 		nb.set_hideout("mall")
 		var mall_boss_spot := nb.hideout_center()
 		check(nb.santa_spot().distance_to(mall_boss_spot) < 0.01 and nb.mall_complex() != null and mall_boss_spot.distance_to(nb.mall_complex().boss_center()) < 0.01 and mall_boss_spot.y > 10.0, "mall hideout puts Santa in the new floor-3 mall boss room (%s)" % str(mall_boss_spot))
-		check(nb.is_inside(Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)) and not nb.is_inside(Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z + 10.0)), "neighborhood bounds cover the street and block outside")
+		var nb_spawn_pt := nb.player_spawn_points(1)[0]
+		check(nb.is_inside(nb_spawn_pt) and not nb.is_inside(Vector3(nb_spawn_pt.x, 0.0, nb_spawn_pt.z + 900.0)), "neighborhood bounds cover the generated district and block outside")
 		var nb_covers := nb.find_children("*", "Cover", true, false).size()
 		check(nb_covers >= 12, "neighborhood places cover nodes (%d)" % nb_covers)
 		check(nb.gates().size() >= 8, "neighborhood gates separate the districts (%d gates)" % nb.gates().size())
@@ -4984,11 +5049,60 @@ class AcceptanceDriver extends Node:
 				save_door_ok = false
 		check(save_smoke_ok, "every save house has chimney smoke (CPUParticles3D)")
 		check(save_door_ok, "every save house has a warm door light and a bed")
+		var addon_enabled := false
+		var enabled_plugins: Variant = ProjectSettings.get_setting("editor_plugins/enabled", [])
+		if enabled_plugins is Array or enabled_plugins is PackedStringArray:
+			for plugin_path: Variant in enabled_plugins as Array:
+				if str(plugin_path).contains("SimpleDungeons/plugin.cfg"):
+					addon_enabled = true
+		check(FileAccess.file_exists("res://addons/SimpleDungeons/DungeonGenerator3D.gd") and FileAccess.file_exists("res://addons/SimpleDungeons/plugin.cfg") and addon_enabled, "SimpleDungeons addon is installed and enabled in the project")
+		var nb_room_nodes := nb.find_children("*", "DungeonRoom3D", true, false).size()
+		var nb_mall := nb.mall_complex()
+		var mall_room_nodes := nb_mall.find_children("*", "DungeonRoom3D", true, false).size() if nb_mall != null else 0
+		check(nb_room_nodes >= 10 and mall_room_nodes >= 10, "SimpleDungeons generates the neighborhood rooms (%d) and the mall rooms (%d)" % [nb_room_nodes, mall_room_nodes])
+		check(nb_mall != null and nb_mall.is_inside_mall(nb_mall.entry_pos()) and nb.district_of(nb_mall.entry_pos()) == "mall" and nb.district_of(nb.district_center("a0")) == "a0" and nb.district_of(nb.district_center("a5")) == "a5", "generated rooms map to their districts and the mall sits in its lot")
+		check(nb.gates().size() == 21 and nb.gate_between("a5", "mall") != null and nb.gate_between("a1", "mall") == null, "generated gates include the single a5 mall lot gate (%d gates)" % nb.gates().size())
+		var nb_sig := nb.layout_signature()
+		check(not nb_sig.is_empty() and nb_mall != null and not nb_mall.layout_signature().is_empty(), "area and mall generation expose deterministic layout signatures")
 		var nb2 := Neighborhood.new()
 		main.add_child(nb2)
 		nb2.build(424242)
-		check(nb2.santa_spot() == nb.santa_spot() and nb2.wave_slots("a2") == nb.wave_slots("a2") and nb2.hideout_district() == nb.hideout_district(), "neighborhood layout is deterministic for the same seed")
+		check(nb2.santa_spot() == nb.santa_spot() and nb2.wave_slots("a2") == nb.wave_slots("a2") and nb2.hideout_district() == nb.hideout_district() and nb2.layout_signature() == nb_sig, "neighborhood layout is deterministic for the same seed")
 		nb2.queue_free()
+		var nb_alt := Neighborhood.new()
+		main.add_child(nb_alt)
+		nb_alt.build(31337)
+		var alt_same_mall_place := absf(nb_alt.mall_yaw() - nb.mall_yaw()) < 0.05 and nb_alt.lot_center().distance_to(nb.lot_center()) < 0.5
+		var alt_same_districts := true
+	# Cell stitching: full-cell street tiles and district floors that reach the
+		# wall inner faces, so no inset preview squares show between map cells.
+		var nb_street_tiles := nb.find_children("StreetTile", "MeshInstance3D", true, false)
+		var full_street_tiles := 0
+		for tile_v: Node in nb_street_tiles:
+			var tile_m := tile_v as MeshInstance3D
+			var tile_box := tile_m.mesh as BoxMesh if tile_m != null else null
+			if tile_box != null and absf(tile_box.size.x - 16.0) < 0.01 and absf(tile_box.size.z - 16.0) < 0.01:
+				full_street_tiles += 1
+		check(nb_street_tiles.size() > 0 and full_street_tiles == nb_street_tiles.size(), "street corridor cells are single full-cell tiles (%d of %d)" % [full_street_tiles, nb_street_tiles.size()])
+		check(nb.find_children("StreetTileSnow", "MeshInstance3D", true, false).is_empty(), "street cells have no inset snow preview squares")
+		var nb_district_floors := nb.find_children("DistrictFloor", "MeshInstance3D", true, false)
+		var district_flush := nb_district_floors.size() > 0
+		for dfloor_v: Node in nb_district_floors:
+			var dfloor := dfloor_v as MeshInstance3D
+			var dfloor_box := dfloor.mesh as BoxMesh if dfloor != null else null
+			if dfloor_box == null or absf(dfloor_box.size.x - 48.0) > 0.05 or absf(dfloor_box.size.z - 48.0) > 0.05:
+				district_flush = false
+		check(district_flush, "district block floors span the full cell under the walls (%d blocks)" % nb_district_floors.size())
+		var lot_plaza := nb.find_child("MallPlaza", true, false) as MeshInstance3D
+		var lot_plaza_box := lot_plaza.mesh as BoxMesh if lot_plaza != null else null
+		check(lot_plaza_box != null and absf(lot_plaza_box.size.x - 48.0) < 0.05 and absf(lot_plaza_box.size.z - 48.0) < 0.05 and nb.find_children("StreetTileSnow", "MeshInstance3D", true, false).is_empty(), "mall forecourt plaza floor spans the whole lot cell with no inset squares (%s)" % str(lot_plaza_box.size if lot_plaza_box != null else Vector3.ZERO))
+		for did: String in Neighborhood.HUNT_DISTRICTS:
+			if nb_alt.district_center(did).distance_to(nb.district_center(did)) > 0.5:
+				alt_same_districts = false
+		check(not alt_same_mall_place and nb_alt.layout_signature() != nb_sig and nb_alt.mall_complex() != null, "mall placement and orientation change with the seed (lot %s yaw %.2f -> %s yaw %.2f)" % [str(nb.lot_center()), nb.mall_yaw(), str(nb_alt.lot_center()), nb_alt.mall_yaw()])
+		check(not alt_same_districts and nb_alt.gates().size() == nb.gates().size(), "district blocks shuffle to new positions each seed while gates stay complete")
+		nb_alt.queue_free()
+		await frames(1)
 		nb.queue_free()
 		var hideout_counts: Dictionary = {}
 		for sample_i in 2000:
@@ -5196,6 +5310,9 @@ class AcceptanceDriver extends Node:
 			# Keep the hideout at the mall so the host run is deterministic.
 			c_nb.set_hideout("mall")
 			coop.set("_hideout_id", "mall")
+			if cplayer != null and c_nb != null:
+				_enter_active_objective(coop, cplayer)
+			await wait_until(func() -> bool: return not bool(coop.call("hunt_wave_pending")) and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a0")), 2.0)
 			check(str(coop.get("_active_district")) == "a0" and int(coop.get("wave")) == 1 and int(coop.get("_coop_district_wave")) == 1 and int(coop.get("_coop_district_wave_total")) == 2 and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a0")), "co-op run starts at South Gate plot wave 1 of 2 with its rival kids (%d)" % (coop.get("enemies") as Array).size())
 			await frames(2)
 			check((chud.get("_ko_label") as Label).text.contains("SOUTH GATE") and (chud.get("_ko_label") as Label).text.contains("KEYS 0") and (chud.get("_ko_label") as Label).text.contains("WAVE 1/2"), "co-op HUD shows the district, key progress and plot wave (%s)" % (chud.get("_ko_label") as Label).text)
@@ -5236,9 +5353,17 @@ class AcceptanceDriver extends Node:
 				await frames(2)
 				check(gate_a0_a1.prompt_shown() and gate_a0_a1.prompt_text().contains("OPEN GATE"), "standing at the closed gate shows the open prompt (%s)" % gate_a0_a1.prompt_text())
 				var opened_ok := bool(coop.call("_host_try_interact_local"))
+				# Stand back in South Gate so the deferred Maple Row West wave
+				# stays held until a player enters a1.
+				cplayer.global_position = c_nb.district_center("a0")
 				await frames(3)
 				check(opened_ok and gate_a0_a1.is_open and gate_a0_a1.collider_disabled(), "using A at the gate spends one key and opens it")
-				check(int(coop.get("_keys")) == 1 and str(coop.get("_active_district")) == "a1" and int(coop.get("_coop_district_wave")) == 1 and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a1")), "opening the gate keeps the spare key and starts Maple Row West's first wave (%d rivals, keys %d)" % [(coop.get("enemies") as Array).size(), int(coop.get("_keys"))])
+				check(int(coop.get("_keys")) == 1 and str(coop.get("_active_district")) == "a1" and int(coop.get("_coop_district_wave")) == 1 and bool(coop.call("hunt_wave_pending")) and (coop.get("enemies") as Array).is_empty(), "opening the gate keeps the spare key and holds Maple Row West's wave until the kid enters (pending, %d rivals)" % (coop.get("enemies") as Array).size())
+				if c_nb != null:
+					var a1_center := c_nb.district_center("a1")
+					cplayer.global_position = a1_center
+					await wait_until(func() -> bool: return not bool(coop.call("hunt_wave_pending")) and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a1")), 2.0)
+					check(not bool(coop.call("hunt_wave_pending")) and (coop.get("enemies") as Array).size() == int(coop.call("_coop_wave_size", "a1")), "entering Maple Row West spawns its first wave (%d rivals)" % (coop.get("enemies") as Array).size())
 			var a1_waves := await _clear_plot(coop, cplayer)
 			check(a1_waves == 2 and int(coop.get("_coop_district_wave_total")) == 2 and str(coop.get("_coop_phase")) == "explore", "clearing both Maple Row West waves enters exploration (%d waves)" % a1_waves)
 			check((coop.get("_key_pickups") as Array).size() == 2, "the two Maple Row West waves drop two more giant keys (%d)" % (coop.get("_key_pickups") as Array).size())
@@ -5247,13 +5372,15 @@ class AcceptanceDriver extends Node:
 			var c_doors := c_nb.mall_doors_node()
 			check(c_doors != null and not c_doors.is_open, "the mall doors start closed")
 			if c_doors != null and cplayer != null:
-				cplayer.global_position = c_doors.global_position + Vector3(0.0, 0.0, 2.2)
+				cplayer.global_position = _mall_lot_side_point(c_nb, 2.2)
 				await frames(2)
 				var opened_mall := bool(coop.call("_host_try_interact_local"))
+				cplayer.global_position = _mall_lot_side_point(c_nb, 5.0)
 				await frames(3)
 				check(opened_mall and c_doors.is_open and c_doors.collider_disabled(), "the giant key slides the mall doors open")
 			var c_mall := c_nb.mall_complex()
 			check(str(coop.get("_coop_phase")) == "wave" and str(coop.get("_active_district")) == "mall" and c_mall != null and int(coop.get("_coop_district_wave_total")) == MallComplex.COMBAT_CELL_COUNT, "opening the mall doors with the hideout there starts the first mall shop wave (phase %s, waves %d)" % [str(coop.get("_coop_phase")), int(coop.get("_coop_district_wave_total"))])
+			check(c_mall != null and bool(coop.call("hunt_wave_pending")) and (coop.get("enemies") as Array).is_empty() and cplayer != null and not c_mall.is_inside_cell(0, cplayer.global_position), "the first mall shop wave waits outside until the kid enters the shop cell")
 			check(c_mall != null and c_mall.cell_door(0).is_unlocked() and not c_mall.cell_door(1).is_unlocked() and not c_mall.shop_door().is_unlocked() and not c_mall.boss_door().is_unlocked(), "only the first mall shop door starts unlocked")
 			var c_mall_waves := await _clear_plot(coop, cplayer)
 			check(c_mall_waves == MallComplex.COMBAT_CELL_COUNT and c_mall != null and c_mall.all_cells_cleared(), "clearing all four mall shop waves clears the mall complex (%d waves)" % c_mall_waves)
@@ -5485,6 +5612,9 @@ class AcceptanceDriver extends Node:
 			# Keep the hideout at the mall so the solo run below is deterministic.
 			cs_nb.set_hideout("mall")
 			coop_main.set("_hideout_id", "mall")
+			if cs_player != null and cs_nb != null:
+				_enter_active_objective(coop_main, cs_player)
+			await wait_until(func() -> bool: return not bool(coop_main.call("hunt_wave_pending")) and (coop_main.get("enemies") as Array).size() == int(coop_main.call("_coop_wave_size", "a0")), 2.0)
 			check(str(coop_main.get("_active_district")) == "a0" and int(coop_main.get("wave")) == 1 and str(coop_main.get("_coop_phase")) == "wave" and (coop_main.get("enemies") as Array).size() == int(coop_main.call("_coop_wave_size", "a0")), "solo Santa Hunt starts at South Gate wave 1 with every rival kid")
 			if cs_player != null:
 				cs_player.invuln_time = 120.0
@@ -5555,11 +5685,12 @@ class AcceptanceDriver extends Node:
 			# Mall roof band hides while the kid is inside the mall.
 			var cs_mall_roof := cs_nb.mall_roof_node()
 			check(cs_mall_roof != null and cs_mall_roof.name == "MallRoofBand" and cs_mall_roof.visible, "the mall roof band is visible from outside")
-			if cs_player != null and cs_mall_roof != null:
-				cs_player.global_position = Vector3(0.0, 0.0, -54.0)
+			if cs_player != null and cs_mall_roof != null and cs_nb.mall_complex() != null:
+				var cs_mall_obj := cs_nb.mall_complex()
+				cs_player.global_position = cs_mall_obj.entry_pos()
 				await frames(3)
 				var cs_mall_hidden := not cs_mall_roof.visible
-				cs_player.global_position = Vector3(0.0, 0.0, Neighborhood.MALL_FRONT_Z + 6.0)
+				cs_player.global_position = _mall_lot_side_point(cs_nb, 6.0)
 				await frames(3)
 				check(cs_mall_hidden and cs_mall_roof.visible, "walking into the mall hides its roof band and walking out shows it again")
 			# StoryNpc speech bubbles return after the character leaves the view.
@@ -5652,6 +5783,7 @@ class AcceptanceDriver extends Node:
 			check(str(story_main.get("_active_district")) == "a0" and int(story_main.get("_coop_district_wave_total")) == 2 and (story_main.get("enemies") as Array).size() == int(story_main.call("_coop_wave_size", "a0")), "the story starts with the South Gate two-wave plot")
 			var st_ov := story_main.get("upgrade_overlay") as UpgradeOverlay
 			var st_gates_ok := true
+			var st_lazy_gate_ok := true
 			var story_path: Array[String] = ["a2", "a5"]
 			_despawn_enemies(story_main)
 			await frames(3)
@@ -5659,7 +5791,9 @@ class AcceptanceDriver extends Node:
 			if st_ov != null and st_ov.is_picking():
 				st_ov.choose_index(0)
 			await frames(5)
-			check(str(story_main.get("_coop_phase")) == "wave" and int(story_main.get("_coop_district_wave")) == 2 and int(story_main.get("_keys")) == 0 and (story_main.get("_key_pickups") as Array).is_empty(), "the next story wave starts in the same plot before any key drops")
+			check(str(story_main.get("_coop_phase")) == "wave" and int(story_main.get("_coop_district_wave")) == 2 and int(story_main.get("_keys")) == 0 and (story_main.get("_key_pickups") as Array).is_empty() and bool(story_main.call("hunt_wave_pending")) and (story_main.get("enemies") as Array).is_empty(), "the next story wave starts in the same plot, waits for entry and drops no key yet")
+			_enter_active_objective(story_main, st_player)
+			await wait_until(func() -> bool: return not bool(story_main.call("hunt_wave_pending")) and (story_main.get("enemies") as Array).size() == int(story_main.call("_coop_wave_size", "a0")), 2.0)
 			_despawn_enemies(story_main)
 			await frames(3)
 			if st_ov != null and st_ov.is_picking():
@@ -5678,10 +5812,14 @@ class AcceptanceDriver extends Node:
 				await frames(2)
 				if not bool(story_main.call("_host_try_interact_local")):
 					st_gates_ok = false
+				# Wait in the old district so the new district's wave stays pending.
+				st_player.global_position = st_nb.district_center(from_id)
 				await frames(3)
 				if not st_gate.is_open or str(story_main.get("_active_district")) != next_id:
 					st_gates_ok = false
 					continue
+				if not bool(story_main.call("hunt_wave_pending")) or not (story_main.get("enemies") as Array).is_empty():
+					st_lazy_gate_ok = false
 				var st_keys_after_gate := int(story_main.get("_keys"))
 				var st_waves_cleared := await _clear_plot(story_main, st_player)
 				if st_waves_cleared != int(story_main.get("_coop_district_wave_total")) or str(story_main.get("_coop_phase")) != "explore":
@@ -5690,7 +5828,7 @@ class AcceptanceDriver extends Node:
 				var st_plot_keys := await _collect_keys(story_main, st_player)
 				if st_plot_keys != st_waves_cleared or int(story_main.get("_keys")) != st_keys_after_gate + st_waves_cleared:
 					st_gates_ok = false
-			check(st_gates_ok and str(story_main.get("_active_district")) == "a5" and int(story_main.get("_keys")) == 5, "clearing the a0, a2 and a5 plots and opening their gates leaves 5 keys for the mall (district %s, keys %d)" % [str(story_main.get("_active_district")), int(story_main.get("_keys"))])
+			check(st_gates_ok and st_lazy_gate_ok and str(story_main.get("_active_district")) == "a5" and int(story_main.get("_keys")) == 5, "clearing the a0, a2 and a5 plots and opening their gates leaves 5 keys for the mall; new district waves wait for entry (district %s, keys %d)" % [str(story_main.get("_active_district")), int(story_main.get("_keys"))])
 			var st_mall_gate := st_nb.gate_between("a5", "mall")
 			if st_mall_gate != null:
 				st_player.global_position = st_mall_gate.position + Vector3(0.0, 0.0, 1.4)
@@ -5701,13 +5839,16 @@ class AcceptanceDriver extends Node:
 			var st_doors := st_nb.mall_doors_node()
 			check(st_doors != null and not st_doors.is_open, "the story mall doors stay shut until a giant key is used")
 			if st_doors != null:
-				st_player.global_position = st_doors.global_position + Vector3(0.0, 0.0, 2.2)
+				st_player.global_position = _mall_lot_side_point(st_nb, 2.2)
 				await frames(2)
 				var st_doors_ok := bool(story_main.call("_host_try_interact_local"))
+				st_player.global_position = _mall_lot_side_point(st_nb, 5.0)
 				await frames(2)
 				check(st_doors_ok and st_doors.is_open and int(story_main.get("_keys")) == 4 and str(story_main.get("_coop_phase")) == "wave" and str(story_main.get("_active_district")) == "mall", "one giant key opens the story mall doors and starts the mall shop waves (keys %d)" % int(story_main.get("_keys")))
+				var st_mall_lazy := _mall_complex_of(story_main)
+				check(bool(story_main.call("hunt_wave_pending")) and (story_main.get("enemies") as Array).is_empty() and st_mall_lazy != null and not st_mall_lazy.is_inside_cell(0, st_player.global_position), "the story mall shop wave waits until the kid enters the first shop cell")
 			# Still outside on the plaza: Santa waits inside the mall.
-			st_player.global_position = Vector3(0.0, 0.0, Neighborhood.MALL_FRONT_Z + 3.0)
+			st_player.global_position = _mall_lot_side_point(st_nb, 4.0)
 			await wait(0.35)
 			check(str(story.stage) == "search" and story_main.get("santa") == null, "Santa waits inside the mall until the kid walks through the doors")
 			check(not bool(story_main.call("hunt_hideout_ready")), "Santa's floor-3 grotto stays locked until the mall shops are cleared")
@@ -5783,6 +5924,9 @@ class AcceptanceDriver extends Node:
 					b2.call("skip_to_end")
 			var explore2 := await wait_until(func() -> bool: return story2 != null and str(story2.stage) == "explore" and st_player != null and st_player.active, 4.0)
 			check(explore2 and not get_tree().paused and not UiModal.any(), "the restarted story reaches exploration cleanly")
+			if st_player != null:
+				_enter_active_objective(story_main, st_player)
+			await wait_until(func() -> bool: return not bool(story_main.call("hunt_wave_pending")) and (story_main.get("enemies") as Array).size() == int(story_main.call("_coop_wave_size", "a0")), 2.0)
 			check(int(story_main.get("_keys")) == 0 and str(story_main.get("_active_district")) == "a0" and str(story_main.get("_coop_phase")) == "wave" and (story_main.get("enemies") as Array).size() == int(story_main.call("_coop_wave_size", "a0")), "the restarted story resets the keys, gates and South Gate wave")
 			check(story2 != null and story2.npcs().size() == 3 and str(story2.stage) == "explore" and (story_main.get("neighborhood") as Neighborhood).hideout_district() == "mall", "the restarted story keeps the mall hideout and fresh witnesses")
 
@@ -5911,7 +6055,7 @@ class AcceptanceDriver extends Node:
 		sky.set_lunar_phase(0.0, true)
 		check(sky.is_eclipse() and sky.eclipse_strength() > 0.9 and sky.sun_direction().distance_to(sky.moon_direction()) < 0.01, "a new moon at noon lines the moon up with the sun for a solar eclipse (alignment %.2f)" % sky.eclipse_strength())
 		check(sky.moon.light_energy <= 0.001 and sky.sun.light_energy > 0.05, "during an eclipse the moon draws no light and the sun keeps lighting the day")
-		check(Neighborhood.SANTA_SPOT.z < Neighborhood.MALL_FRONT_Z - 2.0 and Neighborhood.SANTA_SPOT.z > -61.0, "the mall Santa hideout waits inside Snowball Mall (%s)" % str(Neighborhood.SANTA_SPOT))
+		check(MallComplex.BACK_Z < 0.0 and MallComplex.FRONT_Z > 0.0 and MallComplex.FLOOR_COUNT == 3 and absf(MallComplex.FRONT_Z - MallComplex.BACK_Z) >= 100.0, "the mall complex is anchored around its local origin with three floors (%s)" % str(Vector2(MallComplex.BACK_Z, MallComplex.FRONT_Z)))
 		check(Gate.COLLIDER_SIZE.x >= Neighborhood.GATE_HALF_GAP * 2.0 + 0.5, "a closed gate blocker spans the whole opening (%.1f m)" % Gate.COLLIDER_SIZE.x)
 		var sky_started_night := sky.is_night()
 		sky.force_night(true)
@@ -5967,7 +6111,7 @@ class AcceptanceDriver extends Node:
 		# Roof reveal: save house roof hides while a viewer is inside; mall roof band too.
 		var nb_house: Dictionary = test_nb.save_houses()[0]
 		var nb_roofs := test_nb.save_house_roof_nodes(int(nb_house["index"]))
-		var nb_out: Array[Vector3] = [Vector3(0.0, 0.0, Neighborhood.ENTRANCE_Z)]
+		var nb_out: Array[Vector3] = [test_nb.player_spawn_points(1)[0]]
 		var nb_in: Array[Vector3] = [nb_house["pos"] as Vector3]
 		test_nb.update_roofs(nb_out)
 		var nb_roof_out := nb_roofs.size() == 3
@@ -5982,7 +6126,11 @@ class AcceptanceDriver extends Node:
 		check(nb_roof_out and nb_roof_in, "a save house hides its roof, snow cap and chimney while a viewer is inside")
 		var nb_mall_roof := test_nb.mall_roof_node()
 		check(nb_mall_roof != null and nb_mall_roof.name == "MallRoofBand" and nb_mall_roof.visible, "the mall roof band exists and starts visible")
-		var nb_mall_in: Array[Vector3] = [Vector3(0.0, 0.0, -54.0)]
+		var nb_mall_in: Array[Vector3] = []
+		if test_nb.mall_complex() != null:
+			nb_mall_in.append(test_nb.mall_complex().entry_pos())
+		else:
+			nb_mall_in.append(nb_out[0])
 		test_nb.update_roofs(nb_mall_in)
 		var nb_mall_hidden := nb_mall_roof != null and not nb_mall_roof.visible
 		test_nb.update_roofs(nb_out)
@@ -6202,6 +6350,13 @@ class AcceptanceDriver extends Node:
 		mw.add_child(mall)
 		mall.build(9001)
 		await frames(2)
+		var mall_room_nodes := mall.find_children("*", "DungeonRoom3D", true, false).size()
+		var mall_room_kinds: Dictionary = {}
+		for mrv: Node in mall.find_children("*", "DungeonRoom3D", true, false):
+			var mrk := str(mrv.get("room_kind"))
+			if mrk != "" and mrk != "corridor":
+				mall_room_kinds[mrk] = true
+		check(mall_room_nodes >= 10 and mall_room_kinds.has("lobby") and mall_room_kinds.has("shop") and mall_room_kinds.has("upgrade") and mall_room_kinds.has("boss") and mall_room_kinds.has("stair") and mall_room_kinds.has("escalator") and mall_room_kinds.has("elevator"), "SimpleDungeons generates every mall room type from prefab rooms (%d rooms, %s)" % [mall_room_nodes, str(mall_room_kinds.keys())])
 		check(mall.floor_count() == 3 and mall.combat_cell_count() == 4 and mall.cells().size() == 4, "mall has 3 floors and 4 combat shop cells")
 		check_near(mall.floor_y(0), 0.0, 0.01, "mall floor 0 is at ground level")
 		check_near(mall.floor_y(1), 6.0, 0.01, "mall floor 1 is 6 m up")
@@ -6213,23 +6368,254 @@ class AcceptanceDriver extends Node:
 		check(cell_floors.has(0) and cell_floors.has(1) and cell_floors.has(2), "mall combat cells sit on all three floors (%s)" % str(cell_floors.keys()))
 		check(MallComplex.HALF_W >= 30.0 and absf(MallComplex.FRONT_Z - MallComplex.BACK_Z) >= 100.0, "mall footprint is huge (%.0f x %.0f m)" % [MallComplex.HALF_W * 2.0, absf(MallComplex.FRONT_Z - MallComplex.BACK_Z)])
 		check(mall.has_vertical_connection("stair") and mall.has_vertical_connection("escalator") and mall.has_vertical_connection("elevator") and mall.connectors().size() >= 3, "mall has stairs, an escalator and an elevator connecting its floors")
+		# Cell stitching: mall rooms fill their cells to the wall inner faces and
+		# corridors add no extra tiles over the continuous floor slab.
+		check(mall.find_children("MallTile", "MeshInstance3D", true, false).is_empty(), "mall corridors add no floor tiles over the continuous slab")
+		var mall_cell_flush := true
+		var mall_cell_count := 0
+		for cfloor_name: String in ["LobbyFloor", "ShopFloor", "BossCarpet"]:
+			for cfloor_v: Node in mall.find_children(cfloor_name, "MeshInstance3D", true, false):
+				var cfloor := cfloor_v as MeshInstance3D
+				var cfloor_box := cfloor.mesh as BoxMesh if cfloor != null else null
+				var croom := cfloor.get_parent() as Node3D if cfloor != null else null
+				if cfloor_box == null or croom == null:
+					mall_cell_flush = false
+					continue
+				var csz_v: Variant = croom.get("size_in_voxels")
+				var cvs_v: Variant = croom.get("voxel_scale")
+				if not (csz_v is Vector3i) or not (cvs_v is Vector3):
+					mall_cell_flush = false
+					continue
+				var croom_size := Vector3(csz_v as Vector3i) * (cvs_v as Vector3)
+				if absf(cfloor_box.size.x - croom_size.x) > 0.02 or absf(cfloor_box.size.z - croom_size.z) > 0.02:
+					mall_cell_flush = false
+				mall_cell_count += 1
+		check(mall_cell_count >= 4 and mall_cell_flush, "mall room floors span their full cells under the walls with no gaps (%d floors)" % mall_cell_count)
 		var inside_view: Array[Vector3] = [mall.entry_pos()]
 		mall.update_view(inside_view)
 		var mall_roof := mall.roof_node()
 		check(mall.is_inside_mall(mall.entry_pos()) and mall_roof != null and not mall_roof.visible, "mall roof hides while the viewer is inside")
-		var outside_view: Array[Vector3] = [Vector3(0.0, 0.0, Neighborhood.MALL_FRONT_Z + 6.0)]
+		var outside_view: Array[Vector3] = [mall.entry_pos() + mall.global_transform.basis * Vector3(0.0, 0.0, 8.0)]
 		mall.update_view(outside_view)
 		check(mall_roof != null and mall_roof.visible, "mall roof returns outside")
-		check_near(mall.surface_height_at(Vector3(0.0, 0.0, -52.0), 0.0), 0.0, 0.01, "mall floor 0 surface is walkable")
-		check_near(mall.surface_height_at(Vector3(0.0, 6.0, -60.0), 6.0), 6.0, 0.01, "mall floor 1 surface is walkable")
-		check_near(mall.surface_height_at(Vector3(0.0, 12.0, -60.0), 12.0), 12.0, 0.01, "mall floor 2 surface is walkable")
-		var stair_h: float = mall.surface_height_at(Vector3(-3.1, 3.0, -63.0), 3.0)
-		var esc_h: float = mall.surface_height_at(Vector3(3.1, 9.0, -99.0), 9.0)
-		check_near(stair_h, 3.0, 0.2, "staircase ramp raises the kid between floor 0 and floor 1")
-		check_near(esc_h, 9.0, 0.2, "escalator ramp raises the kid between floor 1 and floor 2")
+		# Top-down cutout shader: a wide hole above the kid while inside the mall.
+		mall.update_view(inside_view)
+		var cut_mats := mall.get("_cutout_materials") as Array
+		var cut_ok := mall.cutout_material_count() > 0 and cut_mats.size() == mall.cutout_material_count()
+		var cut_shader: Shader = null
+		for cm_v: Variant in cut_mats:
+			var cm := cm_v as ShaderMaterial
+			if cm == null or cm.shader == null or not cm.shader.code.contains("discard"):
+				cut_ok = false
+			elif cut_shader == null:
+				cut_shader = cm.shader
+		check(cut_ok, "mall meshes use the cutout shader with a discard hole (%d materials)" % cut_mats.size())
+		check(cut_shader != null and not cut_shader.code.contains("SCREEN_TEXTURE") and not cut_shader.code.contains("hint_screen_texture") and not cut_shader.code.contains("hint_depth_texture"), "mall cutout shader is simple and WebGL-safe (no screen or depth textures)")
+		check(MallComplex.CUTOUT_RADIUS >= 8.0 and MallComplex.CUTOUT_RADIUS <= 12.0 and MallComplex.CUTOUT_HEIGHT >= 1.0, "mall cutout radius is relatively big and covers the upper floors from the top-down camera (%.1f m)" % MallComplex.CUTOUT_RADIUS)
+		var cut_mat := cut_mats[0] as ShaderMaterial if cut_mats.size() > 0 else null
+		check(mall.cutout_active() and cut_mat != null and float(cut_mat.get_shader_parameter("cut_enabled")) > 0.5 and absf(float(cut_mat.get_shader_parameter("cut_radius")) - MallComplex.CUTOUT_RADIUS) < 0.01 and (cut_mat.get_shader_parameter("player_world") as Vector3).distance_to(mall.entry_pos()) < 0.01 and mall.cutout_center().distance_to(mall.entry_pos()) < 0.01, "mall cutout turns on around the kid while inside the mall")
+		var floor_probe_mesh := mall.find_child("MallFloorVisual", true, false) as MeshInstance3D
+		check(floor_probe_mesh != null and floor_probe_mesh.get_surface_override_material(0) is ShaderMaterial, "mall floor meshes use the cutout shader override")
+		var uncovered_mall_surfaces := 0
+		var covered_mall_surfaces := 0
+		for mnode: Node in mall.find_children("*", "MeshInstance3D", true, false):
+			var mm := mnode as MeshInstance3D
+			if mm == null or mm.mesh == null:
+				continue
+			for msi in mm.mesh.get_surface_count():
+				var active_mat := mm.get_active_material(msi)
+				if active_mat is ShaderMaterial and (active_mat as ShaderMaterial).shader == cut_shader:
+					covered_mall_surfaces += 1
+				elif active_mat is StandardMaterial3D and (active_mat as StandardMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+					continue
+				elif active_mat != null:
+					uncovered_mall_surfaces += 1
+		check(uncovered_mall_surfaces == 0 and covered_mall_surfaces > 0, "every opaque mall mesh including material_override meshes uses the cutout shader (%d surfaces, %d uncovered)" % [covered_mall_surfaces, uncovered_mall_surfaces])
+		mall.update_view(inside_view, false)
+		check(not mall.cutout_active() and cut_mat != null and float(cut_mat.get_shader_parameter("cut_enabled")) < 0.5 and mall_roof != null and not mall_roof.visible, "shoulder/aim view turns the cutout off while the mall interior stays shown")
+		var floor2_view: Array[Vector3] = [mall.boss_center()]
+		mall.update_view(floor2_view)
+		check(not mall.cutout_active() and cut_mat != null and float(cut_mat.get_shader_parameter("cut_enabled")) < 0.5, "cutout stays off on the top floor where no upper slab hides the kid")
+		mall.update_view(inside_view)
+		mall.update_view(outside_view)
+		check(not mall.cutout_active() and cut_mat != null and float(cut_mat.get_shader_parameter("cut_enabled")) < 0.5, "mall cutout turns off outside the mall")
+		check_near(mall.surface_height_at(mall.entry_pos(), 0.0), 0.0, 0.01, "mall floor 0 surface is walkable")
+		var mall_shop_pt := mall.shop_position()
+		check_near(mall.surface_height_at(Vector3(mall_shop_pt.x, mall_shop_pt.y, mall_shop_pt.z), mall_shop_pt.y), mall_shop_pt.y, 0.01, "mall floor 1 surface is walkable")
+		var mall_boss_pt := mall.boss_center()
+		check_near(mall.surface_height_at(Vector3(mall_boss_pt.x, mall_boss_pt.y, mall_boss_pt.z), mall_boss_pt.y), mall_boss_pt.y, 0.01, "mall floor 2 surface is walkable")
+		var stair_conn: Dictionary = {}
+		var escalator_conn: Dictionary = {}
+		var elevator_conn: Dictionary = {}
+		for conn_v: Dictionary in mall.connectors():
+			match str(conn_v.get("kind", "")):
+				"stair":
+					stair_conn = conn_v
+				"escalator":
+					escalator_conn = conn_v
+				"elevator":
+					elevator_conn = conn_v
+		check(not stair_conn.is_empty() and not escalator_conn.is_empty() and not elevator_conn.is_empty(), "mall exposes generated stair, escalator and elevator connector data")
+		for conn_check: Array in [[stair_conn, "stairs 0 -> 1"], [escalator_conn, "escalator 1 -> 2"]]:
+			var cc: Dictionary = conn_check[0] as Dictionary
+			var cn_label := str(conn_check[1])
+			if cc.is_empty():
+				continue
+			var cb: Vector3 = cc["bottom"] as Vector3
+			var ct: Vector3 = cc["top"] as Vector3
+			var cdir := ct - cb
+			cdir.y = 0.0
+			cdir = cdir.normalized()
+			var cmid := cb.lerp(ct, 0.5)
+			var cmid_feet := lerpf(cb.y, ct.y, 0.5)
+			check_near(mall.surface_height_at(Vector3(cb.x, cb.y, cb.z), cb.y), cb.y, 0.05, "%s bottom landing is walkable" % cn_label)
+			check_near(mall.surface_height_at(Vector3(cmid.x, cmid_feet, cmid.z), cmid_feet), cmid_feet, 0.2, "%s ramp raises the kid halfway between floors" % cn_label)
+			check_near(mall.surface_height_at(Vector3(ct.x, ct.y, ct.z), ct.y), ct.y, 0.05, "%s top of the ramp reaches the upper floor" % cn_label)
+			check_near(mall.surface_height_at(Vector3(ct.x + cdir.x * 0.4, ct.y, ct.z + cdir.z * 0.4), ct.y), ct.y, 0.05, "%s upper landing is walkable past the ramp top" % cn_label)
+			check_near(mall.surface_height_at(Vector3(cb.x - cdir.x * 0.4, cb.y, cb.z - cdir.z * 0.4), cb.y), cb.y, 0.05, "%s lower landing is walkable before the ramp" % cn_label)
+			var side_perp := Vector3(-cdir.z, 0.0, cdir.x).normalized()
+			check_near(mall.surface_height_at(Vector3(cb.x + side_perp.x * (float(cc["width"]) * 0.5 + 0.4), cb.y, cb.z + side_perp.z * (float(cc["width"]) * 0.5 + 0.4)), cb.y), cb.y, 0.05, "%s bottom landing spans toward the room walls" % cn_label)
+			var side_world := cmid + side_perp * (float(cc["width"]) * 0.5 + 0.22)
+			var side_q := PhysicsRayQueryParameters3D.create(Vector3(cmid.x, cmid_feet + 0.8, cmid.z), Vector3(side_world.x, cmid_feet + 0.8, side_world.z), 1)
+			var side_hit := mall.get_world_3d().direct_space_state.intersect_ray(side_q)
+			check(not side_hit.is_empty() and str((side_hit["collider"] as Node).name).begins_with("StairSideBarrier"), "%s ramp side barrier blocks stepping off the edge" % cn_label)
+			# Sloped ramp collision on the stair-marked cell matches the ramp surface.
+			var ramp_collider_name := "EscalatorRampCollision" if cn_label.begins_with("escalator") else "StairRampCollision"
+			var ramp_q := PhysicsRayQueryParameters3D.create(Vector3(cmid.x, cmid_feet + 1.5, cmid.z), Vector3(cmid.x, cmid_feet - 1.0, cmid.z), 1)
+			var ramp_hit := mall.get_world_3d().direct_space_state.intersect_ray(ramp_q)
+			check(not ramp_hit.is_empty() and str((ramp_hit["collider"] as Node).name) == ramp_collider_name, "%s cell has a sloped ramp collider (%s)" % [cn_label, ramp_collider_name])
+			check(not ramp_hit.is_empty() and absf((ramp_hit["position"] as Vector3).y - cmid_feet) < 0.12, "%s ramp collider matches the walkable ramp height" % cn_label)
+			# Landing collision carries past the top door to the next slab: a ray
+			# 0.15 m past the room boundary lands on floor, not down a seam.
+			var seam_pt := ct + cdir * 0.85
+			var seam_q := PhysicsRayQueryParameters3D.create(Vector3(seam_pt.x, ct.y + 0.5, seam_pt.z), Vector3(seam_pt.x, ct.y - 0.5, seam_pt.z), 1)
+			var seam_hit := mall.get_world_3d().direct_space_state.intersect_ray(seam_q)
+			check(not seam_hit.is_empty() and absf((seam_hit["position"] as Vector3).y - ct.y) < 0.08, "%s top landing collider closes the floor seam past the room boundary" % cn_label)
+		# A real kid walks up the staircase with movement input: provider and
+		# ramp collider carry it from floor 0 to floor 1 with no teleport.
+		var climb_kid := Player.new()
+		climb_kid.name = "Round24ClimbKid"
+		mw.add_child(climb_kid)
+		await frames(2)
+		climb_kid.remove_from_group("player")
+		climb_kid.lane_bounds = false
+		climb_kid.surface_provider = Callable(mall, "surface_height_at")
+		var climb_bottom: Vector3 = stair_conn["bottom"] as Vector3
+		var climb_top: Vector3 = stair_conn["top"] as Vector3
+		var climb_dir := climb_top - climb_bottom
+		climb_dir.y = 0.0
+		climb_dir = climb_dir.normalized()
+		climb_kid.set_spawn(Vector3(climb_bottom.x - climb_dir.x * 2.2, climb_bottom.y, climb_bottom.z - climb_dir.z * 2.2), climb_dir)
+		climb_kid.set_active(true)
+		await physics_frames(2)
+		var climb_y0 := climb_kid.global_position.y
+		var climb_ax := "dpad_right" if climb_dir.x >= 0.0 else "dpad_left"
+		var climb_az := "dpad_down" if climb_dir.z >= 0.0 else "dpad_up"
+		if absf(climb_dir.x) > 0.01:
+			Input.action_press(climb_ax, absf(climb_dir.x))
+		if absf(climb_dir.z) > 0.01:
+			Input.action_press(climb_az, absf(climb_dir.z))
+		var climb_prev_y := climb_kid.global_position.y
+		var climb_max_step := 0.0
+		var climb_max_ik := 0.0
+		var climb_ramp_y := 0.0
+		for climb_step in 260:
+			await physics_frames(1)
+			climb_max_step = maxf(climb_max_step, absf(climb_kid.global_position.y - climb_prev_y))
+			climb_prev_y = climb_kid.global_position.y
+			var climb_ik_now := climb_kid._pawn.leg_ik()
+			if climb_ik_now != null:
+				climb_max_ik = maxf(climb_max_ik, climb_ik_now.influence)
+			if climb_kid.global_position.y > climb_bottom.y + 1.5 and climb_kid.global_position.y < climb_top.y - 1.0:
+				climb_ramp_y = maxf(climb_ramp_y, climb_kid.global_position.y)
+			if climb_kid.global_position.y >= climb_top.y - 0.05 and climb_step > 20:
+				break
+		Input.action_release(climb_ax)
+		Input.action_release(climb_az)
+		check_near(climb_y0, climb_bottom.y, 0.05, "kid starts on the staircase lower landing")
+		check(climb_kid.global_position.y >= climb_top.y - 0.15 and (climb_kid.global_position - climb_top).length() < 2.5, "kid walks up the staircase from floor 0 to floor 1 with movement input (y %.2f)" % climb_kid.global_position.y)
+		check(climb_ramp_y > climb_bottom.y + 1.5 and climb_max_step < 0.12, "the staircase climb is smooth with no height jumps (max %.3f m per physics frame)" % climb_max_step)
+		check(climb_max_ik > 0.3, "leg IK blends in while the kid climbs the stairs (max weight %.2f)" % climb_max_ik)
+		# Leg IK blend: the feet follow a raised ground target, fade back out on
+		# flat ground and switch off while jumping (animation clips stay intact).
+		var climb_model := climb_kid._pawn.model
+		var climb_ik := climb_kid._pawn.leg_ik()
+		var ik_probe := {"hits": 0, "err": 0.0}
+		var climb_foot_i := climb_model.skeleton.find_bone("Foot_L")
+		var climb_foot_target := climb_model._leg_ik_targets["L"] as Node3D
+		var on_skel := func() -> void:
+			var fw := climb_model.skeleton.global_transform * climb_model.skeleton.get_bone_global_pose(climb_foot_i).origin
+			ik_probe["hits"] = int(ik_probe["hits"]) + 1
+			ik_probe["err"] = absf(fw.y - climb_foot_target.global_position.y)
+		climb_model.skeleton.skeleton_updated.connect(on_skel)
+		var climb_floor_y := climb_kid.global_position.y
+		climb_kid._pawn.set_leg_ground(func(_foot: Vector3) -> float: return climb_floor_y + 0.24)
+		for ik_step_a in 45:
+			await frames(1)
+			await physics_frames(1)
+		check(climb_ik != null and climb_ik.influence > 0.95 and absf(float(climb_model._leg_ik_offsets["L"]) - 0.24) < 0.03 and absf(float(climb_model._leg_ik_offsets["R"]) - 0.24) < 0.03, "leg IK blends in at full weight when the ground under the feet is 0.24 m higher (weight %.2f)" % (climb_ik.influence if climb_ik != null else -1.0))
+		check(int(ik_probe["hits"]) > 0 and float(ik_probe["err"]) < 0.03, "the IK-modified foot follows the raised ground target (foot error %.3f m)" % float(ik_probe["err"]))
+		climb_kid._pawn.set_leg_ground(func(_foot: Vector3) -> float: return climb_floor_y)
+		for ik_step_b in 70:
+			await frames(1)
+			await physics_frames(1)
+		check(climb_ik != null and climb_ik.influence < 0.01 and absf(float(climb_model._leg_ik_offsets["L"])) < 0.01 and absf(float(climb_model._leg_ik_blend)) < 0.01, "leg IK blends back out on flat ground so the animation clips play untouched")
+		climb_kid.call("_start_jump")
+		await physics_frames(2)
+		check(climb_kid.jumping and climb_ik != null and not climb_ik.active and climb_ik.influence <= 0.001, "leg IK turns off while jumping")
+		climb_model.skeleton.skeleton_updated.disconnect(on_skel)
+		# Elevator: moving platform, floor stops, rails and landing ring.
 		var elec_start: Vector3 = mall.elevator_position()
+		var elev_plat := mall.find_child("ElevatorPlatform", true, false) as AnimatableBody3D
+		check(elev_plat != null and elev_plat.get_child_count() >= 2 and elev_plat.sync_to_physics == false, "elevator is a rideable AnimatableBody3D moving platform with collision")
+		var start_rails := mall.get("_elev_rails") as Array
+		check(start_rails.size() == 3 and not (start_rails[0]["root"] as Node3D).visible and (start_rails[1]["root"] as Node3D).visible and (start_rails[2]["root"] as Node3D).visible, "elevator starts at floor 0 with its floor 0 rails open")
+		var f0_ray_from := mall.elevator_position() + mall.global_transform.basis * Vector3(MallComplex.ELEVATOR_SHAFT_HALF.x + 1.4, 1.5, 0.0)
+		var f0_ray_to := mall.elevator_position() + Vector3(0.0, 1.5, 0.0)
+		var f0_q := PhysicsRayQueryParameters3D.create(f0_ray_from, f0_ray_to, 1)
+		var f0_hit := mall.get_world_3d().direct_space_state.intersect_ray(f0_q)
+		check(f0_hit.is_empty(), "floor 0 landing opens straight onto the elevator shaft (no rail blocks the entrance)")
+		check_near(mall.surface_height_at(Vector3(f0_ray_from.x, 0.0, f0_ray_from.z), 0.0), 0.0, 0.05, "floor 0 elevator landing ring is walkable")
 		mall.call("_elevator_start_next")
 		check(bool(mall.get("_elevator_moving")) and float(mall.get("_elevator_target")) > elec_start.y, "elevator heads up to the next floor")
+		var elev_guard := 0
+		while bool(mall.get("_elevator_moving")) and elev_guard < 200:
+			elev_guard += 1
+			mall.call("_physics_process", 0.1)
+		check_near(mall.elevator_y(), 6.0, 0.05, "elevator reaches floor 1")
+		check_near(mall.surface_height_at(mall.elevator_position(), mall.elevator_y()), 6.0, 0.05, "elevator platform surface is walkable at floor 1")
+		var rail_entries := mall.get("_elev_rails") as Array
+		check(rail_entries.size() == 3 and not (rail_entries[1]["root"] as Node3D).visible and (rail_entries[0]["root"] as Node3D).visible and (rail_entries[2]["root"] as Node3D).visible, "elevator safety rails open only at the floor where the car stops")
+		var elev_land_world := mall.elevator_position() + mall.global_transform.basis * Vector3(MallComplex.ELEVATOR_SHAFT_HALF.x + 1.3, 0.0, 0.0)
+		check_near(mall.surface_height_at(Vector3(elev_land_world.x, 6.0, elev_land_world.z), 6.0), 6.0, 0.05, "upper floor elevator landing ring is walkable around the shaft opening")
+		var lift_kid := Player.new()
+		lift_kid.name = "Round24LiftKid"
+		mw.add_child(lift_kid)
+		await frames(2)
+		lift_kid.remove_from_group("player")
+		lift_kid.lane_bounds = false
+		lift_kid.surface_provider = Callable(mall, "surface_height_at")
+		lift_kid.set_spawn(mall.elevator_position(), Vector3(0.0, 0.0, -1.0))
+		lift_kid.set_active(true)
+		await physics_frames(2)
+		check_near(lift_kid.global_position.y, 6.0, 0.1, "kid boards the elevator platform at floor 1")
+		mall.call("_elevator_start_next")
+		var carry_steps := 0
+		while bool(mall.get("_elevator_moving")) and carry_steps < 60:
+			carry_steps += 1
+			mall.call("_physics_process", 0.1)
+			await physics_frames(1)
+		check_near(mall.elevator_y(), 12.0, 0.05, "elevator reaches floor 2 with the kid aboard")
+		check_near(lift_kid.global_position.y, 12.0, 0.15, "the kid rides the moving elevator platform up to floor 2 (y %.2f)" % lift_kid.global_position.y)
+		mall.call("_elevator_start_next")
+		var down_steps := 0
+		while bool(mall.get("_elevator_moving")) and down_steps < 200:
+			down_steps += 1
+			mall.call("_physics_process", 0.1)
+		check_near(mall.elevator_y(), 6.0, 0.05, "elevator reverses at the top and returns to floor 1")
+		lift_kid.queue_free()
+		climb_kid.queue_free()
+		await frames(1)
 		check(mall.is_inside_mall(mall.boss_center()) and mall.boss_center().y >= 11.9, "mall boss room sits on floor 2")
 		check(mall.shop_floor() == 1 and absf(mall.shop_position().y - 6.0) < 0.01 and mall.is_inside_mall(mall.shop_position()), "upgrade shop cell sits on floor 1")
 		check(not mall.shop_available() and not mall.is_near_shop(mall.shop_position()), "upgrade shop starts locked until the first mall shop is cleared")
@@ -6461,6 +6847,8 @@ class AcceptanceDriver extends Node:
 			var explore_ok := await wait_until(func() -> bool: return not get_tree().paused and not UiModal.any() and splayer != null and splayer.active, 4.0)
 			check(explore_ok and s_ov != null and s_nb != null and shud != null, "the solo hunt reaches exploration with the shop overlay ready")
 			if explore_ok and splayer != null and s_ov != null and shud != null and s_nb != null:
+				check(splayer.surface_provider.is_valid() and splayer.surface_provider.get_object() == s_nb, "Main wires the mall floor provider to the player on the first load")
+				check(splayer._pawn.leg_ik() is TwoBoneIK3D and splayer._pawn.model._leg_ik_ground.is_valid(), "the player's leg IK is wired to its ground query on the first load")
 				splayer.invuln_time = 120.0
 				s_nb.set_hideout("mall")
 				shop_main.set("_hideout_id", "mall")
@@ -6524,6 +6912,317 @@ class AcceptanceDriver extends Node:
 		Game.mode = Game.Mode.SOLO
 		Game.map_id = "street"
 		Game.game_mode = "infinite"
+
+
+	# Round 25 tests: .agents ignored, street + parking lot textures, no coplanar
+	# mall floor z-fighting, and seeded street traffic (cars run kids over into a
+	# ragdoll with one heart lost; kids can jump on the roof and ride them).
+
+	func _test_round25() -> void:
+		print("== round 25: street textures, mall z-fighting fix, traffic cars ==")
+		var ignore_src := FileAccess.get_file_as_string("res://.gitignore") if FileAccess.file_exists("res://.gitignore") else ""
+		check(ignore_src.contains(".agents/"), ".gitignore ignores the .agents folder")
+		var street_mat := GameVisuals.street_mat()
+		var lot_mat := GameVisuals.parking_lot_mat()
+		var street_shader_ok := street_mat != null and street_mat.shader != null
+		var lot_shader_ok := lot_mat != null and lot_mat.shader != null
+		check(street_shader_ok and street_mat.shader.code.contains("road_half_width") and street_mat.shader.code.contains("asphalt_dark") and street_mat.shader.code.contains("tile_center") and street_mat.shader.code.contains("use_v") and street_mat.shader.code.contains("use_h"), "street texture shader loads with per-tile road axes and asphalt/lane markings")
+		check(lot_shader_ok and lot_mat.shader.code.contains("bay_lines") and lot_mat.shader.code.contains("stall_line_color") and lot_mat.shader.code.contains("lot_uv = VERTEX.xz / lot_size + 0.5") and lot_mat.shader.code.contains("uniform float lot_size = 48.0") and not lot_mat.shader.code.contains("vec2 p = UV;"), "parking lot texture shader loads with lot-local coordinates, bays and aisles")
+		var shader_safe := true
+		for m: ShaderMaterial in [street_mat, lot_mat]:
+			if m == null or m.shader == null:
+				shader_safe = false
+				continue
+			for bad: String in ["SCREEN_TEXTURE", "hint_screen_texture", "hint_depth_texture", "DEPTH_TEXTURE", "smoothstep(0.55, 0.0", "smoothstep(0.026, 0.0"]:
+				if m.shader.code.contains(bad):
+					shader_safe = false
+		check(shader_safe, "street and parking lot shaders are WebGL-safe (no screen or depth textures, no reversed smoothstep edges)")
+
+		# ---- Neighborhood: textured streets/parking lot + traffic cars -------
+		var w := Node3D.new()
+		w.name = "Round25World"
+		add_child(w)
+		var nb := Neighborhood.new()
+		nb.name = "Round25Neighborhood"
+		w.add_child(nb)
+		nb.build(424242)
+		await frames(3)
+		await physics_frames(1)
+		var street_tiles := nb.find_children("StreetTile", "MeshInstance3D", true, false)
+		var textured_tiles := 0
+		var tile_params_ok := street_mat != null
+		var road_tiles := 0
+		if street_mat != null:
+			for node: Node in street_tiles:
+				var mi := node as MeshInstance3D
+				if mi == null or not (mi.material_override is ShaderMaterial):
+					continue
+				var tm := mi.material_override as ShaderMaterial
+				if tm.shader != street_mat.shader:
+					continue
+				textured_tiles += 1
+				var tc: Variant = tm.get_shader_parameter("tile_center")
+				var uv_p: Variant = tm.get_shader_parameter("use_v")
+				var uh_p: Variant = tm.get_shader_parameter("use_h")
+				if not (tc is Vector2) or uv_p == null or uh_p == null:
+					tile_params_ok = false
+					continue
+				var tc_v := tc as Vector2
+				if Vector2(tc_v.x - mi.global_position.x, tc_v.y - mi.global_position.z).length() > 0.05:
+					tile_params_ok = false
+				if float(uv_p) > 0.5 or float(uh_p) > 0.5:
+					road_tiles += 1
+		check(street_tiles.size() >= 20 and textured_tiles == street_tiles.size() and tile_params_ok and road_tiles >= street_tiles.size() - 3, "every street corridor tile uses the asphalt street texture with its own centre and road axes (%d/%d, %d road tiles)" % [textured_tiles, street_tiles.size(), road_tiles])
+		var plaza := nb.find_child("MallPlaza", true, false) as MeshInstance3D
+		var plaza_box := plaza.mesh.get_aabb() if plaza != null and plaza.mesh != null else AABB()
+		check(plaza != null and lot_mat != null and plaza.material_override is ShaderMaterial and (plaza.material_override as ShaderMaterial).shader == lot_mat.shader and absf(plaza_box.size.x - 48.0) < 0.05 and absf(plaza_box.size.z - 48.0) < 0.05, "the 48 x 48 m mall forecourt parking lot uses the parking lot texture on lot-local 0..1 coordinates")
+		var runs := nb.traffic_runs()
+		var runs_ok := runs.size() >= 3
+		for run_d: Dictionary in runs:
+			if int(run_d.get("cells", 0)) < StreetTraffic.MIN_RUN_CELLS:
+				runs_ok = false
+		check(runs_ok, "traffic routes follow straight paved street runs of 3+ cells (%d runs)" % runs.size())
+		var cars := nb.traffic_cars()
+		check(cars.size() >= 4 and cars.size() <= StreetTraffic.MAX_CARS and get_tree().get_nodes_in_group("traffic_cars").size() >= cars.size(), "the neighborhood spawns seeded street traffic (%d cars)" % cars.size())
+		var cars_ok := cars.size() > 0
+		var forward_cars := 0
+		var backward_cars := 0
+		for car: TrafficCar in cars:
+			if car.collision_layer != 1 or car.collision_mask != 0 or car.find_child("Shape", true, false) == null:
+				cars_ok = false
+			if nb.district_of(car.global_position) != "" or car.route_length < 40.0 or absf(car.global_position.y) > 0.01:
+				cars_ok = false
+			# Right-hand lane 2.4 m from the run's street centreline.
+			var lane_ok := false
+			for run_d: Dictionary in runs:
+				var rdir: Vector3 = run_d["dir"] as Vector3
+				if absf(rdir.dot(car.direction)) < 0.99:
+					continue
+				var ra: Vector3 = run_d["start_center"] as Vector3
+				var rb: Vector3 = run_d["end_center"] as Vector3
+				if absf(car.direction.x) > 0.5:
+					if absf(absf(car.global_position.z - ra.z) - StreetTraffic.LANE_OFFSET) < 0.05 and car.global_position.x >= minf(ra.x, rb.x) - 8.0 and car.global_position.x <= maxf(ra.x, rb.x) + 8.0:
+						lane_ok = true
+				else:
+					if absf(absf(car.global_position.x - ra.x) - StreetTraffic.LANE_OFFSET) < 0.05 and car.global_position.z >= minf(ra.z, rb.z) - 8.0 and car.global_position.z <= maxf(ra.z, rb.z) + 8.0:
+						lane_ok = true
+			if not lane_ok:
+				cars_ok = false
+			if absf(car.direction.x) > 0.5:
+				if car.direction.x > 0.0:
+					forward_cars += 1
+				else:
+					backward_cars += 1
+			else:
+				if car.direction.z > 0.0:
+					forward_cars += 1
+				else:
+					backward_cars += 1
+		check(cars_ok and forward_cars > 0 and backward_cars > 0, "cars drive in the right-hand lane of paved streets, in both directions (%d forward, %d backward)" % [forward_cars, backward_cars])
+
+		# ---- Off-grid street line (seed 7): tiles and traffic still on asphalt ----
+		var nb7 := Neighborhood.new()
+		nb7.name = "Round25NeighborhoodOffGrid"
+		w.add_child(nb7)
+		nb7.build(7)
+		await frames(3)
+		await physics_frames(1)
+		var tiles7 := nb7.find_children("StreetTile", "MeshInstance3D", true, false)
+		var off_grid_tiles := 0
+		var off_grid_ok := 0
+		for node: Node in tiles7:
+			var mi := node as MeshInstance3D
+			if mi == null or not (mi.material_override is ShaderMaterial) or absf(mi.global_position.z + 48.0) > 0.5:
+				continue
+			off_grid_tiles += 1
+			var m7 := mi.material_override as ShaderMaterial
+			var tc7: Variant = m7.get_shader_parameter("tile_center")
+			if street_mat != null and m7.shader == street_mat.shader and tc7 is Vector2 and m7.get_shader_parameter("use_h") != null and float(m7.get_shader_parameter("use_h")) > 0.5 and absf((tc7 as Vector2).y + 48.0) < 0.05:
+				off_grid_ok += 1
+		check(off_grid_tiles >= 3 and off_grid_ok == off_grid_tiles, "off-grid street lines (seed 7, z=-48) get horizontal asphalt tiles from their corridor neighbours (%d/%d)" % [off_grid_ok, off_grid_tiles])
+		var cars7 := nb7.traffic_cars()
+		var cars7_on_road := cars7.size() > 0
+		for car: TrafficCar in cars7:
+			var gx := int(round(car.global_position.x / StreetTraffic.CELL_SIZE + StreetTraffic.GRID_HALF_CELLS))
+			var gz := int(round(car.global_position.z / StreetTraffic.CELL_SIZE + StreetTraffic.GRID_HALF_CELLS))
+			var ccx := (float(gx) - StreetTraffic.GRID_HALF_CELLS) * StreetTraffic.CELL_SIZE
+			var ccz := (float(gz) - StreetTraffic.GRID_HALF_CELLS) * StreetTraffic.CELL_SIZE
+			var tile_mat: ShaderMaterial = null
+			for node: Node in tiles7:
+				var mi := node as MeshInstance3D
+				if mi != null and absf(mi.global_position.x - ccx) < 0.5 and absf(mi.global_position.z - ccz) < 0.5:
+					tile_mat = mi.material_override as ShaderMaterial
+					break
+			if tile_mat == null or street_mat == null or tile_mat.shader != street_mat.shader:
+				cars7_on_road = false
+				continue
+			var on_v := tile_mat.get_shader_parameter("use_v") != null and float(tile_mat.get_shader_parameter("use_v")) > 0.5 and absf(car.global_position.x - ccx) < 4.6
+			var on_h := tile_mat.get_shader_parameter("use_h") != null and float(tile_mat.get_shader_parameter("use_h")) > 0.5 and absf(car.global_position.z - ccz) < 4.6
+			if not (on_v or on_h):
+				cars7_on_road = false
+		check(cars7_on_road, "every car in the off-grid seed drives on asphalt within its road tile (%d cars)" % cars7.size())
+		nb7.queue_free()
+		await frames(1)
+
+		# ---- Right-of-way: cars keep moving and never share a footprint --------
+		var overlap_frames := 0
+		for f in 300:
+			await physics_frames(1)
+			for ci in cars.size():
+				for cj in range(ci + 1, cars.size()):
+					var ca := cars[ci]
+					var cb := cars[cj]
+					var rel := cb.global_position - ca.global_position
+					var ax := 1.75 if absf(ca.direction.x) > 0.5 else 0.95
+					var az := 0.95 if absf(ca.direction.x) > 0.5 else 1.75
+					var bx := 1.75 if absf(cb.direction.x) > 0.5 else 0.95
+					var bz := 0.95 if absf(cb.direction.x) > 0.5 else 1.75
+					if absf(rel.x) < ax + bx and absf(rel.z) < az + bz:
+						overlap_frames += 1
+		check(overlap_frames == 0, "traffic yields at crossings and never drives through another car (%d overlap frames in 5 s)" % overlap_frames)
+
+		# Pick a car with enough lane left; the others keep driving for the run-over.
+		var saved_speeds: Array[float] = []
+		var lead: TrafficCar = cars[0] if cars.size() > 0 else null
+		var best_remaining := -1.0
+		for car: TrafficCar in cars:
+			saved_speeds.append(car.speed)
+			var remaining := car.route_length - car.travel
+			if remaining > best_remaining:
+				best_remaining = remaining
+				lead = car
+		if lead != null and best_remaining < 12.0:
+			lead.travel = 2.0
+			lead.position = lead.route_start + lead.direction * 2.0
+		var drive_start := lead.global_position if lead != null else Vector3.ZERO
+		await physics_frames(12)
+		check(lead != null and (lead.global_position - drive_start).dot(lead.direction) > 0.8, "traffic cars drive along their lane (%.2f m in 12 frames)" % ((lead.global_position - drive_start).length() if lead != null else 0.0))
+
+		# ---- Run-over: one heart lost, ragdoll, then get back up --------------
+		if lead != null:
+			var p := Player.new()
+			p.name = "Round25RunOverKid"
+			add_child(p)
+			await frames(2)
+			p.lane_bounds = false
+			var ahead := lead.global_position + lead.direction * 6.5
+			p.set_spawn(Vector3(ahead.x, 0.0, ahead.z), -lead.direction)
+			p.set_active(true)
+			await physics_frames(1)
+			var hearts0 := p.hearts
+			var got_hit := await wait_until(func() -> bool: return p.hearts < hearts0, 4.0)
+			check(got_hit and p.hearts == hearts0 - 1, "a car runs the kid over and costs exactly one heart (%d -> %d)" % [hearts0, p.hearts])
+			check(p.knocked_down and p._pawn.is_ragdolled() and p.collision_layer == 0 and p.collision_mask == 0, "the run-over kid goes limp as a ragdoll with the standing body collision off")
+			var recovered := await wait_until(func() -> bool: return not p.knocked_down, 4.0)
+			check(recovered and p.active and p.hearts == hearts0 - 1 and not p._pawn.is_ragdolled() and p.collision_layer == 2 and p.collision_mask == Player.BODY_MASK and p.invuln_time > 0.0, "the kid gets back up after the car ragdoll with collisions restored and one heart gone")
+			p.queue_free()
+			await frames(1)
+
+		# ---- Jump on the roof and ride the car --------------------------------
+		# Stop the other cars for a clean ride check and pick the car with the
+		# most lane left.
+		for car: TrafficCar in cars:
+			car.speed = 0.0
+		var ride_car: TrafficCar = null
+		var ride_remaining := -1.0
+		for car: TrafficCar in cars:
+			if car == lead:
+				continue
+			var rem := car.route_length - car.travel
+			if rem > ride_remaining:
+				ride_remaining = rem
+				ride_car = car
+		if ride_car == null:
+			ride_car = lead
+			ride_remaining = ride_car.route_length - ride_car.travel if ride_car != null else 0.0
+		if ride_car != null and ride_remaining < 20.0:
+			ride_car.travel = 2.0
+			ride_car.position = ride_car.route_start + ride_car.direction * 2.0
+		if ride_car != null:
+			# Timed straight jump from the lane in front of the moving car:
+			# the car drives under the kid and the kid lands on the roof.
+			ride_car.speed = 5.4
+			await physics_frames(1)
+			var rider := Player.new()
+			rider.name = "Round25Rider"
+			add_child(rider)
+			await frames(2)
+			rider.lane_bounds = false
+			rider.set_spawn(ride_car.global_position + ride_car.direction * 3.0, -ride_car.direction)
+			rider.set_active(true)
+			await physics_frames(1)
+			var rider_hearts := rider.hearts
+			rider._start_jump()
+			var on_roof := false
+			for i in 110:
+				await physics_frames(1)
+				if rider.standing_car == ride_car:
+					on_roof = true
+					break
+			check(on_roof and not rider.jumping and absf(rider.global_position.y - ride_car.top_y()) < 0.02 and rider.hearts == rider_hearts and not rider.knocked_down, "a kid who jumps onto a moving car lands on its roof without taking damage (y %.2f)" % rider.global_position.y)
+			if on_roof:
+				var ride_index := cars.find(ride_car)
+				ride_car.speed = saved_speeds[ride_index] if ride_index >= 0 else 8.5
+				var rider_pos0 := rider.global_position
+				var car_pos0 := ride_car.global_position
+				await physics_frames(24)
+				var car_moved := ride_car.global_position - car_pos0
+				var rider_moved := rider.global_position - rider_pos0
+				check(car_moved.length() > 1.0 and (rider_moved - car_moved).length() < 0.08 and absf(rider.global_position.y - ride_car.top_y()) < 0.02 and rider.standing_car == ride_car, "the kid rides the moving car roof and travels with it (%.2f m)" % rider_moved.length())
+				check(absf(rider.leg_ground_at(rider.global_position) - ride_car.top_y()) < 0.02, "leg IK ground under a rider is the car roof (%.2f)" % rider.leg_ground_at(rider.global_position))
+				check(rider.hearts == rider_hearts and not rider.knocked_down, "the car does not run over a kid riding on its roof")
+				rider._start_jump()
+				var jumped_off := await wait_until(func() -> bool: return not rider.jumping, 2.0)
+				await physics_frames(2)
+				check(jumped_off and rider.standing_car == null and absf(rider.global_position.y) < 0.05 and rider.hearts == rider_hearts, "jumping off the car lands the kid back on the street without losing a heart")
+			rider.queue_free()
+			await frames(1)
+		for i in cars.size():
+			cars[i].speed = saved_speeds[i]
+
+		# ---- Mall z-fighting fix: no coplanar overlapping floor tops ----------
+		var mw := Node3D.new()
+		mw.name = "Round25MallWorld"
+		add_child(mw)
+		var mall := MallComplex.new()
+		mall.name = "Round25Mall"
+		mw.add_child(mall)
+		mall.build(9001)
+		await frames(2)
+		var floor_tops: Array = []
+		for node: Node in mall.find_children("*", "MeshInstance3D", true, false):
+			var mi := node as MeshInstance3D
+			if mi == null or mi.mesh == null:
+				continue
+			var nm := str(mi.name)
+			if not (nm.begins_with("MallFloorVisual") or nm.begins_with("LobbyFloor") or nm.begins_with("ShopFloor") or nm.begins_with("BossCarpet") or nm.begins_with("ElevatorLandingVisual") or nm.begins_with("StairLanding")):
+				continue
+			floor_tops.append(mi.global_transform * mi.mesh.get_aabb())
+		var coplanar_overlaps := 0
+		for i in floor_tops.size():
+			var a: AABB = floor_tops[i] as AABB
+			for j in range(i + 1, floor_tops.size()):
+				var b: AABB = floor_tops[j] as AABB
+				if absf(a.end.y - b.end.y) > 0.004:
+					continue
+				var ox := minf(a.end.x, b.end.x) - maxf(a.position.x, b.position.x)
+				var oz := minf(a.end.z, b.end.z) - maxf(a.position.z, b.position.z)
+				if ox > 0.05 and oz > 0.05:
+					coplanar_overlaps += 1
+		check(floor_tops.size() >= 10 and coplanar_overlaps == 0, "no mall floor meshes share a coplanar overlapping top (z-fighting fixed: %d floor meshes, %d overlaps)" % [floor_tops.size(), coplanar_overlaps])
+		var visual_holes := 0
+		for fl in mall.get("_floor_visual_holes") as Array:
+			for cell in fl as Array:
+				if bool(cell):
+					visual_holes += 1
+		check(visual_holes > 0 and mall.find_children("MallFloorVisual", "MeshInstance3D", true, false).size() >= 1, "mall slab visuals skip room-floor cells so room floors and slab tops never overlap (%d cells)" % visual_holes)
+		var lobby_mesh := mall.find_child("LobbyFloor", true, false) as MeshInstance3D
+		var lobby_top := (lobby_mesh.global_transform * lobby_mesh.mesh.get_aabb()).end.y if lobby_mesh != null and lobby_mesh.mesh != null else -1.0
+		check(lobby_mesh != null and absf(lobby_top - (mall.floor_y(0) + 0.041)) < 0.01 and mall.find_children("StairLanding", "MeshInstance3D", true, false).size() >= 1, "room floors and the upper stair landing stay flush with the slab visual at 0.041 m")
+		mw.queue_free()
+		nb.queue_free()
+		w.queue_free()
+		await frames(2)
 
 
 	func control_tab_labels(node: Node) -> Array[Node]:

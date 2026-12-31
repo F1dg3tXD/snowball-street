@@ -96,6 +96,23 @@ func reset_anim() -> void:
 	model.reset_anim()
 
 
+# -- Leg IK -------------------------------------------------------------------
+
+## Ground-adaptive leg IK: ground query called with each foot's world position
+## (see KidModel.set_leg_ground). The local Player wires its floor provider.
+func set_leg_ground(ground_at: Callable) -> void:
+	model.set_leg_ground(ground_at)
+
+
+## Turns leg IK on or off (off while jumping, knocked out or inactive).
+func set_leg_ik_enabled(enabled: bool) -> void:
+	model.set_leg_ik_enabled(enabled)
+
+
+func leg_ik() -> TwoBoneIK3D:
+	return model.leg_ik
+
+
 # -- Ragdoll ------------------------------------------------------------------
 
 ## Knock-out ragdoll: launch velocity (m/s) and base spin (rad/s).

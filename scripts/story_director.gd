@@ -269,7 +269,8 @@ func _update_search() -> void:
 		# The mall hideout is the final boss room on the top floor: Santa only
 		# comes out once the kid has cleared every mall shop and reached it.
 		var target_y := target.y
-		reach = _player.global_position.z < Neighborhood.MALL_FRONT_Z - 0.8 and absf(_player.global_position.y - target_y) <= 3.5
+		var mall := _neighborhood.mall_complex()
+		reach = mall != null and mall.is_inside_mall(_player.global_position) and absf(_player.global_position.y - target_y) <= 3.5
 	if reach and _player.active and not _player.downed:
 		_begin_confrontation()
 

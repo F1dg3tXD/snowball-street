@@ -4,7 +4,60 @@ extends RefCounted
 ## No external art assets are used: every prop and character is made of standard
 ## Godot meshes and flat StandardMaterial3D colours.
 
+const STREET_SHADER_PATH := "res://shaders/street_texture.gdshader"
+const PARKING_LOT_SHADER_PATH := "res://shaders/parking_lot_texture.gdshader"
+
 static var _mat_cache: Dictionary = {}
+static var _shader_mat_cache: Dictionary = {}
+static var _street_tile_mat_cache: Dictionary = {}
+
+
+## Shared procedural street material (asphalt, lane lines, curbs and snowy
+## sidewalks in world space). Defaults to a straight vertical road tile at
+## the origin; `Neighborhood` replaces each corridor tile with the right
+## per-tile orientation and centre through `street_mat_for()`. Null when the
+## shader is missing.
+static func street_mat() -> ShaderMaterial:
+	return _cached_shader_mat(STREET_SHADER_PATH)
+
+
+## Procedural street material for one 16 m corridor tile centred at `center`
+## (only X and Z are used): `use_v` paints a vertical (N-S) road, `use_h` a
+## horizontal (E-W) road; both paint a crossing tile. Cached per tile.
+static func street_mat_for(center: Vector3, use_v: bool, use_h: bool) -> ShaderMaterial:
+	var base := street_mat()
+	if base == null:
+		return null
+	var key := "%d|%d|%d|%d" % [roundi(center.x), roundi(center.z), 1 if use_v else 0, 1 if use_h else 0]
+	if _street_tile_mat_cache.has(key):
+		return _street_tile_mat_cache[key] as ShaderMaterial
+	var m := ShaderMaterial.new()
+	m.shader = base.shader
+	m.set_shader_parameter("tile_center", Vector2(center.x, center.z))
+	m.set_shader_parameter("use_v", 1.0 if use_v else 0.0)
+	m.set_shader_parameter("use_h", 1.0 if use_h else 0.0)
+	_street_tile_mat_cache[key] = m
+	return m
+
+
+## Shared procedural parking lot material (bays, aisle, zebra crossings,
+## snowy rim). Null when the shader is missing.
+static func parking_lot_mat() -> ShaderMaterial:
+	return _cached_shader_mat(PARKING_LOT_SHADER_PATH)
+
+
+static func _cached_shader_mat(path: String) -> ShaderMaterial:
+	if _shader_mat_cache.has(path):
+		return _shader_mat_cache[path] as ShaderMaterial
+	if not ResourceLoader.exists(path):
+		return null
+	var shader := load(path) as Shader
+	if shader == null:
+		return null
+	var m := ShaderMaterial.new()
+	m.shader = shader
+	_shader_mat_cache[path] = m
+	return m
 
 
 static func mat(color: Color, rough: float = 0.88, emit_energy: float = 0.0) -> StandardMaterial3D:

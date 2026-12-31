@@ -23,6 +23,16 @@ extends Node3D
 const CULL_MARGIN := 0.6
 ## Victory celebration clips baked into kid.glb / santa.glb (from src/kid_anim.py).
 const VICTORY_CLIPS: Array[String] = ["Victory_Wave", "Victory_Jump", "Victory_Spin", "Victory_Dance", "Victory_Flex"]
+## Ground-adaptive leg IK (IKModifier3D / TwoBoneIK3D, Godot 4.6+). Each leg
+## target rides on top of the animated foot pose and only shifts vertically by
+## the ground height under that foot, so the IK result is blended with the
+## walk/run/crouch/aim clips instead of replacing them. The blend weight grows
+## from 0 on flat ground to 1 once the ground differs by FULL_OFFSET metres.
+const LEG_IK_MAX_OFFSET := 0.42
+const LEG_IK_FULL_OFFSET := 0.07
+const LEG_IK_OFFSET_SPEED := 30.0
+const LEG_IK_BLEND_SPEED := 9.0
+const LEG_IK_POLE_AHEAD := 0.65
 
 ## Model assets. Subclasses (SantaModel) override _model_prefix() and
 ## _model_scene_path() to load a different GLB and atlas with the same rig.
@@ -44,6 +54,16 @@ var tree: AnimationNodeBlendTree
 var hand_attach: BoneAttachment3D
 var held_ball: MeshInstance3D
 var meshes: Array[MeshInstance3D] = []
+## Ground-adaptive TwoBoneIK3D for both legs (null when the model has no legs).
+var leg_ik: TwoBoneIK3D
+var _leg_ik_targets: Dictionary = {}
+var _leg_ik_poles: Dictionary = {}
+var _leg_ik_feet: Dictionary = {}
+var _leg_ik_knees: Dictionary = {}
+var _leg_ik_offsets: Dictionary = {"L": 0.0, "R": 0.0}
+var _leg_ik_ground: Callable = Callable()
+var _leg_ik_wanted := false
+var _leg_ik_blend := 0.0
 ## Physics ragdoll (created on the first knock-out, see start_ragdoll()).
 var ragdoll: KidRagdoll
 
@@ -139,6 +159,135 @@ func ensure_built() -> void:
 	hand_attach.add_child(held_ball)
 
 	_build_blend_tree()
+	_build_leg_ik()
+
+
+## TwoBoneIK3D under the skeleton for both legs. Targets and knee poles are
+## Marker3D children of the skeleton so the IK node reaches them with simple
+## relative paths even before the model enters the tree. The IK is off until
+## a ground callback is set and set_leg_ik_enabled(true) is called.
+func _build_leg_ik() -> void:
+	if skeleton == null:
+		return
+	for side: String in ["L", "R"]:
+		if skeleton.find_bone("UpperLeg_" + side) < 0 or skeleton.find_bone("LowerLeg_" + side) < 0 or skeleton.find_bone("Foot_" + side) < 0:
+			return
+	leg_ik = TwoBoneIK3D.new()
+	leg_ik.name = "LegIK"
+	skeleton.add_child(leg_ik)
+	leg_ik.setting_count = 2
+	var sides: Array[String] = ["L", "R"]
+	for i in 2:
+		var side := sides[i]
+		var target := Marker3D.new()
+		target.name = "LegTarget" + side
+		skeleton.add_child(target)
+		var pole := Marker3D.new()
+		pole.name = "KneePole" + side
+		skeleton.add_child(pole)
+		_leg_ik_targets[side] = target
+		_leg_ik_poles[side] = pole
+		_leg_ik_feet[side] = skeleton.find_bone("Foot_" + side)
+		_leg_ik_knees[side] = skeleton.find_bone("LowerLeg_" + side)
+		leg_ik.set_root_bone_name(i, "UpperLeg_" + side)
+		leg_ik.set_middle_bone_name(i, "LowerLeg_" + side)
+		leg_ik.set_end_bone_name(i, "Foot_" + side)
+		leg_ik.set_target_node(i, NodePath("../LegTarget" + side))
+		leg_ik.set_pole_node(i, NodePath("../KneePole" + side))
+		leg_ik.set_pole_direction(i, SkeletonModifier3D.SECONDARY_DIRECTION_PLUS_Z)
+	leg_ik.influence = 0.0
+	leg_ik.active = false
+	# Run the target update after the child AnimationTree has posed the
+	# skeleton (priority 0), so the foot targets use the current frame's foot
+	# pose instead of the previous frame's.
+	process_priority = 10
+	set_process(false)
+
+
+## Give the leg IK a ground query: `ground_at(foot_world: Vector3) -> float`
+## returns the walkable world Y under that foot (the Player passes its floor
+## provider, cover tops and feet level). Clears it with an empty Callable.
+func set_leg_ground(ground_at: Callable) -> void:
+	_leg_ik_ground = ground_at
+	_refresh_leg_ik_active()
+
+
+## Allow or block leg IK (the Player turns it off while jumping, downed or
+## inactive). The IK stays active at zero influence unless a ground query is
+## set and the model is standing on its animation.
+func set_leg_ik_enabled(enabled: bool) -> void:
+	if _leg_ik_wanted == enabled:
+		return
+	_leg_ik_wanted = enabled
+	_refresh_leg_ik_active()
+
+
+## True when the leg IK is running and blended in above 1%.
+func is_leg_ik_enabled() -> bool:
+	return leg_ik != null and leg_ik.active and leg_ik.influence > 0.01
+
+
+## Current IK blend weight (0 = pure animation, 1 = full ground correction).
+func leg_ik_weight() -> float:
+	return _leg_ik_blend
+
+
+func _refresh_leg_ik_active() -> void:
+	if leg_ik == null:
+		return
+	var on := _leg_ik_wanted and _leg_ik_ground.is_valid() and not is_ragdolled() and _victory_clip == ""
+	leg_ik.active = on
+	if not on:
+		leg_ik.influence = 0.0
+		_leg_ik_blend = 0.0
+		_leg_ik_offsets["L"] = 0.0
+		_leg_ik_offsets["R"] = 0.0
+	set_process(on)
+
+
+## Each frame: place the foot targets on the animated foot poses plus the
+## ground height difference under each foot, place the knee poles ahead of the
+## knees, and ease the IK influence in with that difference. Flat ground keeps
+## the offset at zero, so the IK stays blended out and the clip plays as is.
+func _process(delta: float) -> void:
+	if leg_ik == null or not leg_ik.active or skeleton == null or not _leg_ik_ground.is_valid():
+		return
+	var step := clampf(delta, 0.0, 0.1)
+	var skel_xf := skeleton.global_transform
+	var forward := -global_transform.basis.orthonormalized().z
+	forward.y = 0.0
+	if forward.length_squared() < 0.0001:
+		forward = Vector3.FORWARD
+	else:
+		forward = forward.normalized()
+	var feet_plane := global_position.y
+	var offset_k := 1.0 - exp(-LEG_IK_OFFSET_SPEED * step)
+	var max_offset := 0.0
+	for side: String in ["L", "R"]:
+		var foot_w: Vector3 = skel_xf * skeleton.get_bone_global_pose(int(_leg_ik_feet[side])).origin
+		var want := 0.0
+		var raw: Variant = _leg_ik_ground.call(foot_w)
+		if raw is float or raw is int:
+			var ground_y := float(raw)
+			if not is_nan(ground_y) and not is_inf(ground_y):
+				want = clampf(ground_y - feet_plane, -LEG_IK_MAX_OFFSET, LEG_IK_MAX_OFFSET)
+				if absf(want) < 0.006:
+					want = 0.0
+		var cur := lerpf(float(_leg_ik_offsets[side]), want, offset_k)
+		if absf(cur) < 0.002:
+			cur = 0.0
+		_leg_ik_offsets[side] = cur
+		max_offset = maxf(max_offset, absf(cur))
+		var target := _leg_ik_targets[side] as Marker3D
+		target.global_position = foot_w + Vector3(0.0, cur, 0.0)
+		var knee_w: Vector3 = skel_xf * skeleton.get_bone_global_pose(int(_leg_ik_knees[side])).origin
+		var pole := _leg_ik_poles[side] as Marker3D
+		pole.global_position = knee_w + forward * LEG_IK_POLE_AHEAD
+	var want_blend := clampf(max_offset / LEG_IK_FULL_OFFSET, 0.0, 1.0)
+	_leg_ik_blend = lerpf(_leg_ik_blend, want_blend, 1.0 - exp(-LEG_IK_BLEND_SPEED * step))
+	if _leg_ik_blend < 0.004:
+		_leg_ik_blend = 0.0
+	leg_ik.influence = _leg_ik_blend
 
 
 func _build_blend_tree() -> void:
@@ -341,6 +490,7 @@ func play_victory_anim(clip_name: String) -> bool:
 	if anim_tree != null:
 		anim_tree.active = false
 	_victory_clip = clip_name
+	_refresh_leg_ik_active()
 	if not anim_player.animation_finished.is_connected(_on_victory_finished):
 		anim_player.animation_finished.connect(_on_victory_finished)
 	anim_player.play(clip_name)
@@ -378,6 +528,7 @@ func reset_anim() -> void:
 			anim_player.stop()
 		if anim_tree != null:
 			anim_tree.active = true
+	_refresh_leg_ik_active()
 	if anim_tree == null:
 		return
 	_smooth_move = 0.0
@@ -402,7 +553,9 @@ func start_ragdoll(velocity: Vector3 = Vector3.ZERO, spin: Vector3 = Vector3.ZER
 		ragdoll = KidRagdoll.new()
 		ragdoll.name = "Ragdoll"
 		add_child(ragdoll)
-	return ragdoll.start(self, velocity, spin)
+	var started := ragdoll.start(self, velocity, spin)
+	_refresh_leg_ik_active()
+	return started
 
 
 ## Stop the ragdoll, give the skeleton back to the animation tree and reset the
