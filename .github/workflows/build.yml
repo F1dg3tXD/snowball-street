@@ -1,0 +1,264 @@
+name: Build
+
+# Snowball Street — Godot 4.8 multiplatform export.
+# Output names/paths match export_presets.cfg exactly.
+# Windows/Linux/Android run on hosted Ubuntu. macOS/iOS run on the
+# self-hosted M1 MacBook (label: m1-macbook) and are gated so fork
+# pull requests can never execute code on that machine.
+# Nothing is signed: macOS is ad-hoc (preset codesign=1), iOS is an
+# unsigned IPA for recipients to sign themselves, Android uses a
+# throwaway CI debug keystore.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: 4.8.0
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Import project
+        run: godot --headless --path . --import --quit || true
+      - name: Export Windows Desktop
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-release "Windows Desktop" build/snowball_street_win64.zip
+          ls -lh build/snowball_street_win64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snowball_street_win64
+          path: build/snowball_street_win64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Import project
+        run: godot --headless --path . --import --quit || true
+      - name: Export Linux
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-release "Linux" build/snowball_street_linux_x86_64.zip
+          ls -lh build/snowball_street_linux_x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snowball_street_linux_x86_64
+          path: build/snowball_street_linux_x86_64.zip
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Android SDK components (Godot 4.8)
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.1.0" "cmake;3.22.1" "ndk;29.0.14206865"
+      - name: Debug keystore + Godot editor settings
+        run: |
+          mkdir -p "$HOME/.config/godot" build/Android
+          keytool -genkeypair -v -keystore "$HOME/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          # The preset must name the debug keystore explicitly or the
+          # export fails even though the keystore exists (verified
+          # 2026-12-31). Inject it for CI only; repo preset untouched.
+          python3 - <<'PYEOF'
+          import os, re
+          p = 'export_presets.cfg'
+          s = open(p).read()
+          ks = os.path.expanduser('~/debug.keystore')
+          inject = (
+              f'keystore/debug="{ks}"\n'
+              'keystore/debug_user="androiddebugkey"\n'
+              'keystore/debug_password="android"\n'
+          )
+          # Insert into the Android preset options, after package/signed.
+          s2, n = re.subn(r'(package/signed=true\n)', r'\1' + inject, s, count=1)
+          assert n == 1, 'package/signed anchor not found in Android preset'
+          open(p, 'w').write(s2)
+          print('debug keystore injected into Android preset')
+          PYEOF
+      - name: Import project
+        run: godot --headless --path . --import --quit || true
+      - name: Export Android (debug-signed APK)
+        run: |
+          godot --headless --path . --export-debug "Android" build/Android/Snowball_Street_Android.apk
+          ls -lh build/Android/Snowball_Street_Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Snowball_Street_Android
+          path: build/Android/Snowball_Street_Android.apk
+          if-no-files-found: error
+
+  macos:
+    name: macOS
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, macOS, ARM64, m1-macbook]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check local Godot 4.8
+        id: local-godot
+        run: |
+          if [ -x "$HOME/bin/godot-4.8" ] && \
+             "$HOME/bin/godot-4.8" --version | grep -q '^4\.8\.stable' && \
+             [ -f "$HOME/Library/Application Support/Godot/export_templates/4.8.stable/macos.zip" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Using local Godot 4.8 + templates"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "Local Godot 4.8 not found; falling back to setup-godot"
+          fi
+      - uses: chickensoft-games/setup-godot@v2
+        if: steps.local-godot.outputs.found != 'true'
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Export macOS (ad-hoc signed, per preset)
+        run: |
+          GODOT=godot
+          if [ "${{ steps.local-godot.outputs.found }}" = "true" ]; then
+            GODOT="$HOME/bin/godot-4.8"
+          fi
+          "$GODOT" --version
+          "$GODOT" --headless --path . --import --quit || true
+          mkdir -p build
+          "$GODOT" --headless --path . --export-release "macOS" build/snowball_street_macos.zip
+          ls -lh build/snowball_street_macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snowball_street_macos
+          path: build/snowball_street_macos.zip
+          if-no-files-found: error
+
+  ios:
+    name: iOS (unsigned IPA)
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, macOS, ARM64, m1-macbook]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check local Godot 4.8
+        id: local-godot
+        run: |
+          if [ -x "$HOME/bin/godot-4.8" ] && \
+             "$HOME/bin/godot-4.8" --version | grep -q '^4\.8\.stable' && \
+             [ -f "$HOME/Library/Application Support/Godot/export_templates/4.8.stable/ios.zip" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Using local Godot 4.8 + templates"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "Local Godot 4.8 not found; falling back to setup-godot"
+          fi
+      - uses: chickensoft-games/setup-godot@v2
+        if: steps.local-godot.outputs.found != 'true'
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Export iOS Xcode project
+        run: |
+          GODOT=godot
+          if [ "${{ steps.local-godot.outputs.found }}" = "true" ]; then
+            GODOT="$HOME/bin/godot-4.8"
+          fi
+          "$GODOT" --version
+          "$GODOT" --headless --path . --import --quit || true
+          # Export the Xcode project only; Godot's direct .ipa export
+          # tries to sign. We archive unsigned below instead.
+          # Preset already has min_ios 15.0 and a non-blank team ID,
+          # both required for the export to proceed.
+          python3 - <<'PYEOF'
+          import re
+          p = 'export_presets.cfg'
+          s = open(p).read()
+          assert 'application/export_project_only=false' in s
+          s = s.replace('application/export_project_only=false',
+                        'application/export_project_only=true', 1)
+          # The preset team ID ("Taj R") contains a space, which Godot
+          # writes unquoted into project.pbxproj, making it an invalid
+          # plist that xcodebuild refuses to open. Swap in a valid
+          # placeholder for CI; the build is unsigned anyway.
+          s, n = re.subn(r'application/app_store_team_id="[^"]*"',
+                         'application/app_store_team_id="ABCDE12345"', s, count=1)
+          assert n == 1, 'app_store_team_id anchor not found'
+          open(p, 'w').write(s)
+          print('export_project_only=true, placeholder team ID for CI')
+          PYEOF
+          mkdir -p build/iOS
+          "$GODOT" --headless --path . --export-release "iOS" build/iOS/Snowball_Street_ios.xcodeproj
+          ls build/iOS/
+      - name: Archive unsigned + package IPA
+        run: |
+          cd build/iOS
+          # Belt and braces: blank any team ID Godot wrote into the
+          # project so unsigned archiving never trips on it.
+          sed -i '' -E 's/(DEVELOPMENT_TEAM|DevelopmentTeam) = [^;]*;/\1 = "";/g' \
+            Snowball_Street_ios.xcodeproj/project.pbxproj
+          xcodebuild archive \
+            -project Snowball_Street_ios.xcodeproj \
+            -scheme Snowball_Street_ios \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath Snowball_Street_ios.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0
+          rm -rf Payload Snowball_Street_ios.ipa
+          mkdir Payload
+          APP=$(ls Snowball_Street_ios.xcarchive/Products/Applications/ | head -1)
+          cp -R "Snowball_Street_ios.xcarchive/Products/Applications/$APP" Payload/
+          codesign --remove-signature "Payload/$APP" 2>/dev/null || true
+          zip -qr Snowball_Street_ios.ipa Payload
+          ls -lh Snowball_Street_ios.ipa
+          codesign -dv "Payload/$APP" 2>&1 | head -1 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Snowball_Street_ios
+          path: build/iOS/Snowball_Street_ios.ipa
+          if-no-files-found: error
