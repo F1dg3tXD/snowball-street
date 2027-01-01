@@ -453,7 +453,7 @@ Tests and tools are in tests/ and tools/. Run them from the project folder:
   bash tests/run_mp_test.sh
   bash tests/run_mp8_test.sh
 
-The itch.io page media in itch/ (cover, 13 screenshots, trailer, GIF) is
+The itch.io page media in itch/ (cover, 16 screenshots, trailer, GIF) is
 made from real gameplay by tools/make_itch_media.sh. It needs ffmpeg,
 python3 with Pillow and, on Linux, gamescope (see itch/README.md).
 

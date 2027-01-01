@@ -119,8 +119,10 @@ func _make_pcam(key: StringName, cam_anchor: StringName, look_anchor: StringName
 	pcam.host_layers = _layer
 	pcam.follow_mode = PhantomCamera3D.FollowMode.GLUED
 	pcam.follow_target = _anchors[cam_anchor] as Node3D
-	pcam.look_at_target = _anchors[look_anchor] as Node3D
+	# Set the mode before the target: the target setter ignores assignments
+	# while look_at_mode is still NONE.
 	pcam.look_at_mode = PhantomCamera3D.LookAtMode.SIMPLE
+	pcam.look_at_target = _anchors[look_anchor] as Node3D
 	pcam.tween_on_load = false
 	pcam.inactive_update_mode = PhantomCamera3D.InactiveUpdateMode.ALWAYS
 	var tw := PhantomCameraTween.new()

@@ -154,10 +154,10 @@ class Showcase extends Node:
 		if not _fly_orbit or _fly_pb == null or not is_instance_valid(_fly_pb):
 			return
 		var ft := _elapsed - _fly_start
-		var k := clampf(ft / 2.6, 0.0, 1.0)
-		var ang := _fly_angle0 + ft * 0.55
-		var radius := lerpf(_fly_radius0, 9.0, k)
-		var height := lerpf(_fly_height0, 6.0, k)
+		var k := clampf(ft / 2.4, 0.0, 1.0)
+		var ang := _fly_angle0 + ft * 0.35
+		var radius := lerpf(_fly_radius0, 12.0, k)
+		var height := lerpf(_fly_height0, 10.0, k)
 		var focus := _fly_pb.focus_position() + Vector3(0.0, 0.9, 0.0)
 		var pos := Vector3(focus.x + sin(ang) * radius, height, focus.z + cos(ang) * radius)
 		var dir := focus - pos
@@ -508,7 +508,7 @@ class Showcase extends Node:
 		e_plat.anchor_right = 1.0
 		e_plat.offset_top = 410.0
 		e_plat.offset_bottom = 438.0
-		var e_credit := MenuStyle.label("MADE BY F1DG3T  •  GODOT 4.7.2  •  FULLY AI-MADE", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
+		var e_credit := MenuStyle.label("MADE BY F1DG3T  •  GODOT 4.8  •  FULLY AI-MADE", 17, MenuStyle.ICE, MenuStyle.NAVY, 4, HORIZONTAL_ALIGNMENT_CENTER)
 		_end_group.add_child(e_credit)
 		e_credit.anchor_left = 0.0
 		e_credit.anchor_right = 1.0
@@ -678,20 +678,17 @@ class Showcase extends Node:
 		await _wait(0.6)
 		await _shot("main_menu")
 
-		# Map picker, then Frozen Park Arena Survival.
-		Game.set_last_map("park")
-		menu.call("new_game")
-		await _wait(0.7)
-		var picker := menu.get_node_or_null("MapPicker")
+		# Map picker: switch from Tutorial to Infinite Dungeon on Snowball Street.
+		var picker := await _open_picker(menu, 1, "12345")
 		if picker == null:
-			_fail("map picker did not open")
 			return
+		await _wait(0.25)
 		await _shot("map_picker")
 
 		# Tutorial level on the Training Yard.
 		await _tutorial_run("", true)
 
-		# Back to the menu, then Frozen Park Arena Survival from the picker.
+		# Back to the menu, then Infinite Dungeon on Snowball Street from the picker.
 		Game.goto_menu()
 		menu = await _wait_scene("MainMenu", 12.0)
 		if menu == null or menu.name != "MainMenu":
@@ -700,31 +697,26 @@ class Showcase extends Node:
 		await _wait(0.85)
 		menu.call("intro_done")
 		await _wait(0.4)
-		Game.set_last_map("park")
-		menu.call("new_game")
-		await _wait(0.7)
-		picker = menu.get_node_or_null("MapPicker")
+		picker = await _open_picker(menu, 1, "12345")
 		if picker == null:
-			_fail("map picker did not open after the tutorial")
 			return
-		var next_mode := picker.find_child("NextModeButton", true, false) as Button
-		if next_mode != null:
-			next_mode.pressed.emit()
-		await _wait(0.4)
-		var card := picker.find_child("Card_park", true, false) as Button
+		await _wait(0.25)
+		var card := picker.find_child("Card_street", true, false) as Button
 		if card == null:
-			_fail("park card missing")
+			_fail("street card missing")
 			return
 		card.pressed.emit()
 		await _wait(0.4)
 		var main := await _wait_scene("Main", 14.0)
 		if main == null or main.name != "Main":
-			_fail("park arena did not load")
+			_fail("infinite dungeon did not load")
 			return
-		await _play_arena_actions(main, true)
+		await _wait(2.4)
+		await _play_dungeon_actions(main, true)
+		await _mall_shot_capture(main, true)
 
 		# Replays and the Play of the Game recap are multiplayer-only: record
-		# and win a one-player FFA match on Frozen Park to get both.
+		# and win a one-player FFA match on Snowball Street to get both.
 		_saved_path = await _mp_recap_capture(true)
 		if _saved_path == "":
 			_fail("the multiplayer recap match did not save a replay")
@@ -733,7 +725,7 @@ class Showcase extends Node:
 		Game.goto_menu()
 		menu = await _wait_scene("MainMenu", 12.0)
 		if menu == null or menu.name != "MainMenu":
-			_fail("main menu did not load after the arena")
+			_fail("main menu did not load after the recap match")
 			return
 		await _wait(0.85)
 		menu.call("intro_done")
@@ -754,11 +746,11 @@ class Showcase extends Node:
 			var viewer := await _wait_scene("ReplayViewer", 12.0)
 			if viewer != null and viewer.name == "ReplayViewer":
 				await _wait(0.9)
-				viewer.call("_on_play_highlight_pressed")
+				viewer.call("_set_playing", true)
 				await _wait(1.5)
 				await _shot("replay_viewer")
 				_start_fly_orbit(viewer)
-				await _wait(1.9)
+				await _wait(1.7)
 				await _shot("replay_viewer_fly")
 				_fly_orbit = false
 				viewer.call("_set_cam_mode", 0, true)
@@ -785,8 +777,8 @@ class Showcase extends Node:
 		else:
 			_fail("multiplayer menu did not load")
 
-		# Solo runs on Snowball Street and Festival Plaza.
-		await _solo_run("street", "infinite", "", true)
+		# Santa Hunt story intro, then Festival Plaza Infinite Run.
+		await _santa_hunt_capture(true, "")
 		await _solo_run("plaza", "infinite", "", true)
 
 		# Mobile touch controls over park gameplay.
@@ -835,32 +827,41 @@ class Showcase extends Node:
 		await _wait(3.0)
 		_mark("menu_end")
 
-		# Map picker -> Frozen Park Arena Survival.
-		Game.set_last_map("park")
-		menu.call("new_game")
-		await _wait(0.7)
-		var picker := menu.get_node_or_null("MapPicker")
+		# Map picker -> Infinite Dungeon on Snowball Street.
+		var picker := await _open_picker(menu, 0)
 		if picker == null:
-			_fail("map picker did not open in the trailer")
 			return
+		await _wait(0.5)
+		_mark("picker_start")
+		_show_caption("PICK A MODE, MAP AND SEED", 2.1, "bottom")
 		var next_mode := picker.find_child("NextModeButton", true, false) as Button
 		if next_mode != null:
 			next_mode.pressed.emit()
-		await _wait(0.55)
+		var seed_edit := picker.find_child("SeedEdit", true, false) as LineEdit
+		if seed_edit != null:
+			seed_edit.text = "12345"
+		await _wait(2.15)
 		_mark("picker_end")
-		var card := picker.find_child("Card_park", true, false) as Button
+		var card := picker.find_child("Card_street", true, false) as Button
 		if card == null:
-			_fail("park card missing in the trailer")
+			_fail("street card missing in the trailer")
 			return
 		card.pressed.emit()
 		await _wait(0.4)
 		var main := await _wait_scene("Main", 14.0)
 		if main == null or main.name != "Main":
-			_fail("park arena did not load in the trailer")
+			_fail("infinite dungeon did not load in the trailer")
 			return
-		_mark("arena_start")
-		await _play_arena_actions(main, false)
-		_mark("arena_end")
+		await _wait(2.4)
+		_mark("dungeon_start")
+		await _play_dungeon_actions(main, false)
+		_mark("dungeon_end")
+		_mark("mall_start")
+		await _mall_shot_capture(main, false)
+		_mark("mall_end")
+		_mark("story_start")
+		await _santa_hunt_capture(false, "")
+		_mark("story_end")
 		_saved_path = await _mp_recap_capture(false)
 		_mark("potg_done")
 
@@ -885,7 +886,7 @@ class Showcase extends Node:
 			await _wait(2.35)
 			_mark("replays_end")
 		else:
-			_fail("main menu did not load after the arena in the trailer")
+			_fail("main menu did not load after the recap match in the trailer")
 
 		# Replay viewer: play the highlight, then fly the camera around.
 		if _saved_path != "":
@@ -894,7 +895,7 @@ class Showcase extends Node:
 			if viewer != null and viewer.name == "ReplayViewer":
 				await _wait(0.8)
 				_mark("viewer_start")
-				viewer.call("_on_play_highlight_pressed")
+				viewer.call("_set_playing", true)
 				await _wait(0.55)
 				_show_caption("REPLAY VIEWER  •  WATCH ANY PLAYER", 2.1, "top")
 				await _wait(2.15)
@@ -925,13 +926,10 @@ class Showcase extends Node:
 
 		# Tutorial level on the Training Yard.
 		_mark("tutorial_start")
-		await _tutorial_run("NEW: TUTORIAL LEVEL", false)
+		await _tutorial_run("TUTORIAL  •  TRAINING YARD", false)
 		_mark("tutorial_end")
 
-		# Snowball Street and Festival Plaza runs.
-		_mark("street_start")
-		await _solo_run("street", "infinite", "SNOWBALL STREET  •  INFINITE RUN", false)
-		_mark("street_end")
+		# Festival Plaza Infinite Run.
 		_mark("plaza_start")
 		await _solo_run("plaza", "infinite", "FESTIVAL PLAZA  •  INFINITE RUN", false)
 		_mark("plaza_end")
@@ -953,40 +951,138 @@ class Showcase extends Node:
 
 	# -- Shared chapters -------------------------------------------------------
 
-	## Solo arena gameplay chapter: run, aim, throw and fire a homing shot in
-	## the park arena. Solo runs record no replay and have no Play of the Game
-	## recap, so the recap comes from _mp_recap_capture() instead.
-	func _play_arena_actions(main: Node, take_shots: bool) -> void:
-		await _wait(0.8)
+	## Open the map picker from the main menu and press the mode arrow `presses`
+	## times (0 = Tutorial, 1 = Infinite Dungeon, 2 = Infinite Run, 3 = Santa
+	## Hunt). Returns the MapPicker node or null.
+	func _open_picker(menu: Node, presses: int, seed_text: String = "") -> Node:
+		Game.set_last_map("street")
+		menu.call("new_game")
+		await _wait(0.7)
+		var picker := menu.get_node_or_null("MapPicker")
+		if picker == null:
+			_fail("map picker did not open")
+			return null
+		for i in presses:
+			var btn := picker.find_child("NextModeButton", true, false) as Button
+			if btn != null:
+				btn.pressed.emit()
+			await _wait(0.3)
+		if seed_text != "":
+			var edit := picker.find_child("SeedEdit", true, false) as LineEdit
+			if edit != null:
+				edit.text = seed_text
+		return picker
+
+	## Teleport the kid and snap the chase camera. Used to stage the dense
+	## street and the mall interior without walking the whole 464 m block.
+	func _stage_player(main: Node, pos: Vector3, look: Vector3) -> Player:
 		var player := main.get("player") as Player
+		var cam := main.get("camera") as FollowCamera
 		if player == null:
-			_fail("arena has no player")
+			return null
+		player.set_spawn(pos, look)
+		if cam != null:
+			cam.set_aiming(false, player.facing)
+			cam.snap_to(player.global_position)
+		return player
+
+	## Wait for the chase camera to reach a teleported kid (the Phantom chase
+	## camera drifts after a long teleport).
+	func _wait_camera_on(main: Node, timeout: float = 5.0) -> void:
+		var player := main.get("player") as Player
+		var cam := main.get("camera") as FollowCamera
+		if player == null or cam == null:
 			return
-		if _trailer:
-			_show_caption("RUN, AIM AND THROW", 1.0, "bottom")
-		_press("dpad_left", true)
-		await _wait(1.0)
-		_press("dpad_left", false)
-		await _wait(0.1)
-		var ahead := _flat_dir(player.facing)
-		_spawn_rival(main, player.global_position + ahead * 4.4)
+		var ok := await _wait_until(func() -> bool: return cam.global_position.distance_to(player.global_position) < 24.0, timeout)
+		if not ok:
+			print("ITCH MEDIA camera did not reach the staged player: dist=", cam.global_position.distance_to(player.global_position))
+
+	## A sidewalk spot on a long horizontal street run: cars, pedestrians and
+	## the city blocks around it, looking down the street.
+	func _street_spot(main: Node) -> Dictionary:
+		var nb := main.get("neighborhood") as Neighborhood
+		var fallback := {"pos": Vector3(0.0, 0.0, 6.2), "look": Vector3(0.0, 0.0, -1.0)}
+		if nb == null:
+			return fallback
+		var runs := nb.traffic_runs()
+		var chosen: Dictionary = {}
+		var best_score := -1
+		# Prefer a long inner street run (lines 4 and 8 pass the district blocks
+		# near the start) so there are buildings on both sides of the street.
+		for run_variant: Variant in runs:
+			var run: Dictionary = run_variant
+			if str(run.get("axis", "")) != "h":
+				continue
+			var line_i := int(run.get("line", -1))
+			var cells := int(run.get("cells", 0))
+			if line_i <= 0 or line_i >= 28 or cells < 5:
+				continue
+			var score := cells
+			if line_i in [4, 8]:
+				score += 30
+			elif line_i in [20, 24]:
+				score += 18
+			if score > best_score:
+				best_score = score
+				chosen = run
+		if chosen.is_empty():
+			return fallback
+		var a: Vector3 = chosen.get("start_center", Vector3.ZERO) as Vector3
+		var b: Vector3 = chosen.get("end_center", Vector3.ZERO) as Vector3
+		var min_x := minf(a.x, b.x)
+		var max_x := maxf(a.x, b.x)
+		var mid := a.lerp(b, 0.42)
+		# Block centres along a street are multiples of 64 m: stop in front of a
+		# block instead of in the middle of a crossing.
+		var x_spot := roundf(mid.x / 64.0) * 64.0
+		if x_spot < min_x + 12.0 or x_spot > max_x - 12.0:
+			x_spot = mid.x
+		var dir := Vector3(1.0, 0.0, 0.0) if (max_x - x_spot) >= (x_spot - min_x) else Vector3(-1.0, 0.0, 0.0)
+		print("ITCH MEDIA street run line=", int(chosen.get("line", -1)), " cells=", int(chosen.get("cells", 0)), " x=", x_spot, " line_z=", mid.z)
+		# North sidewalk: the chase camera sits south of the kid, so standing here
+		# keeps its view over the road instead of behind the block's roof.
+		return {"pos": Vector3(x_spot, 0.0, mid.z - 6.3), "look": dir}
+
+	## Infinite Dungeon street chapter: stage a busy Snowball Street sidewalk,
+	## take the street shot, then aim and fire a homing snowball at rival kids.
+	func _play_dungeon_actions(main: Node, take_shots: bool) -> void:
+		# Let the dungeon's starting break end before spawning anything: entering
+		# an unvisited neighborhood despawns the rivals that were already out.
+		await _wait_until(func() -> bool: return float(main.get("_dungeon_break")) <= 0.0, 8.0)
+		var spot := _street_spot(main)
+		var player := _stage_player(main, spot["pos"] as Vector3, spot["look"] as Vector3)
+		if player == null:
+			_fail("infinite dungeon has no player")
+			return
+		await _wait_camera_on(main, 5.0)
 		await _wait(0.5)
+		if _trailer:
+			_show_caption("INFINITE DUNGEON  •  SNOWBALL STREET", 2.1, "bottom")
+		await _wait(1.15)
 		if take_shots:
-			await _shot("arena_start")
+			await _shot("dungeon_street")
+		await _wait(0.35)
+		var ahead := _flat_dir(player.facing)
+		var ground := player.global_position
+		ground.y = 0.0
+		_spawn_rival(main, ground + ahead * 5.6)
+		await _wait(0.55)
 		if _trailer:
 			_show_caption("HOLD B TO AIM OVER THE SHOULDER", 2.8, "bottom")
-		var kos0 := int(main.get("kos"))
 		for attempt in 3:
 			if _enemies_alive(main) == 0:
 				break
-			await _aim_and_throw(main, 1.15, take_shots and attempt == 0, "arena_aim")
+			var before := int(main.get("kos"))
+			await _aim_and_throw(main, 1.15, take_shots and attempt == 0, "dungeon_aim")
 			await _wait(0.45)
-			if int(main.get("kos")) > kos0:
+			if int(main.get("kos")) > before:
 				break
 
 		# Double-tap B: homing snowball with its trail.
 		var ahead2 := _flat_dir(player.facing)
-		_spawn_rival(main, player.global_position + ahead2 * 8.0)
+		var ground2 := player.global_position
+		ground2.y = 0.0
+		_spawn_rival(main, ground2 + ahead2 * 8.5)
 		await _wait(0.3)
 		if _trailer:
 			_show_caption("DOUBLE-TAP B: HOMING SNOWBALL", 2.0, "bottom")
@@ -997,32 +1093,136 @@ class Showcase extends Node:
 		_press("button_b", true)
 		await _wait(0.07)
 		_press("button_b", false)
-		await _wait(0.2)
+		await _wait(0.22)
 		if take_shots:
-			await _shot("arena_homing")
-		await _wait(0.85)
+			await _shot("dungeon_homing")
+		await _wait(0.95)
 
 		# Second rival kid, knocked out with aimed throws.
 		if _trailer:
 			_show_caption("KNOCK OUT THE RIVAL KIDS", 2.0, "bottom")
-		_press("dpad_left", true)
-		await _wait(0.45)
-		_press("dpad_left", false)
-		await _wait(0.1)
 		var ahead3 := _flat_dir(player.facing)
-		_spawn_rival(main, player.global_position + ahead3 * 4.4)
+		var ground3 := player.global_position
+		ground3.y = 0.0
+		_spawn_rival(main, ground3 + ahead3 * 5.6)
 		await _wait(0.5)
-		var kos1 := int(main.get("kos"))
+		var before2 := int(main.get("kos"))
 		for attempt2 in 3:
 			if _enemies_alive(main) == 0:
 				break
 			await _aim_and_throw(main, 1.1, false, "")
 			await _wait(0.45)
-			if int(main.get("kos")) > kos1:
+			if int(main.get("kos")) > before2:
 				break
+		await _wait(0.6)
 
-		# A short beat of calm gameplay closes the chapter.
-		await _wait(0.75)
+	## Snowball Mall chapter: lobby with shoppers, then the hidden shop pickup
+	## banner inside a store on one of the 3-10 floors.
+	func _mall_shot_capture(main: Node, take_shots: bool) -> void:
+		var mall := main.call("_mall_complex") as MallComplex
+		if mall == null:
+			_fail("mall is not available in the Infinite Dungeon")
+			return
+		print("ITCH MEDIA mall seed=", mall.seed_value, " run_seed=", int(main.get("_run_seed_override")), " coop_seed=", int(main.get("_coop_seed")), " floors=", mall.floor_count(), " hidden_pickups=", mall.hidden_pickup_count())
+		var entry := mall.entry_pos()
+		var floor0 := mall.floor_y(0)
+		if _stage_player(main, Vector3(entry.x, floor0, entry.z - 4.5), Vector3(0.0, 0.0, -1.0)) == null:
+			_fail("mall capture has no player")
+			return
+		await _wait_camera_on(main, 4.0)
+		await _wait(0.35)
+		if _trailer:
+			_show_caption("SNOWBALL MALL  •  SHOPS ON EVERY FLOOR", 2.2, "bottom")
+		await _wait(1.0)
+		if take_shots:
+			await _shot("mall_interior")
+		await _wait(2.2 if _trailer else 0.25)
+		var pickups := mall.hidden_pickups()
+		if pickups.is_empty():
+			_fail("no hidden shop pickups in the mall")
+			return
+		var hud: Variant = main.get("hud")
+		var candidates: Array[Dictionary] = []
+		for p_variant: Variant in pickups:
+			var rec: Dictionary = p_variant
+			if str(rec.get("kind", "")) == "card":
+				candidates.append(rec)
+		for p_variant: Variant in pickups:
+			var rec: Dictionary = p_variant
+			if str(rec.get("kind", "")) != "card":
+				candidates.append(rec)
+		var chosen: Dictionary = {}
+		var grabbed := false
+		var title_text := ""
+		for cand: Dictionary in candidates:
+			var floor_try := int(cand["floor"])
+			var ppos: Vector3 = cand["position"] as Vector3
+			_stage_player(main, Vector3(ppos.x, mall.floor_y(floor_try), ppos.z), Vector3(0.0, 0.0, -1.0))
+			grabbed = await _wait_until(func() -> bool: return hud != null and bool(hud.call("pickup_card_visible")), 1.2)
+			if grabbed:
+				chosen = cand
+				title_text = str(hud.call("pickup_card_title")) if hud != null else ""
+				break
+		if chosen.is_empty():
+			_fail("no hidden shop pickup collected in the mall")
+			return
+		var floor_i := int(chosen["floor"])
+		print("ITCH MEDIA mall pickup kind=", str(chosen["kind"]), " card=", str(chosen["card_id"]), " floor=", floor_i, " banner=", grabbed, " title=", title_text)
+		# Keep the banner on screen and step out to the nearest walkway on the same
+		# floor for the shot, so the frame shows the mall and storefronts instead of
+		# the inside of a tiny facade shop.
+		var shop_floor_y := mall.floor_y(floor_i)
+		var stepped_out := false
+		for shopper_variant: Variant in mall.shoppers():
+			var shopper := shopper_variant as MallShopper
+			if shopper == null or not is_instance_valid(shopper) or shopper.waypoints.size() < 3:
+				continue
+			var wp0 := mall.to_global(shopper.waypoints[0])
+			if absf(wp0.y - shop_floor_y) > 0.7:
+				continue
+			var wp1 := mall.to_global(shopper.waypoints[1])
+			var wp2 := mall.to_global(shopper.waypoints[2])
+			_stage_player(main, Vector3(wp1.x, shop_floor_y, wp1.z), Vector3(wp2.x - wp1.x, 0.0, wp2.z - wp1.z))
+			await _wait_camera_on(main, 4.0)
+			await _wait(0.4)
+			stepped_out = true
+			break
+		if not stepped_out:
+			print("ITCH MEDIA no floor shopper walkway on floor ", floor_i)
+		if _trailer:
+			_show_caption("HIDDEN SHOP CARDS  •  FIND THEM ALL", 2.25, "bottom")
+		await _wait(0.45 if take_shots else 2.25)
+		if take_shots:
+			if not grabbed:
+				_fail("mall pickup banner did not show")
+			await _shot("mall_pickup")
+		if hud != null:
+			hud.call("clear_pickup_card")
+		await _wait(0.3)
+
+	## Solo Santa Hunt story intro: the letterboxed "THE STOLEN CHARITY FUND"
+	## cinematic with the opening narrator line.
+	func _santa_hunt_capture(take_shots: bool, caption: String) -> void:
+		var old_id := 0
+		var cur := get_tree().current_scene
+		if cur != null:
+			old_id = cur.get_instance_id()
+		Game.start_solo("street", "coop", 12345)
+		var main := await _wait_new_scene(old_id, "Main", 14.0)
+		if main == null or main.name != "Main" or main.get_instance_id() == old_id:
+			_fail("Santa Hunt story did not load")
+			return
+		var story: Variant = main.get("_story")
+		var started := await _wait_until(func() -> bool: return story != null and is_instance_valid(story) and bool(story.call("cinematic_showing")), 7.0)
+		if not started:
+			_fail("Santa Hunt story intro did not start")
+			return
+		if _trailer and caption != "":
+			_show_caption(caption, 3.4, "header")
+		await _wait(3.1)
+		if take_shots:
+			await _shot("santa_hunt_intro")
+		await _wait(0.4)
 
 	func _solo_run(map_id: String, mode_id: String, caption: String, take_shots: bool) -> void:
 		var old_id := 0
@@ -1064,14 +1264,14 @@ class Showcase extends Node:
 		await _wait(0.55)
 
 	## Replays and the Play of the Game recap are multiplayer-only. Record a
-	## short one-player FFA match on Frozen Park through the normal multiplayer
+	## short one-player FFA match on the Snowball Street arena through the normal multiplayer
 	## match code (Game.mode = MULTIPLAYER and Main._enable_mp_sync, the same
-	## setup the single-peer mode tests use), win it with the 10th knockout,
-	## then let the real recap open and the real replay save. Returns the saved
-	## replay path.
+	## setup the single-peer mode tests use), win two rounds of the best-of-3
+	## with 3 KOs each, skip the victory ceremony, then let the real recap open
+	## and the real replay save. Returns the saved replay path.
 	func _mp_recap_capture(take_shots: bool) -> String:
 		Game.mode = Game.Mode.MULTIPLAYER
-		Game.map_id = "park"
+		Game.map_id = "street"
 		Game.game_mode = "ffa"
 		get_tree().change_scene_to_file("res://main.tscn")
 		var main := await _wait_scene("Main", 14.0)
@@ -1085,28 +1285,71 @@ class Showcase extends Node:
 		if player == null:
 			_fail("multiplayer recap capture has no player")
 			return ""
-		# Play a short round: sidestep, aim and throw.
+		# Play a short round: stay on the open arena, move a little and throw, so
+		# the replay and the Play of the Game recap show a kid in action without
+		# walking behind the houses, cars and cover around the street arena.
 		_press("dpad_left", true)
-		await _wait(0.9)
+		await _wait(0.55)
 		_press("dpad_left", false)
-		await _wait(0.15)
+		await _wait(0.12)
 		_press("button_b", true)
-		await _wait(0.8)
+		await _wait(0.07)
 		_press("button_b", false)
-		await _wait(0.6)
+		await _wait(0.45)
+		_press("dpad_right", true)
+		await _wait(0.7)
+		_press("dpad_right", false)
+		await _wait(0.12)
+		_press("button_b", true)
+		await _wait(0.65)
+		_press("button_b", false)
+		await _wait(0.45)
+		_press("button_b", true)
+		await _wait(0.07)
+		_press("button_b", false)
+		await _wait(0.08)
+		_press("button_b", true)
+		await _wait(0.07)
+		_press("button_b", false)
+		await _wait(0.5)
+		_press("dpad_left", true)
+		await _wait(0.45)
+		_press("dpad_left", false)
+		await _wait(0.12)
+		_press("button_b", true)
+		await _wait(0.07)
+		_press("button_b", false)
+		await _wait(0.4)
 		# Keep the recording long enough for a 10-12 s Play of the Game clip.
 		var run_len := _elapsed - t_ready
 		if run_len < 11.2:
 			await _wait(11.2 - run_len)
-		# Winning knockout: the FFA target is 10 KOs.
-		main.set("kos", GameModes.FFA_KO_TARGET - 1)
-		main.call("_send_mp_state")
-		main.call("_on_mp_hit", 1, 99, player.global_position + Vector3(0.0, 0.5, -1.0), true)
-		await _wait(0.5)
+		# Best-of-3 FFA: win two rounds, 3 KOs each.
+		for round_i in 2:
+			if round_i > 0:
+				var started := await _wait_until(func() -> bool: return bool(main.get("_round_active")) and int(main.get("_round_number")) >= 2, 6.0)
+				if not started:
+					_fail("the second FFA round did not start")
+					return _saved_path
+				await _wait(0.45)
+			main.set("kos", GameModes.FFA_KO_TARGET - 1)
+			main.call("_send_mp_state")
+			main.call("_on_mp_hit", 1, 99, player.global_position + Vector3(0.0, 0.5, -1.0), true)
+			await _wait(0.35)
+		await _wait(0.35)
 		_saved_path = str(main.get("_replay_saved_path"))
-		print("ITCH MEDIA mp recap saved=", _saved_path, " kos=", int(main.get("kos")), " duration=%.2f" % (_elapsed - t_ready))
+		var rw: Variant = main.get("_round_wins")
+		var wins := 0
+		if rw is Dictionary:
+			wins = int((rw as Dictionary).get(1, 0))
+		print("ITCH MEDIA mp recap saved=", _saved_path, " kos=", int(main.get("kos")), " round_wins=", wins, " duration=%.2f" % (_elapsed - t_ready))
 		if _saved_path == "":
 			_fail("the multiplayer recap match did not save a replay")
+		var victory := main.get("_victory_cinematic") as VictoryCinematic
+		if victory != null and is_instance_valid(victory):
+			await _wait(0.55)
+			victory.skip_now()
+		await _wait(0.35)
 		var potg: PotgOverlay = null
 		var deadline := _elapsed + 6.0
 		while _elapsed < deadline:
@@ -1118,7 +1361,7 @@ class Showcase extends Node:
 			_fail("Play of the Game overlay did not open")
 			return _saved_path
 		_mark("potg_start")
-		await _wait(2.7 if take_shots else 5.7)
+		await _wait(4.4 if take_shots else 5.7)
 		if take_shots:
 			await _shot("play_of_the_game")
 		_mark("potg_skip")
