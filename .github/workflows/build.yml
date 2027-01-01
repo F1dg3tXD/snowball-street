@@ -212,13 +212,21 @@ jobs:
           # Preset already has min_ios 15.0 and a non-blank team ID,
           # both required for the export to proceed.
           python3 - <<'PYEOF'
+          import re
           p = 'export_presets.cfg'
           s = open(p).read()
           assert 'application/export_project_only=false' in s
           s = s.replace('application/export_project_only=false',
                         'application/export_project_only=true', 1)
+          # The preset team ID ("Taj R") contains a space, which Godot
+          # writes unquoted into project.pbxproj, making it an invalid
+          # plist that xcodebuild refuses to open. Swap in a valid
+          # placeholder for CI; the build is unsigned anyway.
+          s, n = re.subn(r'application/app_store_team_id="[^"]*"',
+                         'application/app_store_team_id="ABCDE12345"', s, count=1)
+          assert n == 1, 'app_store_team_id anchor not found'
           open(p, 'w').write(s)
-          print('export_project_only=true for CI')
+          print('export_project_only=true, placeholder team ID for CI')
           PYEOF
           mkdir -p build/iOS
           "$GODOT" --headless --path . --export-release "iOS" build/iOS/Snowball_Street_ios.xcodeproj
@@ -226,6 +234,10 @@ jobs:
       - name: Archive unsigned + package IPA
         run: |
           cd build/iOS
+          # Belt and braces: blank any team ID Godot wrote into the
+          # project so unsigned archiving never trips on it.
+          sed -i '' -E 's/(DEVELOPMENT_TEAM|DevelopmentTeam) = [^;]*;/\1 = "";/g' \
+            Snowball_Street_ios.xcodeproj/project.pbxproj
           xcodebuild archive \
             -project Snowball_Street_ios.xcodeproj \
             -scheme Snowball_Street_ios \
