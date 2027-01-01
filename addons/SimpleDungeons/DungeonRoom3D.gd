@@ -387,6 +387,13 @@ func _printerr(str : String, str2 : String = "", str3 : String = "", str4 : Stri
 func _printwarning(str : String, str2 : String = "", str3 : String = "", str4 : String = ""):
 	print_rich("[color=#FFF831]"+(str+str2+str3+str4)+"[/color]")
 
+# Overridable: rooms that are driven by the owning structure (for example the
+# mall elevator, moved by the mall's own shaft rails and floor gates) do not
+# have doors of their own, so validating them must not warn about missing
+# DOOR nodes.
+func allows_no_doors() -> bool:
+	return false
+
 # Returns true if no errors found before generating.
 # Calls callbacks with warning/error string if any.
 func validate_room(error_callback = null, warning_callback = null) -> bool:
@@ -396,7 +403,7 @@ func validate_room(error_callback = null, warning_callback = null) -> bool:
 	error_callback = func(str): any_errors["err"] = true; error_callback.call(str)
 	
 	var doors = get_doors()
-	if doors.size() == 0:
+	if doors.size() == 0 and not allows_no_doors():
 		warning_callback.call("Room "+self.name+" has no doors defined. Room will be unreachable. Add doors by creating Node3Ds with names prefixed with DOOR or DOOR? for optional doors.")
 	if not doors.all(func(d : Door): return d.validate_door()):
 		error_callback.call("Room "+self.name+" has one or more invalid doors.")

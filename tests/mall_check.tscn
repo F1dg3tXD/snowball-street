@@ -1,0 +1,23 @@
+[gd_scene load_steps=2 format=3]
+
+[sub_resource type="GDScript" id="GDScript_mall_check_launcher"]
+script/source = "extends Node
+## Scene launcher for tests/mall_check.gd (which extends SceneTree and cannot
+## be attached to a scene node directly). Runs the same harness and exits with
+## its result code so `godot --headless --path . res://tests/mall_check.tscn`
+## works exactly like `godot --headless --path . -s tests/mall_check.gd`.
+
+func _ready() -> void:
+	await get_tree().process_frame
+	var script: Script = load(\"res://tests/mall_check.gd\")
+	if script == null:
+		printerr(\"mall_check: failed to load res://tests/mall_check.gd\")
+		get_tree().quit(1)
+		return
+	var runner: Variant = script.call(\"make_runner\", get_tree())
+	await runner.run_all()
+	get_tree().quit(int(runner.exit_code))
+"
+
+[node name="MallCheck" type="Node"]
+script = SubResource("GDScript_mall_check_launcher")

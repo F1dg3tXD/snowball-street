@@ -44,6 +44,11 @@ var _mode_desc_label: Label
 var _mode_controls: HBoxContainer
 var _prev_mode_button: Button
 var _next_mode_button: Button
+var _seed_row: HBoxContainer
+var _seed_edit: LineEdit
+var _seed_type_button: Button
+var _seed_random_button: Button
+var _seed_hint: Label
 var _players_box: VBoxContainer
 var _players_scroll: ScrollContainer
 var _start_button: Button
@@ -382,6 +387,37 @@ func _build_lobby_view() -> VBoxContainer:
 	_mode_desc_label.name = "LobbyModeDescription"
 	_mode_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mode_col.add_child(_mode_desc_label)
+	# Custom map seed for co-op Santa Hunt (procedural neighborhood). The host
+	# types it; clients see the host's seed. Empty = random seed.
+	_seed_row = HBoxContainer.new()
+	_seed_row.name = "LobbySeedRow"
+	_seed_row.add_theme_constant_override("separation", 8)
+	mode_col.add_child(_seed_row)
+	var seed_caption := MenuStyle.label("MAP SEED", 16, MenuStyle.SUNNY, MenuStyle.NAVY, 4)
+	seed_caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_seed_row.add_child(seed_caption)
+	_seed_edit = LineEdit.new()
+	_seed_edit.name = "LobbySeedEdit"
+	_seed_edit.placeholder_text = "RANDOM"
+	_seed_edit.max_length = 9
+	_seed_edit.custom_minimum_size = Vector2(120.0, 30.0)
+	_seed_edit.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_seed_edit.add_theme_font_size_override("font_size", 16)
+	_seed_edit.text_changed.connect(_on_seed_text_changed)
+	_seed_row.add_child(_seed_edit)
+	_wire_line_edit(_seed_edit, Callable(self, "_open_seed_keyboard"))
+	_seed_type_button = MenuStyle.button("Type", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(68.0, 30.0), 15)
+	_seed_type_button.name = "LobbySeedTypeButton"
+	_seed_type_button.pressed.connect(_open_seed_keyboard)
+	_seed_row.add_child(_seed_type_button)
+	_seed_random_button = MenuStyle.button("Random", MenuStyle.ICE, BUTTON_ICE_BG, Vector2(92.0, 30.0), 15)
+	_seed_random_button.name = "LobbySeedRandomButton"
+	_seed_random_button.pressed.connect(_on_seed_random_pressed)
+	_seed_row.add_child(_seed_random_button)
+	_seed_hint = MenuStyle.label("", 14, MenuStyle.SOFT, MenuStyle.NAVY, 3)
+	_seed_hint.name = "LobbySeedHint"
+	_seed_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_seed_row.add_child(_seed_hint)
 
 	# Roster: scrolls when all 8 players are in, so the buttons below stay on screen.
 	var players_panel := MenuStyle.panel(Color(0.07, 0.14, 0.31, 0.82), Color(0.62, 0.85, 1.0, 0.25), 2, 16, 0)
@@ -497,6 +533,7 @@ func _copy_session_id() -> bool:
 func _refresh_lobby() -> void:
 	if not Net.in_lobby:
 		return
+	_refresh_seed_row(Net.is_start_busy())
 	_session_label.text = Net.session_id if Net.session_id != "" else "-----"
 	var list: Array[Dictionary] = Net.get_player_list()
 	_count_label.text = "%d / %d PLAYERS" % [list.size(), Net.MAX_PLAYERS]
@@ -553,6 +590,9 @@ func _refresh_lobby() -> void:
 		_lobby_hint.text = _notice
 	_lobby_hint.add_theme_color_override("font_color", MenuStyle.SUNNY if _notice != "" else MenuStyle.SOFT)
 	for child: Node in _players_box.get_children():
+		# Remove old rows at once so the new PlayerRow<id> nodes keep their
+		# names when a roster refresh happens in the same frame.
+		_players_box.remove_child(child)
 		child.queue_free()
 	var index := 0
 	for entry: Dictionary in list:
@@ -629,7 +669,7 @@ func _on_lobby_left() -> void:
 
 
 func _on_match_started(map_id: String, mode_id: String, _by_host: bool) -> void:
-	Game.begin_multiplayer_match(map_id, mode_id)
+	Game.begin_multiplayer_match(map_id, mode_id, Net.match_seed)
 
 
 func _on_connection_lost(_reason: String) -> void:
@@ -758,6 +798,8 @@ func _on_start_pressed() -> void:
 	if Net.get_player_list().size() < 2:
 		return
 	_notice = ""
+	if GameModes.uses_map_seed(Net.mode_id):
+		Net.set_match_seed(_seed_to_int())
 	Net.start_match()
 	if is_inside_tree() and _lobby_view != null and _lobby_view.visible:
 		_refresh_lobby()
@@ -804,7 +846,10 @@ func _nav_ring() -> Array:
 	if _lobby_view != null and _lobby_view.visible:
 		var out: Array = [_copy_button]
 		if Net.is_host:
-			out.append_array([_prev_map_button, _next_map_button, _prev_mode_button, _next_mode_button, _leave_button, _start_button])
+			out.append_array([_prev_map_button, _next_map_button, _prev_mode_button, _next_mode_button])
+			if _seed_row != null and _seed_row.visible:
+				out.append_array([_seed_edit, _seed_type_button, _seed_random_button])
+			out.append_array([_leave_button, _start_button])
 		else:
 			out.append(_leave_button)
 		out.append(_back_button)
@@ -860,6 +905,8 @@ func _blur_field(edit: LineEdit) -> void:
 		_name_type_button.grab_focus.call_deferred()
 	elif edit == _join_session_edit:
 		_join_type_button.grab_focus.call_deferred()
+	elif edit == _seed_edit and _seed_type_button != null:
+		_seed_type_button.grab_focus.call_deferred()
 
 
 func _on_nav_back() -> void:
@@ -882,6 +929,73 @@ func _open_name_keyboard() -> void:
 
 func _open_join_keyboard() -> void:
 	_open_keyboard(_join_session_edit, "SESSION ID", "session", _join_session_edit.max_length, _join_type_button)
+
+
+func _open_seed_keyboard() -> void:
+	if not Net.is_host:
+		return
+	_open_keyboard(_seed_edit, "MAP SEED", "seed", 9, _seed_type_button)
+
+
+func _seed_to_int() -> int:
+	var txt := _seed_edit.text.strip_edges() if _seed_edit != null else ""
+	if txt.is_empty():
+		return 0
+	return clampi(int(txt), 0, 999999999)
+
+
+func _on_seed_text_changed(new_text: String) -> void:
+	if _seed_edit == null:
+		return
+	var digits := ""
+	for i in new_text.length():
+		var c := new_text[i]
+		if c >= "0" and c <= "9":
+			digits += c
+		if digits.length() >= _seed_edit.max_length:
+			break
+	if _seed_edit.text != digits:
+		var caret := _seed_edit.caret_column
+		_seed_edit.text = digits
+		_seed_edit.caret_column = mini(caret, digits.length())
+	if Net.is_host:
+		Net.set_match_seed(_seed_to_int())
+
+
+func _on_seed_random_pressed() -> void:
+	if not Net.is_host:
+		return
+	if _seed_edit != null:
+		_seed_edit.text = ""
+	Net.set_match_seed(0)
+
+
+## Show the seed row only for procedural modes (co-op Santa Hunt). Hosts can
+## type a seed, clients only see the host's seed.
+func _refresh_seed_row(busy: bool) -> void:
+	if _seed_row == null or not is_instance_valid(_seed_row):
+		return
+	var relevant := GameModes.uses_map_seed(Net.mode_id)
+	_seed_row.visible = relevant
+	if not relevant:
+		return
+	var host := Net.is_host
+	_seed_edit.editable = host and not busy
+	_seed_type_button.visible = host
+	_seed_random_button.visible = host
+	_seed_type_button.disabled = busy
+	_seed_random_button.disabled = busy
+	if host:
+		_seed_hint.visible = false
+		if not _seed_edit.has_focus():
+			var wanted := str(Net.match_seed) if Net.match_seed > 0 else ""
+			if _seed_edit.text != wanted:
+				_seed_edit.text = wanted
+	else:
+		_seed_hint.visible = true
+		_seed_hint.text = "Host seed: %s" % (str(Net.match_seed) if Net.match_seed > 0 else "RANDOM")
+		if _seed_edit.text != (str(Net.match_seed) if Net.match_seed > 0 else ""):
+			_seed_edit.text = str(Net.match_seed) if Net.match_seed > 0 else ""
 
 
 func _open_keyboard(edit: LineEdit, title: String, mode: String, max_len: int, focus_button: Control) -> void:

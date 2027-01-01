@@ -32,6 +32,10 @@ const SIGNAL_LIGHT_COLOR := Color(1.0, 0.16, 0.12)
 ## While any mall cop is standing, snowballs only deal half damage to Santa
 ## (rounded up, at least 1).
 const GUARD_DAMAGE_SCALE := 0.5
+## Knock-out ragdoll launch: Santa is heavier than a kid, so he tumbles slower
+## and a little lower before he settles on the floor.
+const KNOCK_SPEED := 2.3
+const KNOCK_LIFT := 2.4
 
 var max_hp := MAX_HP
 var hp := MAX_HP
@@ -55,7 +59,6 @@ var _signal_light: OmniLight3D = null
 var _model: SantaModel
 var _visual: Node3D
 var _shadow: MeshInstance3D
-var _name_label: Label3D
 var _throw_timer := 1.6
 var _throw_anim := 0.0
 var _time := 0.0
@@ -64,6 +67,7 @@ var _knock_t := 0.0
 var _move_speed := 0.0
 var _last_pos := Vector3.ZERO
 var _remote_running := false
+var _last_hit_dir := Vector3.ZERO
 
 
 func _ready() -> void:
@@ -105,18 +109,6 @@ func _build_visual() -> void:
 	_shadow = GameVisuals.flat_shadow(self, 0.72)
 	_shadow.position = Vector3(0.0, 0.035, 0.0)
 	_shadow.scale = Vector3.ONE * 1.15
-	_name_label = Label3D.new()
-	_name_label.name = "SantaLabel"
-	_name_label.text = "MALL SANTA"
-	_name_label.font_size = 48
-	_name_label.pixel_size = 0.0056
-	_name_label.outline_size = 16
-	_name_label.modulate = Color("ffd166")
-	_name_label.outline_modulate = Color("5a0d12")
-	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_name_label.no_depth_test = true
-	_name_label.position = Vector3(0.0, 3.35, 0.0)
-	add_child(_name_label)
 	# Santa is a rival too: red glow around him.
 	_signal_light = OmniLight3D.new()
 	_signal_light.name = "SantaLight"
@@ -140,6 +132,47 @@ func signal_light() -> OmniLight3D:
 	return _signal_light
 
 
+## Turn Santa on the spot toward a world position. Also works while he is
+## inactive, so the story confrontation frames his face instead of his back.
+func face_point(pos: Vector3) -> void:
+	if _visual == null:
+		return
+	var dir := pos - global_position
+	dir.y = 0.0
+	if dir.length() > 0.05:
+		_visual.rotation.y = atan2(-dir.x, -dir.z)
+
+
+## Flat unit vector Santa is facing (used by the dialogue/cutscene camera).
+func forward_direction() -> Vector3:
+	if _visual == null:
+		return Vector3(0.0, 0.0, -1.0)
+	var flat := -_visual.global_transform.basis.z
+	flat.y = 0.0
+	return flat.normalized() if flat.length() > 0.05 else Vector3(0.0, 0.0, -1.0)
+
+
+## True while Santa's physics ragdoll is active (after a knock-out).
+func is_ragdolled() -> bool:
+	return _model != null and is_instance_valid(_model) and _model.is_ragdolled()
+
+
+## World position of the ragdoll hip when knocked out (the standing root
+## otherwise). Cameras and face-to-face turns aim at this point.
+func ragdoll_hip_position() -> Vector3:
+	if is_ragdolled():
+		return _model.ragdoll_hip_position()
+	return global_position + Vector3(0.0, 0.55, 0.0)
+
+
+## Camera/aim point: chest height while standing, the fallen body once knocked
+## out so close-ups and two-shots keep him in frame where he lies.
+func camera_focus_position() -> Vector3:
+	if is_defeated():
+		return ragdoll_hip_position()
+	return global_position + Vector3(0.0, 1.58, 0.0)
+
+
 func is_guarded() -> bool:
 	if not guard_provider.is_valid():
 		return false
@@ -153,9 +186,11 @@ func _physics_process(delta: float) -> void:
 	if _throw_anim > 0.0:
 		_throw_anim = maxf(0.0, _throw_anim - delta / 0.32)
 	if _knocked:
-		_knock_t = minf(_knock_t + delta, 1.0)
-		_model.drive_anim_smooth(0.0, 0.0, 0.0, delta)
-		_model.set_knockout(clampf(_knock_t / 0.35, 0.0, 1.0))
+		if _model != null and not _model.is_ragdolled():
+			_knock_t = minf(_knock_t + delta, 1.0)
+			_model.drive_anim_smooth(0.0, 0.0, 0.0, delta)
+			_model.set_knockout(clampf(_knock_t / 0.35, 0.0, 1.0))
+		_update_ragdoll_shadow()
 		return
 	if target_provider.is_valid():
 		var chosen: Variant = target_provider.call(global_position)
@@ -205,7 +240,7 @@ func hand_position() -> Vector3:
 
 
 ## Called by snowballs. Returns true when the hit landed.
-func take_hit(damage: int, _dir: Vector3 = Vector3.ZERO) -> bool:
+func take_hit(damage: int, dir: Vector3 = Vector3.ZERO) -> bool:
 	if _knocked or not active:
 		return false
 	if remote_mode:
@@ -213,6 +248,9 @@ func take_hit(damage: int, _dir: Vector3 = Vector3.ZERO) -> bool:
 		if _model != null:
 			_model.play_hit()
 		return false
+	var flat_dir := Vector3(dir.x, 0.0, dir.z)
+	if flat_dir.length() > 0.05:
+		_last_hit_dir = flat_dir.normalized()
 	var applied := maxi(1, damage)
 	var guarded := is_guarded()
 	if guarded:
@@ -234,13 +272,53 @@ func _knock_out() -> void:
 	_knocked = true
 	active = false
 	_knock_t = 0.0
+	# Drop the standing blocker first: the ragdoll bodies collide with layer 4.
+	var body := get_node_or_null("Body") as StaticBody3D
+	if body != null:
+		body.collision_layer = 0
 	if _model != null:
 		_model.drive_anim(0.0, 0.0, 0.0)
+		_model.set_knockout(0.0)
+		var backward := Vector3(0.0, 0.0, 1.0)
+		if _visual != null:
+			var fwd := -_visual.global_transform.basis.z
+			fwd.y = 0.0
+			if fwd.length() > 0.05:
+				backward = -fwd.normalized()
+		var launch := KidRagdoll.knock_launch(_last_hit_dir, backward, KNOCK_SPEED, KNOCK_LIFT)
+		_start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
 	defeated.emit(global_position)
+
+
+## Physics ragdoll: the SantaModel skeleton follows the rigid bodies instead of
+## the animation tree, so Santa tumbles away from the hit and lies where he
+## falls. Used on the host at knock-out and by clients for the knocked snapshot.
+func _start_ragdoll(velocity: Vector3, spin: Vector3) -> bool:
+	if _model == null or not is_instance_valid(_model):
+		return false
+	return _model.start_ragdoll(velocity, spin)
+
+
+func _update_ragdoll_shadow() -> void:
+	if _model == null or not _model.is_ragdolled():
+		return
+	var hip := ragdoll_hip_position()
+	if _shadow != null:
+		_shadow.global_position = Vector3(hip.x, floor_y + 0.035, hip.z)
+	if _signal_light != null and is_instance_valid(_signal_light):
+		_signal_light.global_position = Vector3(hip.x, floor_y + 0.85, hip.z)
 
 
 func is_knocked_out() -> bool:
 	return _knocked or not active
+
+
+## True once Santa has actually been knocked out (_knocked). Unlike
+## is_knocked_out(), this ignores the frozen inactive state he waits in
+## before the story confrontation wakes him, so cutscenes still frame his
+## standing chest and turn him toward the kid.
+func is_defeated() -> bool:
+	return _knocked
 
 
 func despawn() -> void:
@@ -273,18 +351,29 @@ func apply_snapshot(snap: Dictionary) -> void:
 	if _knocked and not was_knocked:
 		_knock_t = 0.0
 		_remote_running = false
-	if _knocked and not was_knocked and _name_label != null:
-		_name_label.visible = false
+		if remote_mode and _model != null and not _model.is_ragdolled():
+			var push := Vector3(0.0, 0.0, 1.0)
+			if target != null and is_instance_valid(target):
+				var away := global_position - target.global_position
+				away.y = 0.0
+				if away.length() > 0.05:
+					push = away.normalized()
+			var launch := KidRagdoll.knock_launch(Vector3.ZERO, push, KidRagdoll.REMOTE_KNOCK_SPEED, KidRagdoll.REMOTE_KNOCK_LIFT)
+			_start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
 
 
 func _process(delta: float) -> void:
 	if not remote_mode:
 		return
 	if _knocked:
-		_knock_t = minf(_knock_t + delta, 1.0)
-		if _model != null:
-			_model.drive_anim_smooth(0.0, 0.0, 0.0, delta)
-			_model.set_knockout(clampf(_knock_t / 0.35, 0.0, 1.0))
+		if _model != null and not _model.is_ragdolled():
+			_knock_t = minf(_knock_t + delta, 1.0)
+			var push := Vector3(0.0, 0.0, 1.0)
+			if _visual != null:
+				push = _visual.global_transform.basis.z
+			var launch := KidRagdoll.knock_launch(Vector3.ZERO, push, KidRagdoll.REMOTE_KNOCK_SPEED, KidRagdoll.REMOTE_KNOCK_LIFT)
+			_start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
+		_update_ragdoll_shadow()
 	elif _model != null:
 		_model.drive_anim_smooth(0.75 if _remote_running else 0.0, 0.0, 0.0, delta)
 		_model.set_knockout(0.0)

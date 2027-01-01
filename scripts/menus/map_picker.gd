@@ -13,7 +13,7 @@ extends Control
 ## main menu listens for that signal (template sub-menu contract) and restores
 ## its buttons.
 
-signal map_chosen(map_id: String, mode_id: String)
+signal map_chosen(map_id: String, mode_id: String, map_seed: int)
 
 const CARD_SIZE := Vector2(260.0, 300.0)
 const PREVIEW_H := 96.0
@@ -43,6 +43,10 @@ var _next_mode_button: Button
 var _card_scroll: ScrollContainer
 var _cards: HBoxContainer = null
 var _nav: MenuInput = null
+var _seed_row: HBoxContainer = null
+var _seed_edit: LineEdit = null
+var _seed_type_button: Button = null
+var _seed_random_button: Button = null
 
 
 ## Miniature painted scene for each map (sky, hills, scenery, road, center
@@ -237,12 +241,16 @@ func _ready() -> void:
 	UiScale.scale_screen_root(self)
 
 
-## Controller ring: every compatible map card, the mode buttons and Back.
+## Controller ring: every compatible map card, the mode buttons, the seed
+## field (procedural modes) and Back.
 func _nav_ring() -> Array:
 	var out: Array = []
 	for id_variant: Variant in _buttons.keys():
 		out.append(_buttons[id_variant])
-	out.append_array([_prev_mode_button, _next_mode_button, _back_button])
+	out.append_array([_prev_mode_button, _next_mode_button])
+	if _seed_row != null and _seed_row.visible:
+		out.append_array([_seed_edit, _seed_type_button, _seed_random_button])
+	out.append(_back_button)
 	return out
 
 
@@ -251,6 +259,8 @@ func _nav_ring() -> Array:
 ## Tutorial supports it. Focuses the selected card.
 func setup(selected_id: String) -> void:
 	_selected_mode = GameModes.TUTORIAL
+	if _seed_edit != null and is_instance_valid(_seed_edit):
+		_seed_edit.text = ""
 	var wanted := GameMaps.normalize(selected_id)
 	if GameMaps.supports_mode(wanted, _selected_mode):
 		_selected = wanted
@@ -354,9 +364,42 @@ func _build() -> void:
 	cards_pad.add_child(_cards)
 
 	var footer := HBoxContainer.new()
+	footer.name = "Footer"
 	footer.alignment = BoxContainer.ALIGNMENT_CENTER
 	footer.add_theme_constant_override("separation", 14)
 	vbox.add_child(footer)
+	# Custom map seed for the procedural modes (Infinite Dungeon, Infinite Run,
+	# Santa Hunt). Empty = random seed. Only shown when the mode uses a seed.
+	_seed_row = HBoxContainer.new()
+	_seed_row.name = "SeedRow"
+	_seed_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_seed_row.add_theme_constant_override("separation", 8)
+	footer.add_child(_seed_row)
+	var seed_caption := MenuStyle.label("SEED", 16, MenuStyle.SUNNY, MenuStyle.NAVY, 4)
+	seed_caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_seed_row.add_child(seed_caption)
+	_seed_edit = LineEdit.new()
+	_seed_edit.name = "SeedEdit"
+	_seed_edit.placeholder_text = "RANDOM"
+	_seed_edit.max_length = 9
+	_seed_edit.custom_minimum_size = Vector2(118.0, 38.0)
+	_seed_edit.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_seed_edit.add_theme_font_size_override("font_size", 17)
+	_seed_row.add_child(_seed_edit)
+	_seed_edit.focus_entered.connect(func() -> void:
+		if _seed_edit.has_method("edit"):
+			_seed_edit.call("edit")
+	)
+	_seed_edit.gui_input.connect(_on_seed_gui_input)
+	_seed_edit.text_changed.connect(_on_seed_text_changed)
+	_seed_type_button = MenuStyle.button("Type", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(70.0, 38.0), 17)
+	_seed_type_button.name = "SeedTypeButton"
+	_seed_type_button.pressed.connect(_open_seed_keyboard)
+	_seed_row.add_child(_seed_type_button)
+	_seed_random_button = MenuStyle.button("Random", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(94.0, 38.0), 17)
+	_seed_random_button.name = "SeedRandomButton"
+	_seed_random_button.pressed.connect(_on_seed_random_pressed)
+	_seed_row.add_child(_seed_random_button)
 	_back_button = MenuStyle.button("Back", MenuStyle.ICE, Color(0.10, 0.20, 0.40, 0.95), Vector2(170.0, 42.0), 20)
 	_back_button.name = "BackButton"
 	_back_button.pressed.connect(_cancel)
@@ -566,6 +609,11 @@ func _cycle_mode(step: int) -> void:
 
 
 func _refresh_mode_row() -> void:
+	if _seed_row != null and is_instance_valid(_seed_row):
+		_seed_row.visible = GameModes.uses_map_seed(_selected_mode)
+		# Infinite Run's empty seed is its classic default street; the
+		# neighborhood modes roll a fresh random seed when the field is empty.
+		_seed_edit.placeholder_text = "DEFAULT" if _selected_mode == GameModes.INFINITE else "RANDOM"
 	if _mode_label != null:
 		_mode_label.text = "MODE:  " + GameModes.display_name(_selected_mode).to_upper()
 	if _mode_desc != null:
@@ -647,13 +695,88 @@ func _reveal_selected() -> void:
 	_card_scroll.ensure_control_visible(button)
 
 
+## Parse the seed field: empty or 0 means random (0).
+func seed_value() -> int:
+	if _seed_edit == null or not is_instance_valid(_seed_edit):
+		return 0
+	var txt := _seed_edit.text.strip_edges()
+	if txt.is_empty():
+		return 0
+	return clampi(int(txt), 0, 999999999)
+
+
+func _on_seed_text_changed(new_text: String) -> void:
+	var digits := ""
+	for i in new_text.length():
+		var c := new_text[i]
+		if c >= "0" and c <= "9":
+			digits += c
+		if digits.length() >= _seed_edit.max_length:
+			break
+	if _seed_edit.text != digits:
+		var caret := _seed_edit.caret_column
+		_seed_edit.text = digits
+		_seed_edit.caret_column = mini(caret, digits.length())
+
+
+func _on_seed_gui_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo and (key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_ESCAPE):
+			get_viewport().set_input_as_handled()
+			_seed_edit.release_focus()
+			_seed_type_button.grab_focus.call_deferred()
+			return
+	var confirm := false
+	if event is InputEventAction:
+		var act := event as InputEventAction
+		confirm = act.pressed and act.action == "ui_accept"
+	elif event is InputEventJoypadButton:
+		var pad := event as InputEventJoypadButton
+		confirm = pad.pressed and not pad.is_echo() and pad.is_action("button_a")
+	if confirm:
+		get_viewport().set_input_as_handled()
+		_open_seed_keyboard()
+
+
+func _open_seed_keyboard() -> void:
+	if _seed_edit == null or not is_instance_valid(_seed_edit):
+		return
+	if _nav != null:
+		_nav.set_enabled(false)
+	var keyboard := OnscreenKeyboard.new()
+	keyboard.name = "OnscreenKeyboard"
+	add_child(keyboard)
+	keyboard.closed.connect(func() -> void:
+		if _nav != null and is_instance_valid(_nav):
+			_nav.set_enabled(true)
+		if _seed_type_button != null and is_instance_valid(_seed_type_button) and is_inside_tree():
+			_seed_type_button.grab_focus.call_deferred()
+	)
+	keyboard.open_for(_seed_edit, "MAP SEED", "seed", 9)
+
+
+func _clear_seed() -> void:
+	if _seed_edit != null and is_instance_valid(_seed_edit):
+		_seed_edit.text = ""
+
+
+## Fill the field with a random non-zero seed (works for every procedural
+## mode; empty still means random neighborhood / default street).
+func _on_seed_random_pressed() -> void:
+	if _seed_edit == null or not is_instance_valid(_seed_edit):
+		return
+	_seed_edit.text = str(randi_range(1, 999999999))
+	_seed_edit.caret_column = _seed_edit.text.length()
+
+
 func _choose(map_id: String) -> void:
 	if _chosen:
 		return
 	if not GameMaps.supports_mode(map_id, _selected_mode):
 		return
 	_chosen = true
-	map_chosen.emit(map_id, _selected_mode)
+	map_chosen.emit(map_id, _selected_mode, seed_value() if GameModes.uses_map_seed(_selected_mode) else 0)
 
 
 func _cancel() -> void:
@@ -666,6 +789,9 @@ func _cancel() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _chosen:
+		return
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		# Keys in the focused seed field belong to the text field.
 		return
 	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("button_b"):
 		get_viewport().set_input_as_handled()

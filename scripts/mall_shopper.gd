@@ -34,6 +34,9 @@ var react_count := 0
 var waypoints: Array[Vector3] = []
 var waypoint_index := 0
 var speed := 1.5
+## Street pedestrians walk real sidewalks outside the mall and must not be
+## clamped to the mall footprint when they stand up after a ragdoll.
+var clamp_to_mall := true
 
 var _floor_local_y := 0.0
 var _palette: Dictionary = {}
@@ -57,8 +60,9 @@ var _flee_forward := 1
 
 
 ## Configure the shopper before (or after) adding it to the tree.
-func setup(p_mood: String, p_waypoints: Array[Vector3], p_start_index: int, p_speed: float, p_seed: int, p_palette: Dictionary) -> void:
+func setup(p_mood: String, p_waypoints: Array[Vector3], p_start_index: int, p_speed: float, p_seed: int, p_palette: Dictionary, p_clamp_to_mall: bool = true) -> void:
 	mood = "stressed" if p_mood == "stressed" else "happy"
+	clamp_to_mall = p_clamp_to_mall
 	waypoints = p_waypoints.duplicate()
 	waypoint_index = clampi(p_start_index, 0, maxi(0, waypoints.size() - 1))
 	speed = clampf(p_speed, SPEED_MIN, SPEED_MAX)
@@ -290,7 +294,7 @@ func _update_angry(delta: float) -> void:
 		var dx := _push_target.global_position.x - global_position.x
 		var dz := _push_target.global_position.z - global_position.z
 		if Vector2(dx, dz).length() > 0.1:
-			rotation.y = lerp_angle(rotation.y, atan2(-dx, -dz), 1.0 - exp(-8.0 * delta))
+			_face_world_dir(Vector3(dx, 0.0, dz), 8.0, delta)
 	if _angry_t <= 0.0:
 		_visual.position.y = 0.0
 		_push_target = null
@@ -307,10 +311,28 @@ func _update_ragdoll(delta: float) -> void:
 		_finish_ragdoll()
 
 
+## Turn the shopper's local -Z toward a world-space direction. Shoppers live
+## under a holder that copies the mall's transform, and the mall can be
+## placed at any yaw, so the world direction is first brought into the
+## parent's space before the local yaw is applied.
+func _face_world_dir(dir: Vector3, sharpness: float, delta: float) -> void:
+	var d := Vector3(dir.x, 0.0, dir.z)
+	if d.length() < 0.001:
+		return
+	var holder := get_parent() as Node3D
+	if holder != null:
+		d = holder.global_transform.basis.inverse() * d
+		d.y = 0.0
+	if d.length() < 0.001:
+		return
+	d = d.normalized()
+	rotation.y = lerp_angle(rotation.y, atan2(-d.x, -d.z), 1.0 - exp(-sharpness * delta))
+
+
 func _move_along(dir: Vector3, move_speed: float, delta: float) -> void:
 	_vel_dir = dir
 	global_position += dir * move_speed * delta
-	rotation.y = lerp_angle(rotation.y, atan2(-dir.x, -dir.z), 1.0 - exp(-8.0 * delta))
+	_face_world_dir(dir, 8.0, delta)
 	_drive(clampf(move_speed / 4.4, 0.2, 0.95), delta)
 	if mood == "happy" and _state == "walk":
 		# Relaxed skipping stride.
@@ -372,7 +394,11 @@ func _react(hit_dir: Vector3, source_pos: Vector3) -> void:
 	_visual.rotation.x = 0.0
 	_visual.rotation.z = 0.0
 	_visual.visible = true
-	var forward := Vector3(-sin(rotation.y), 0.0, -cos(rotation.y))
+	var forward := -global_transform.basis.z
+	forward.y = 0.0
+	if forward.length() < 0.01:
+		forward = Vector3(-sin(rotation.y), 0.0, -cos(rotation.y))
+	forward = forward.normalized()
 	var launch := KidRagdoll.knock_launch(flat_hit, -forward, KidRagdoll.KNOCK_SPEED * 0.85, KidRagdoll.KNOCK_LIFT)
 	var started := _model.start_ragdoll(launch[0] as Vector3, launch[1] as Vector3)
 	if not started:
@@ -392,13 +418,15 @@ func _finish_ragdoll() -> void:
 		hip = _model.ragdoll_hip_position()
 	if _model != null:
 		_model.stop_ragdoll()
-	# Stand up where the body came to rest, clamped inside the mall footprint.
+	# Stand up where the body came to rest. Mall shoppers are clamped inside
+	# the mall footprint; street pedestrians stay on their sidewalk loop.
 	var target := hip
 	var holder := get_parent() as Node3D
 	if holder != null:
 		var lp := holder.to_local(hip)
-		lp.x = clampf(lp.x, -46.0, 46.0)
-		lp.z = clampf(lp.z, MallComplex.BACK_Z + 1.0, MallComplex.FRONT_Z - 1.0)
+		if clamp_to_mall:
+			lp.x = clampf(lp.x, -46.0, 46.0)
+			lp.z = clampf(lp.z, MallComplex.BACK_Z + 1.0, MallComplex.FRONT_Z - 1.0)
 		lp.y = _floor_local_y
 		target = holder.to_global(lp)
 	global_position = Vector3(target.x, target.y, target.z)

@@ -6,9 +6,11 @@ extends CanvasLayer
 ## A SubViewport stage shows the winning player's kid on a podium under festive
 ## lights with confetti, playing one of the baked victory clips from the player
 ## Blender file (Victory_Wave, Victory_Jump, Victory_Spin, Victory_Dance,
-## Victory_Flex), while the UI shows the winner's name and title. A / Enter /
-## click / B / Esc skips it; it closes by itself after the clip show and emits
-## finished(skipped).
+## Victory_Flex), while the UI shows the winner's name and title. The stage
+## camera is a Phantom Camera rig: a PhantomCameraHost under the Camera3D drives
+## a tweened PhantomCamera3D from a slow orbit shot into a closer push-in shot
+## partway through the show. A / Enter / click / B / Esc skips it; it closes by
+## itself after the clip show and emits finished(skipped).
 
 signal finished(skipped: bool)
 
@@ -17,11 +19,21 @@ const SKIP_GRACE := 0.2
 const CAM_RADIUS := 4.9
 const CAM_HEIGHT := 1.55
 const LOOK_AT := Vector3(0.0, 1.06, 0.0)
+const PUSH_IN_TIME := 2.1
+const PUSH_IN_RADIUS_NEAR := 2.75
+const PUSH_IN_RADIUS_FAR := 3.4
 
 var _root: Control
 var _viewport: SubViewport
 var _stage: Node3D
 var _camera: Camera3D
+var _cam_host: PhantomCameraHost = null
+var _cam_pcams: Array[PhantomCamera3D] = []
+var _orbit_anchor: Node3D = null
+var _push_anchor: Node3D = null
+var _look_anchor: Node3D = null
+var _cam_priority := 100
+var _active_shot := ""
 var _pawn: PlayerPawn
 var _model: KidModel
 var _confetti: CPUParticles3D
@@ -248,6 +260,93 @@ func _build_stage() -> void:
 	_camera.far = 120.0
 	_camera.current = true
 	_stage.add_child(_camera)
+	_build_camera_rig()
+
+
+## Phantom Camera rig for the victory stage: a host under the stage camera and
+## two PhantomCamera3D shots (orbit and push-in) following rig anchors.
+func _build_camera_rig() -> void:
+	if _cam_host != null and is_instance_valid(_cam_host):
+		return
+	var layer := ReplayCameraRig.allocate_host_layer()
+	_cam_host = PhantomCameraHost.new()
+	_cam_host.name = "PhantomCameraHost"
+	_cam_host.host_layers = layer
+	_camera.add_child(_cam_host)
+	_look_anchor = Node3D.new()
+	_look_anchor.name = "CameraLookAnchor"
+	_look_anchor.top_level = true
+	_look_anchor.position = LOOK_AT
+	_stage.add_child(_look_anchor)
+	_orbit_anchor = Node3D.new()
+	_orbit_anchor.name = "OrbitAnchor"
+	_orbit_anchor.top_level = true
+	_stage.add_child(_orbit_anchor)
+	_push_anchor = Node3D.new()
+	_push_anchor.name = "PushInAnchor"
+	_push_anchor.top_level = true
+	_stage.add_child(_push_anchor)
+	_cam_pcams.clear()
+	_cam_pcams.append(_make_stage_pcam("PCam_VictoryOrbit", _orbit_anchor, layer, 1.0, PhantomCameraTween.TransitionType.SINE, 50.0))
+	_cam_pcams.append(_make_stage_pcam("PCam_VictoryPushIn", _push_anchor, layer, 1.15, PhantomCameraTween.TransitionType.CUBIC, 43.0))
+
+
+func _make_stage_pcam(pcam_name: String, anchor: Node3D, layer: int, tween_duration: float, transition: int, fov: float) -> PhantomCamera3D:
+	var pcam := PhantomCamera3D.new()
+	pcam.name = pcam_name
+	pcam.top_level = true
+	pcam.host_layers = layer
+	pcam.follow_mode = PhantomCamera3D.FollowMode.GLUED
+	pcam.follow_target = anchor
+	pcam.look_at_target = _look_anchor
+	pcam.look_at_mode = PhantomCamera3D.LookAtMode.SIMPLE
+	pcam.tween_on_load = false
+	var tw := PhantomCameraTween.new()
+	tw.duration = tween_duration
+	tw.transition = transition as PhantomCameraTween.TransitionType
+	tw.ease = PhantomCameraTween.EaseType.EASE_IN_OUT
+	pcam.tween_resource = tw
+	var res := Camera3DResource.new()
+	res.fov = fov
+	res.near = 0.05
+	res.far = 120.0
+	res.cull_mask = 1048575
+	pcam.camera_3d_resource = res
+	_stage.add_child(pcam)
+	return pcam
+
+
+func _activate_stage_pcam(index: int, snap: bool) -> void:
+	if index < 0 or index >= _cam_pcams.size():
+		return
+	var pcam := _cam_pcams[index]
+	if pcam == null:
+		return
+	if _active_shot == ("wide" if index == 0 else "push_in") and pcam.priority > 0:
+		return
+	var tw := pcam.tween_resource as PhantomCameraTween
+	var want: float = 1.0 if index == 0 else 1.15
+	if tw != null:
+		tw.duration = 0.0 if snap else want
+	_cam_priority += 10
+	pcam.priority = _cam_priority
+	if tw != null:
+		tw.duration = want
+	_active_shot = "wide" if index == 0 else "push_in"
+
+
+## Active Phantom Camera shot name ("wide" or "push_in").
+func active_shot_name() -> String:
+	return _active_shot
+
+
+## The victory stage's PhantomCamera3D nodes (for tests).
+func camera_pcams() -> Array[PhantomCamera3D]:
+	return _cam_pcams.duplicate()
+
+
+func camera_host() -> PhantomCameraHost:
+	return _cam_host
 
 
 ## Start the show. meta: {name, color_index, team, title, subtitle, clip}.
@@ -291,6 +390,8 @@ func start(meta: Dictionary) -> void:
 	if _confetti != null:
 		_confetti.restart()
 		_confetti.emitting = true
+	_active_shot = ""
+	_activate_stage_pcam(0, true)
 	_update_camera()
 	UiModal.push(_root)
 	if _skip_button != null:
@@ -298,13 +399,18 @@ func start(meta: Dictionary) -> void:
 
 
 func _update_camera() -> void:
-	if _camera == null:
+	if _camera == null or _orbit_anchor == null or _push_anchor == null or _look_anchor == null:
 		return
 	var t := clampf(_elapsed / DURATION, 0.0, 1.0)
 	var angle := lerpf(-0.42, 0.42, t)
-	var pos := Vector3(sin(angle) * CAM_RADIUS, CAM_HEIGHT + 0.12 * sin(_elapsed * 0.9), -cos(angle) * CAM_RADIUS)
-	_camera.position = pos
-	_camera.look_at(LOOK_AT, Vector3.UP)
+	_orbit_anchor.global_position = Vector3(sin(angle) * CAM_RADIUS, CAM_HEIGHT + 0.12 * sin(_elapsed * 0.9), -cos(angle) * CAM_RADIUS)
+	var push_t := clampf((_elapsed - PUSH_IN_TIME) / maxf(0.01, DURATION - PUSH_IN_TIME), 0.0, 1.0)
+	var push_radius := lerpf(PUSH_IN_RADIUS_FAR, PUSH_IN_RADIUS_NEAR, push_t)
+	var push_angle := angle * 0.55 + 0.16
+	_push_anchor.global_position = Vector3(sin(push_angle) * push_radius, 1.32 + 0.05 * sin(_elapsed * 1.1), -cos(push_angle) * push_radius)
+	_look_anchor.global_position = LOOK_AT + Vector3(0.0, 0.06, 0.0)
+	if _elapsed >= PUSH_IN_TIME and _active_shot != "push_in":
+		_activate_stage_pcam(1, false)
 
 
 func _process(delta: float) -> void:

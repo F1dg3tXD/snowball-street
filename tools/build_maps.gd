@@ -89,10 +89,19 @@ func _own(root: Node, node: Node) -> Node:
 	return node
 
 
-## Give `root` ownership of a plain prop tree (no instanced scenes inside).
+## Give `root` ownership of a prop tree. A node that is the root of an
+## instanced scene (a Blender GLB prop, `scene_file_path != ""`) gets owned so
+## the scene is saved as an instance, but its subtree is left alone: the GLB's
+## own children belong to the GLB scene, and owning them here saved duplicate
+## child overrides into the map that clashed with the nested scene on load.
 func _own_tree(root: Node, node: Node) -> void:
 	node.owner = root
+	if node.scene_file_path != "":
+		return
 	for child: Node in node.get_children():
+		if child.owner != null and child.owner != root:
+			# Already owned by an instanced sub-scene (never take it over).
+			continue
 		_own_tree(root, child)
 
 

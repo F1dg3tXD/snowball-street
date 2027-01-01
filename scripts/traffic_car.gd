@@ -199,9 +199,7 @@ func _build_model() -> void:
 	if _built:
 		return
 	_built = true
-	var body_color: Color = CAR_COLORS[variant % CAR_COLORS.size()]
-	var glass := Color("9fd8ff")
-	var tire := Color("1f2937")
+	var body_color: Color = CAR_COLORS[variant % CAR_COLORS.size()] as Color
 
 	var shape := BoxShape3D.new()
 	shape.size = Vector3(HALF_EXTENTS.x * 2.0, TOP_Y, HALF_EXTENTS.z * 2.0 - 0.06)
@@ -214,16 +212,13 @@ func _build_model() -> void:
 	var visual := Node3D.new()
 	visual.name = "Visual"
 	add_child(visual)
-	GameVisuals.box(visual, Vector3(1.72, 0.34, 3.34), Vector3(0.0, 0.36, 0.0), Color("33415c"), Vector3.ZERO, "Chassis")
-	GameVisuals.box(visual, Vector3(1.82, 0.58, 3.40), Vector3(0.0, 0.68, 0.0), body_color, Vector3.ZERO, "CarBody")
-	GameVisuals.box(visual, Vector3(1.54, 0.56, 1.70), Vector3(0.0, 1.16, -0.10), body_color.darkened(0.08), Vector3.ZERO, "Cabin")
-	GameVisuals.box(visual, Vector3(1.40, 0.40, 0.08), Vector3(0.0, 1.18, -0.97), glass, Vector3.ZERO, "Windshield")
-	GameVisuals.box(visual, Vector3(1.40, 0.40, 0.08), Vector3(0.0, 1.18, 0.77), glass, Vector3.ZERO, "RearWindow")
-	GameVisuals.box(visual, Vector3(0.06, 0.36, 1.20), Vector3(0.79, 1.19, -0.10), glass, Vector3.ZERO, "SideWindowR")
-	GameVisuals.box(visual, Vector3(0.06, 0.36, 1.20), Vector3(-0.79, 1.19, -0.10), glass, Vector3.ZERO, "SideWindowL")
-	GameVisuals.box(visual, Vector3(1.42, 0.12, 1.54), Vector3(0.0, 1.50, -0.10), SNOW_COLOR, Vector3.ZERO, "RoofSnow")
-	GameVisuals.box(visual, Vector3(1.56, 0.08, 0.78), Vector3(0.0, 1.01, -1.24), SNOW_COLOR, Vector3.ZERO, "HoodSnow")
-	GameVisuals.sphere(visual, 0.16, Vector3(0.55, 0.99, -1.46), SNOW_COLOR, Vector3(1.5, 0.32, 1.1), "HoodSnowLump")
+	# Full 3D Blender car body (roof snow top at 1.56 m) recoloured per variant.
+	var body := StreetPropLibrary.spawn(visual, "town_car_body", Vector3.ZERO, 0.0)
+	if body != null:
+		body.name = "CarModel"
+		StreetPropLibrary.override_surface(body, "CarPaint", GameVisuals.mat(body_color, 0.35))
+	# Four Blender wheels on spinning pivots at the axle positions.
+	var wheel_scene := StreetPropLibrary.scene("town_car_wheel")
 	for wheel_i in 4:
 		var wx := 0.93 if wheel_i % 2 == 0 else -0.93
 		var wz := -1.12 if wheel_i < 2 else 1.12
@@ -231,10 +226,8 @@ func _build_model() -> void:
 		pivot.name = "WheelPivot%d" % wheel_i
 		pivot.position = Vector3(wx, WHEEL_RADIUS, wz)
 		visual.add_child(pivot)
-		GameVisuals.cylinder(pivot, WHEEL_RADIUS, WHEEL_RADIUS, 0.24, Vector3.ZERO, tire, Vector3(0.0, 0.0, 90.0), "Wheel")
+		if wheel_scene != null:
+			var wheel := wheel_scene.instantiate() as Node3D
+			wheel.name = "Wheel"
+			pivot.add_child(wheel)
 		_wheel_pivots.append(pivot)
-	var head_material := GameVisuals.mat(Color("fff3b0"), 0.4, 0.7)
-	for side: float in [-1.0, 1.0]:
-		var head := GameVisuals.sphere(visual, 0.10, Vector3(side * 0.58, 0.72, -1.70), Color("fff3b0"), Vector3(1.0, 0.9, 0.5), "Headlight")
-		head.material_override = head_material
-		GameVisuals.box(visual, Vector3(0.34, 0.12, 0.06), Vector3(side * 0.55, 0.72, 1.71), Color("ff5d73"), Vector3.ZERO, "Taillight")

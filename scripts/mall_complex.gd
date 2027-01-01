@@ -12,17 +12,25 @@ extends Node3D
 ## rooms. MallComplex can be placed anywhere/rotated in the neighborhood; all
 ## public positions are returned in world space.
 
+## Minimum floor count (kept as FLOOR_COUNT for old callers). Each seeded
+## mall rolls its own floor count between MIN_FLOORS and MAX_FLOORS: see
+## floor_count().
 const FLOOR_COUNT := 3
+const MIN_FLOORS := 3
+const MAX_FLOORS := 10
 const FLOOR_HEIGHT := 6.0
 const COMBAT_CELL_COUNT := 4
 const GRID_X := 8
-const GRID_Y := 3
+const GRID_Y := 10
 const GRID_Z := 10
-const VOXEL := Vector3(12.0, 6.0, 12.5)
+## Square footprint in XZ so a 90-degree rotated room fills the same cell
+## block as an unrotated one (with a 12.5 m Z cell a rotated room hung up to
+## 1.5 m over its neighbours and past the mall shell).
+const VOXEL := Vector3(12.0, 6.0, 12.0)
 const HALF_W := 48.0
-const BACK_Z := -62.5
-const FRONT_Z := 62.5
-const CONTAINER_Y := 9.0
+const BACK_Z := -60.0
+const FRONT_Z := 60.0
+const CONTAINER_Y := float(GRID_Y) * 3.0
 const ELEVATOR_SHAFT_HALF := Vector2(2.4, 2.5)
 const ELEVATOR_SPEED := 2.6
 # The top-down camera sits 16.5 m up and 11 m back, so the floor 2 slab
@@ -31,38 +39,92 @@ const ELEVATOR_SPEED := 2.6
 const CUTOUT_RADIUS := 10.0
 const CUTOUT_HEIGHT := 1.2
 const CUTOUT_SHADER_PATH := "res://shaders/mall_cutout.gdshader"
-const DECO_NAMES: Array[String] = [
-	"TOYS", "BOOKS", "COFFEE", "GAMES", "BAKERY", "FASHION",
-	"SPORTS", "ELECTRONICS", "CARDS", "CANDLES", "SHOES", "HATS",
-	"JEWELRY", "CANDY", "MUSIC", "PIZZA", "PHOTOS", "TEA",
-	"SKI SHOP", "SNOW GLOBES", "STATIONERY", "SCARVES", "PETS", "FLOWERS",
+## Two-word shop names are rolled from these adjective and noun pools with the
+## seeded RNG, so every mall gets unique names like "FROSTY LANTERN".
+const SHOP_ADJECTIVES: Array[String] = [
+	"MERRY", "FROSTY", "GOLDEN", "SILVER", "IVORY", "MIDNIGHT", "POLAR", "SNOWY",
+	"COZY", "ROYAL", "VELVET", "CRIMSON", "AMBER", "GILDED", "LUNAR", "STARLIT",
+	"JOLLY", "HUMBLE", "NOBLE", "RUSTIC", "URBAN", "WILD", "HAPPY", "LUCKY",
+	"BOLD", "QUIET", "BRIGHT", "DAPPER", "SLEEK", "VINTAGE", "MODERN", "ARCTIC",
+	"ALPINE", "MAPLE", "CEDAR", "WILLOW", "HARBOR", "SUMMIT", "MEADOW", "FIRELIT",
+	"CRYSTAL", "PEPPERMINT", "TWINKLING", "TINSEL",
 ]
-## Themed stores for the four combat shop cells (name, facade wall, awning
-## accent, trim/glow colour and merchandise kind used by the room prefab).
-## Blender sign mesh for every storefront bay name (see DECO_NAMES).
-const STORE_SIGN_IDS := {
-	"TOYS": "bay_toys", "BOOKS": "bay_books", "COFFEE": "bay_coffee",
-	"GAMES": "bay_games", "BAKERY": "bay_bakery", "FASHION": "bay_fashion",
-	"SPORTS": "bay_sports", "ELECTRONICS": "bay_electronics", "CARDS": "bay_cards",
-	"CANDLES": "bay_candles", "SHOES": "bay_shoes", "HATS": "bay_hats",
-	"JEWELRY": "bay_jewelry", "CANDY": "bay_candy", "MUSIC": "bay_music",
-	"PIZZA": "bay_pizza", "PHOTOS": "bay_photos", "TEA": "bay_tea",
-	"SKI SHOP": "bay_ski", "SNOW GLOBES": "bay_snowglobes",
-	"STATIONERY": "bay_stationery", "SCARVES": "bay_scarves",
-	"PETS": "bay_pets", "FLOWERS": "bay_flowers",
+const SHOP_NOUNS: Array[String] = [
+	"LANTERN", "ACORN", "SPARROW", "FOX", "REINDEER", "PINE", "MAPLE", "BIRCH",
+	"COMPASS", "ANCHOR", "KETTLE", "TEAPOT", "THIMBLE", "BARREL", "WAGON", "SLEIGH",
+	"BELL", "STAR", "MOON", "EMBER", "CINDER", "FROST", "HAVEN", "HOLLOW",
+	"CORNER", "MARKET", "EMPORIUM", "ATELIER", "GALLERY", "BAZAAR", "BOUTIQUE", "TRADING",
+	"GOODS", "FINERY", "THREADS", "WARES", "CRAFTS", "CURIOS", "RELICS", "POCKET",
+	"PARCEL", "PICNIC", "HONEY", "CIDER", "SYRUP", "SAFFRON", "CLOVER", "TUNDRA",
+	"GLACIER", "AURORA", "SOLSTICE", "POST",
+]
+## Noun pools for the four combat shop cells, per store theme kind, so the
+## rolled two-word name still tells the player what the shop sells.
+const THEME_NOUNS := {
+	"toys": ["TOYS", "TEDDY", "TOYBOX", "PUZZLES", "DOLLS", "TRAINS", "ROBOTS", "KITES"],
+	"bakery": ["BAKERY", "BREAD", "CAKES", "PASTRY", "DONUTS", "COOKIES", "PIES", "BUNS"],
+	"books": ["BOOKS", "STORIES", "PAGES", "NOVELS", "COMICS", "TALES", "POEMS"],
+	"gifts": ["GIFTS", "TREASURES", "KEEPSAKES", "CURIOS", "SOUVENIRS", "TRINKETS"],
+	"sports": ["SPORTS", "SKATES", "SKIS", "SLEDS", "GEAR", "RUNNERS"],
+	"sweets": ["SWEETS", "CANDY", "CHOCOLATES", "TAFFY", "CARAMELS", "TRUFFLES", "LOLLIES"],
+	"coffee": ["COFFEE", "COCOA", "ROASTERS", "BEANS", "BREWS", "TEAS"],
+	"food": ["KITCHEN", "GRILL", "PIZZA", "NOODLES", "TACOS", "DINER"],
+	"arcade": ["ARCADE", "GAMES", "TOKENS", "PIXELS", "QUESTS", "PLAYERS"],
+	"winter": ["WOOLENS", "SCARVES", "MITTENS", "PARKAS", "SWEATERS", "BOOTS"],
 }
+## Themed stores for the four combat shop cells (facade wall, awning accent,
+## trim/glow colour and merchandise kind used by the room prefab).
 const STORE_THEMES: Array[Dictionary] = [
-	{"name": "TOY SHOP", "kind": "toys", "wall": Color("7fb3ff"), "accent": Color("e63946"), "trim": Color("ffd166")},
-	{"name": "BAKERY", "kind": "bakery", "wall": Color("f6d7a7"), "accent": Color("c97b3c"), "trim": Color("ffe6b0")},
-	{"name": "BOOK SHOP", "kind": "books", "wall": Color("b7d3c4"), "accent": Color("2a6f6b"), "trim": Color("d9f2e6")},
-	{"name": "GIFT SHOP", "kind": "gifts", "wall": Color("e8b7c8"), "accent": Color("b5175a"), "trim": Color("ffd9e6")},
-	{"name": "SPORTS DEPOT", "kind": "sports", "wall": Color("a9c8e8"), "accent": Color("1d4ed8"), "trim": Color("bfe3ff")},
-	{"name": "SWEET SHOP", "kind": "sweets", "wall": Color("f3c1dc"), "accent": Color("e0568c"), "trim": Color("fff0b8")},
-	{"name": "COCOA CORNER", "kind": "coffee", "wall": Color("d9b99b"), "accent": Color("7c4a2d"), "trim": Color("ffe0b2")},
-	{"name": "FOOD COURT", "kind": "food", "wall": Color("f2c99a"), "accent": Color("d1495b"), "trim": Color("fff1c2")},
-	{"name": "GAME ARCADE", "kind": "arcade", "wall": Color("b8a8ee"), "accent": Color("5b21b6"), "trim": Color("b9f3ff")},
-	{"name": "WINTER WEAR", "kind": "winter", "wall": Color("a9c7e6"), "accent": Color("1d4ed8"), "trim": Color("e0f2fe")},
+	{"kind": "toys", "wall": Color("7fb3ff"), "accent": Color("e63946"), "trim": Color("ffd166")},
+	{"kind": "bakery", "wall": Color("f6d7a7"), "accent": Color("c97b3c"), "trim": Color("ffe6b0")},
+	{"kind": "books", "wall": Color("b7d3c4"), "accent": Color("2a6f6b"), "trim": Color("d9f2e6")},
+	{"kind": "gifts", "wall": Color("e8b7c8"), "accent": Color("b5175a"), "trim": Color("ffd9e6")},
+	{"kind": "sports", "wall": Color("a9c8e8"), "accent": Color("1d4ed8"), "trim": Color("bfe3ff")},
+	{"kind": "sweets", "wall": Color("f3c1dc"), "accent": Color("e0568c"), "trim": Color("fff0b8")},
+	{"kind": "coffee", "wall": Color("d9b99b"), "accent": Color("7c4a2d"), "trim": Color("ffe0b2")},
+	{"kind": "food", "wall": Color("f2c99a"), "accent": Color("d1495b"), "trim": Color("fff1c2")},
+	{"kind": "arcade", "wall": Color("b8a8ee"), "accent": Color("5b21b6"), "trim": Color("b9f3ff")},
+	{"kind": "winter", "wall": Color("a9c7e6"), "accent": Color("1d4ed8"), "trim": Color("e0f2fe")},
 ]
+## Storefront bays that line the walls of the open floors: two 5.6 m bays per
+## wall cell, in contiguous rows along the same wall.
+const STOREFRONT_BAYS_PER_CELL := 2
+const STOREFRONT_CELLS_PER_FLOOR := 7
+const STOREFRONT_H := 4.2
+## Interior store grid: each 12 m wall edge tiles into 4 modules of 2.8 m
+## (with a 0.4 m pier at both ends), so small stores come in 2.8 m, 5.6 m and
+## 8.4 m cell widths on a regular mall-local grid. Every store has a real
+## interior with walls, colliders and a doorway.
+const STORE_MODULE := 2.8
+const STORE_MODULES_PER_CELL := 4
+const STORE_EDGE_MARGIN := 0.4
+const STORE_CELLS_PER_FLOOR := 10
+const STORE_PATTERNS: Array = [
+	[2, 2], [3, 1], [1, 3], [2, 1, 1], [1, 2, 1], [1, 1, 2], [1, 1, 1, 1],
+]
+## Total store depth from the wall line to the facade front, per module count.
+## Kept under 4.6 m so the 12 m cell centre line (shopper walkway) stays clear.
+const STORE_DEPTHS := {1: 3.8, 2: 4.2, 3: 4.4}
+const STORE_HEIGHT := 4.2
+const STORE_WALL_H := 3.8
+const STORE_WALL_T := 0.22
+const STORE_FACADE_T := 0.28
+const STORE_DOOR_WIDTH := {1: 2.0, 2: 1.8, 3: 1.8}
+const STORE_DOOR_X := {1: 0.0, 2: 1.65, 3: 1.65}
+const STORE_DOOR_H := {1: 2.6, 2: 3.0, 3: 3.0}
+const STORE_KIT_IDS: Array[String] = ["mall_facade_a", "mall_facade_b", "mall_facade_c", "mall_facade_d"]
+const STORE_WALL_PALETTE: Array[Color] = [
+	Color("f3e9d2"), Color("e8d5c4"), Color("cde7df"), Color("f1ddc0"),
+	Color("dccfe8"), Color("f3c9c9"), Color("c9d8f0"), Color("ead9b8"),
+]
+const STORE_FLOOR_PALETTE: Array[Color] = [
+	Color("c9a27a"), Color("a98b6f"), Color("b9c6d6"), Color("d6c4b4"),
+	Color("bfd0c8"), Color("d9b8a8"),
+]
+## Interior prop sets per small store kind: [back-wall props], [side props].
+const STORE_BACK_PROPS: Array[String] = ["shop_shelf", "shop_counter", "shop_display_table", "shop_rack", "shop_fridge", "mall_vending", "mall_arcade", "mall_gift_stack"]
+const STORE_SIDE_PROPS: Array[String] = ["shop_display_table", "shop_rack", "shop_mannequin", "mall_gift_stack", "mall_bin", "shop_shelf", "mall_planter", "mall_stool"]
+const FLOOR_SIGN_COLORS: Array[Color] = [Color("ffd166"), Color("9fd8ff"), Color("f9a8d4")]
 ## Walkable mall shoppers on the open floor cells and in the lobby.
 const LOBBY_SHOPPER_COUNT := 2
 const FLOOR_SHOPPER_COUNTS: Array[int] = [5, 4, 4]
@@ -83,6 +145,7 @@ const MALL_ROOM_PATHS: Array[String] = [
 	"res://scenes/dungeon_rooms/mall_elevator.tscn",
 ]
 const MALL_CORRIDOR_PATH := "res://scenes/dungeon_rooms/mall_corridor.tscn"
+const SHOP_PICKUP_SCRIPT := preload("res://scripts/shop_pickup.gd")
 
 var seed_value := 0
 var _rng := RandomNumberGenerator.new()
@@ -131,20 +194,54 @@ var _elevator_dir := 1
 var _elevator_light: OmniLight3D
 var _elevator_label: Node3D
 var _elev_rails: Array = []
+var _elev_shaft_floors: Array[Node3D] = []
 var _lights: Array[OmniLight3D] = []
 var _cutout_materials: Array[ShaderMaterial] = []
 var _cutout_cache: Dictionary = {}
 var _cutout_center := Vector3.ZERO
 var _cutout_active := false
+## Per floor: small store footprint rects in mall-local XZ (facade line to
+## back wall, including the facade thickness) used to keep walkway tiles,
+## furniture and decor out of store interiors.
+var _floor_count := FLOOR_COUNT
+var _store_rects: Array = [[], [], []]
+## Every generated small store's spec (see _spawn_store).
+var _store_specs: Array[Dictionary] = []
+## Small store door approach rects (mall-local XZ) kept clear of furniture.
+var _store_doors: Array[Dictionary] = []
+## Floor index of each shopper in _shoppers (parallel array).
+var _shopper_floors: Array[int] = []
+## Current culling view: interior shown? which floor? (-1 = none / outside)
+var _view_inside := false
+var _view_floor := -1
 ## Grid cells (gx, floor, gz) occupied by non-corridor rooms; used to keep
 ## walkways, storefronts and shoppers off room floors, stairs and shafts.
 var _occupied_cells: Dictionary = {}
 var _shoppers: Array[MallShopper] = []
 var _shopper_root: Node3D = null
+## Shop names already handed out this build (every name is unique).
+var _used_shop_names: Dictionary = {}
+## Per floor: walkable cells in front of a room door; kept clear of decor.
+var _exit_cells: Array[Dictionary] = []
+## Storefront cells this build: Vector3i(gx, floor, gz) -> wall direction.
+var _bay_cells: Dictionary = {}
+## Hidden collectibles tucked inside some small facade stores. Main sets
+## `shop_pickup_handler` to a Callable(kind, id) -> bool that applies the
+## effect (heart heal / upgrade card) and returns true when consumed.
+signal shop_pickup_collected(kind: String, id: String)
+var shop_pickup_handler: Callable = Callable()
+var _shop_pickups: Array[Node3D] = []
+var _hidden_cards: Array[String] = []
+var _hidden_heart_count := 0
+var _pickup_card_pool: Array[String] = []
 
 
-func build(p_seed: int) -> void:
+func build(p_seed: int, p_floor_count: int = -1) -> void:
 	seed_value = p_seed
+	var count_rng := RandomNumberGenerator.new()
+	count_rng.seed = int(p_seed) ^ 0x464C4F52
+	var rolled := count_rng.randi_range(MIN_FLOORS, MAX_FLOORS)
+	_floor_count = clampi(p_floor_count if p_floor_count > 0 else rolled, MIN_FLOORS, MAX_FLOORS)
 	if _root != null and is_instance_valid(_root):
 		remove_child(_root)
 		_root.queue_free()
@@ -168,6 +265,24 @@ func build(p_seed: int) -> void:
 	_cutout_center = Vector3.ZERO
 	_cutout_active = false
 	_occupied_cells.clear()
+	_used_shop_names.clear()
+	_exit_cells.clear()
+	_bay_cells.clear()
+	_store_rects = []
+	for i in _floor_count:
+		_store_rects.append([])
+	_store_specs.clear()
+	_shop_pickups.clear()
+	_hidden_cards.clear()
+	_hidden_heart_count = 0
+	_pickup_card_pool.clear()
+	for id: String in Upgrades.UPGRADE_IDS:
+		_pickup_card_pool.append(id)
+	_shuffle(_pickup_card_pool)
+	_store_doors.clear()
+	_shopper_floors.clear()
+	_view_inside = false
+	_view_floor = -1
 	_shoppers.clear()
 	if _shopper_root != null and is_instance_valid(_shopper_root):
 		if _shopper_root.get_parent() != null:
@@ -206,7 +321,7 @@ func build(p_seed: int) -> void:
 	_shell_root = Node3D.new()
 	_shell_root.name = "MallShell"
 	_root.add_child(_shell_root)
-	for f in FLOOR_COUNT:
+	for f in _floor_count:
 		var fr := Node3D.new()
 		fr.name = "Floor%d" % f
 		_interior_root.add_child(fr)
@@ -244,7 +359,8 @@ func build(p_seed: int) -> void:
 	_build_roof()
 	_build_elevator_and_gates()
 	_build_facade()
-	_install_cutout_materials()
+	# Upper floors are culled by visibility (update_view), so the old cylinder
+	# cutout shader is no longer installed over the mall meshes.
 	_spawn_shoppers()
 	_compute_signature()
 	update_view([])
@@ -294,17 +410,28 @@ func _place_mall_rooms(instances: Array[DungeonRoom3D], rng: RandomNumberGenerat
 			continue
 		by_kind[kind] = inst
 	var reserved: Array = []
-	for f in GRID_Y:
+	for f in _floor_count:
 		reserved.append({})
+	var top_floor := _floor_count - 1
 	var out: Array[DungeonRoom3D] = []
+	# Elevator first: it is a 1x1 shaft that is open (a floor hole) on every
+	# upper floor, so its cell and its four access neighbours are kept free of
+	# rooms on every floor of the mall.
+	if by_kind.has("elevator"):
+		var elev_inst: DungeonRoom3D = by_kind["elevator"] as DungeonRoom3D
+		var elev_spot := _find_spot(elev_inst, 0, rng, reserved)
+		if not elev_spot.is_empty():
+			out.append(_clone_at(elev_inst, elev_spot, reserved))
+			var epos: Vector3i = elev_spot["pos"] as Vector3i
+			_reserve_shaft_column(Vector2i(epos.x, epos.z), reserved)
 	# Lobby sits at the front centre (grid z=8..9, facing +Z).
 	if by_kind.has("lobby"):
 		var lobby_spot := {"pos": Vector3i(3, 0, 8), "rot": 0}
 		if _spot_valid(by_kind["lobby"], Vector2i(3, 8), 0, 0, reserved):
 			out.append(_clone_at(by_kind["lobby"], lobby_spot, reserved))
-	# Boss room on floor 2, upgrade shop on floor 1.
+	# Boss room on the top floor, upgrade shop on floor 1.
 	var fixed_order: Array = [
-		["boss", 2], ["upgrade", 1], ["stair", 0], ["escalator", 1], ["elevator", 0],
+		["boss", top_floor], ["upgrade", 1],
 	]
 	for entry_v: Variant in fixed_order:
 		var entry := entry_v as Array
@@ -314,21 +441,55 @@ func _place_mall_rooms(instances: Array[DungeonRoom3D], rng: RandomNumberGenerat
 		var spot := _find_spot(by_kind[kind], int(entry[1]), rng, reserved)
 		if not spot.is_empty():
 			out.append(_clone_at(by_kind[kind], spot, reserved))
-	# Four combat shop cells cloned from the shop prefab: floors 0, 0, 1, 2.
+	# A stair/escalator room for every adjacent floor pair: pair 0 uses the
+	# stair prefab, pair 1 the escalator prefab, and pairs 2+ alternate.
+	var pair_kinds: Array[String] = []
+	if _floor_count >= 2:
+		pair_kinds.append("stair")
+	if _floor_count >= 3:
+		pair_kinds.append("escalator")
+	for pair_i in range(2, _floor_count - 1):
+		pair_kinds.append("stair" if pair_i % 2 == 0 else "escalator")
+	for pair_i in pair_kinds.size():
+		var conn_kind: String = pair_kinds[pair_i]
+		if not by_kind.has(conn_kind):
+			continue
+		var c_spot := _find_spot(by_kind[conn_kind], pair_i, rng, reserved)
+		if not c_spot.is_empty():
+			out.append(_clone_at(by_kind[conn_kind], c_spot, reserved))
+	# Four combat shop cells cloned from the shop prefab: floors 0, 0, 1 and
+	# the second-to-top floor (2 on a 3-floor mall, higher on taller malls).
 	var shop_inst: DungeonRoom3D = by_kind.get("shop", null) as DungeonRoom3D
 	if shop_inst != null:
-		var shop_floors: Array[int] = [0, 0, 1, 2]
+		var shop_floors: Array[int] = [0, 0, 1, maxi(2, _floor_count - 2)]
 		for i in shop_floors.size():
 			var s_spot := _find_spot(shop_inst, shop_floors[i], rng, reserved)
 			if not s_spot.is_empty():
 				out.append(_clone_at(shop_inst, s_spot, reserved))
-	if out.size() < 10:
+	# lobby + upgrade + boss + elevator + (floor_count - 1) connectors + 4 shops.
+	var expected_min := _floor_count + 7
+	if out.size() < expected_min:
 		# Layout packing failed; return empty so the generator can retry cleanly.
 		for room: DungeonRoom3D in out:
 			if is_instance_valid(room):
 				room.free()
 		return [] as Array[DungeonRoom3D]
 	return out
+
+
+## Keep the elevator shaft cell and its four grid neighbours free of rooms on
+## every floor, so the shaft holes never land inside a room and every floor
+## keeps a walkable cell beside the elevator.
+func _reserve_shaft_column(origin: Vector2i, reserved: Array) -> void:
+	var cells: Array[Vector2i] = [origin, origin + Vector2i(1, 0), origin + Vector2i(-1, 0), origin + Vector2i(0, 1), origin + Vector2i(0, -1)]
+	for y in _floor_count:
+		if y < 0 or y >= reserved.size():
+			continue
+		var used: Dictionary = reserved[y]
+		for c: Vector2i in cells:
+			if c.x < 0 or c.x >= GRID_X or c.y < 0 or c.y >= GRID_Z:
+				continue
+			used[c] = true
 
 
 func _clone_at(inst: DungeonRoom3D, spot: Dictionary, reserved: Array) -> DungeonRoom3D:
@@ -374,7 +535,7 @@ func _spot_valid(inst: DungeonRoom3D, origin: Vector2i, rot: int, y0: int, reser
 	var fd := d if rot % 2 == 0 else w
 	if origin.x < 0 or origin.y < 0 or origin.x + fw > GRID_X or origin.y + fd > GRID_Z:
 		return false
-	if y0 < 0 or y0 + h > GRID_Y:
+	if y0 < 0 or y0 + h > _floor_count:
 		return false
 	for y in range(y0, y0 + h):
 		var used: Dictionary = reserved[y]
@@ -389,7 +550,7 @@ func _spot_valid(inst: DungeonRoom3D, origin: Vector2i, rot: int, y0: int, reser
 		var rot_exit := _rotate_grid(exit_l, w, d, rot)
 		var exit_cell := Vector2i(origin.x + rot_exit.x, origin.y + rot_exit.y)
 		var exit_floor := y0 + int(door.local_pos.y)
-		if exit_floor < 0 or exit_floor >= GRID_Y:
+		if exit_floor < 0 or exit_floor >= _floor_count:
 			return false
 		if exit_cell.x < 0 or exit_cell.x >= GRID_X or exit_cell.y < 0 or exit_cell.y >= GRID_Z:
 			return false
@@ -418,7 +579,7 @@ func _reserve_spot(inst: DungeonRoom3D, origin: Vector2i, rot: int, y0: int, res
 		var exit_l := Vector2i(int(round(door.local_pos.x + dirv.x)), int(round(door.local_pos.z + dirv.z)))
 		var rot_exit := _rotate_grid(exit_l, w, d, rot)
 		var exit_cell := Vector2i(origin.x + rot_exit.x, origin.y + rot_exit.y)
-		var exit_floor := clampi(y0 + int(door.local_pos.y), 0, GRID_Y - 1)
+		var exit_floor := clampi(y0 + int(door.local_pos.y), 0, _floor_count - 1)
 		(reserved[exit_floor] as Dictionary)[exit_cell] = true
 
 
@@ -462,6 +623,7 @@ func _bind_generated_layout() -> void:
 	for child in _rooms_container.get_children():
 		if child is DungeonRoom3D and str(child.get("room_kind")) != "corridor":
 			core_rooms.append(child)
+	var connector_rooms: Array[Node3D] = []
 	for room_v: Variant in core_rooms:
 		var room := room_v as Node3D
 		var room_kind := str(room.get("room_kind"))
@@ -473,9 +635,13 @@ func _bind_generated_layout() -> void:
 			"boss":
 				_boss_room = room
 			"stair":
-				_stair_room = room
+				if _stair_room == null or _room_floor_index(room) < _room_floor_index(_stair_room):
+					_stair_room = room
+				connector_rooms.append(room)
 			"escalator":
-				_escalator_room = room
+				if _escalator_room == null or _room_floor_index(room) < _room_floor_index(_escalator_room):
+					_escalator_room = room
+				connector_rooms.append(room)
 			"elevator":
 				_elevator_room = room
 		# Rooms that build their own full-cell floor skip the slab visual under
@@ -484,16 +650,19 @@ func _bind_generated_layout() -> void:
 			var vo := _room_cell_origin(room)
 			var vsz := room.get("size_in_voxels") as Vector3i
 			_mark_visual_hole(_room_floor_index(room), vo.x, vo.y, vsz.x, vsz.z)
-	# Elevator position and shaft cell holes on floors 1 and 2.
+	# Elevator position and shaft cell holes on every upper floor.
 	if _elevator_room != null:
 		var etf := _room_tf(_elevator_room)
 		_elev_pos_local = etf * Vector3(0.0, _room_base_y(_elevator_room), 0.0)
 		var eo := _room_cell_origin(_elevator_room)
-		for f in range(1, FLOOR_COUNT):
+		for f in range(1, _floor_count):
 			_mark_hole(f, eo.x, eo.y, 1, 1)
-	# Stair (floor 0 -> 1) and escalator (floor 1 -> 2) holes + ramps.
-	_register_ramp_room(_stair_room, "stair")
-	_register_ramp_room(_escalator_room, "escalator")
+	# One stair/escalator room per adjacent floor pair: holes + ramps.
+	connector_rooms.sort_custom(func(a: Node3D, b: Node3D) -> bool:
+		return _room_floor_index(a) < _room_floor_index(b)
+	)
+	for conn_v: Node3D in connector_rooms:
+		_register_ramp_room(conn_v, str(conn_v.get("room_kind")))
 	# Combat shop cells: sort by floor, then distance from the lobby.
 	var lobby_center := Vector3.ZERO
 	if _lobby_room != null:
@@ -517,12 +686,12 @@ func _bind_generated_layout() -> void:
 	for i in shop_rooms.size():
 		var room3 := shop_rooms[i] as Node3D
 		_cell_rooms.append(room3)
-		var floor_i := clampi(_room_floor_index(room3), 0, FLOOR_COUNT - 1)
+		var floor_i := clampi(_room_floor_index(room3), 0, _floor_count - 1)
 		var tf := _room_tf(room3)
 		var base_y := _room_base_y(room3)
 		var center_local := tf * Vector3(0.0, base_y, 0.0)
 		var theme: Dictionary = themes_pool[i % themes_pool.size()] as Dictionary
-		var cell_name := str(theme["name"])
+		var cell_name := _roll_theme_name(str(theme["kind"]))
 		var sz := room3.get("size_in_voxels") as Vector3i
 		var w := float(sz.x) * VOXEL.x
 		var depth := float(sz.z) * VOXEL.z
@@ -562,7 +731,7 @@ func _bind_generated_layout() -> void:
 		var s_base := _room_base_y(_shop_room)
 		_shop_center_local = stf * Vector3(0.0, s_base, 0.0)
 		_shop_pos_local = stf * Vector3(0.0, s_base, 0.5)
-		_shop_floor = clampi(_room_floor_index(_shop_room), 0, FLOOR_COUNT - 1)
+		_shop_floor = clampi(_room_floor_index(_shop_room), 0, _floor_count - 1)
 		_shop = {"floor": _shop_floor, "center_local": _shop_center_local, "size": Vector2(24.0, 25.0)}
 		_shop_door = _make_door_for_room(_shop_room, "UPGRADE SHOP  •  CLEAR SHOP 1", false)
 	elif _cells.size() > 0:
@@ -572,7 +741,8 @@ func _bind_generated_layout() -> void:
 		var b_base := _room_base_y(_boss_room)
 		_boss_center_local = btf * Vector3(0.0, b_base, 0.0)
 		_boss_door = _make_door_for_room(_boss_room, "THE MALL SANTA  •  CLEAR ALL SHOPS", false)
-		_boss = {"floor": 2, "center_local": _boss_center_local, "size": Vector2(36.0, 37.5), "door": _boss_door}
+		var boss_floor := clampi(_room_floor_index(_boss_room), 0, _floor_count - 1)
+		_boss = {"floor": boss_floor, "center_local": _boss_center_local, "size": Vector2(36.0, 37.5), "door": _boss_door}
 		for side: float in [-1.0, 1.0]:
 			var cover := Cover.new()
 			cover.kind = Cover.Kind.GIFT if side < 0.0 else Cover.Kind.SNOWBANK
@@ -622,7 +792,7 @@ func _register_ramp_room(room: Node3D, kind: String) -> void:
 	var vs := room.get("voxel_scale") as Vector3
 	var half_w := float(sz.x) * vs.x * 0.5
 	var half_d := float(sz.z) * vs.z * 0.5
-	var floor_from := clampi(_room_floor_index(room), 0, FLOOR_COUNT - 2)
+	var floor_from := clampi(_room_floor_index(room), 0, _floor_count - 2)
 	# Ramp runs from the +Z door at the lower floor to the -Z door at the upper
 	# floor. The ends match the stair room's mesh run (0.7 m inside the cell on
 	# each side) so the walkable line meets the flat landing strips with no jump.
@@ -694,7 +864,7 @@ func _build_cell_cover(room: Node3D, index: int, base_y: float, w: float, depth:
 func _build_shell() -> void:
 	var depth := FRONT_Z - BACK_Z
 	var mid_z := (FRONT_Z + BACK_Z) * 0.5
-	var wall_h := FLOOR_COUNT * FLOOR_HEIGHT + 1.0
+	var wall_h := _floor_count * FLOOR_HEIGHT + 1.0
 	var wall_col := Color("d7e3f0")
 	RoomGeometry.wall_box(_shell_root, Vector3(1.0, wall_h, depth + 1.0), Vector3(-HALF_W - 0.5, wall_h * 0.5, mid_z), wall_col, "MallOuterWall")
 	RoomGeometry.wall_box(_shell_root, Vector3(1.0, wall_h, depth + 1.0), Vector3(HALF_W + 0.5, wall_h * 0.5, mid_z), wall_col, "MallOuterWall")
@@ -709,21 +879,28 @@ func _build_shell() -> void:
 
 func _build_facade() -> void:
 	var fz := FRONT_Z + 1.05
+	var facade_top := float(_floor_count) * FLOOR_HEIGHT
+	var pillar_h := facade_top - 3.0
+	var pillar_cy := pillar_h * 0.5
+	var pillar_snow_y := facade_top - 2.75
 	for side: float in [-1.0, 1.0]:
-		RoomGeometry.wall_box(_shell_root, Vector3(1.3, 15.0, 1.8), Vector3(side * 4.6, 7.5, fz), Color("f1e3d3"), "MallPillar")
-		GameVisuals.box(_shell_root, Vector3(1.1, 0.5, 2.2), Vector3(side * 4.6, 15.25, fz), Color("f6fbff"), Vector3.ZERO, "MallPillarSnow")
-	for floor_i in FLOOR_COUNT:
+		RoomGeometry.wall_box(_shell_root, Vector3(1.3, pillar_h, 1.8), Vector3(side * 4.6, pillar_cy, fz), Color("f1e3d3"), "MallPillar")
+		GameVisuals.box(_shell_root, Vector3(1.1, 0.5, 2.2), Vector3(side * 4.6, pillar_snow_y, fz), Color("f6fbff"), Vector3.ZERO, "MallPillarSnow")
+	for floor_i in _floor_count:
 		var wy := 4.9 + float(floor_i) * FLOOR_HEIGHT
 		for side: float in [-1.0, 1.0]:
 			GameVisuals.box(_shell_root, Vector3(12.0, 2.0, 0.2), Vector3(side * 14.0, wy, fz), Color("9fd8ff"), Vector3.ZERO, "MallWindow")
 		GameVisuals.box(_shell_root, Vector3(HALF_W * 2.0 - 2.0, 0.3, 0.4), Vector3(0.0, wy + 1.45, fz), Color("a4161a"), Vector3.ZERO, "MallFacadeTrim")
-	var facade_sign := EnvSign.make(_shell_root, "snowball_mall", Vector3(0.0, 16.2, fz + 0.2), 0.0, 1.2, Color("ffd166"), true)
+	var facade_sign := EnvSign.make(_shell_root, "snowball_mall", Vector3(0.0, facade_top - 1.8, fz + 0.2), 0.0, 1.2, Color("ffd166"), true)
 	if facade_sign != null:
 		facade_sign.name = "MallFacadeSign"
+	var sub_sign := EnvSign.make_text(_shell_root, "MallSubSign", "%d FLOORS OF SHOPS" % _floor_count, Vector3(0.0, facade_top - 3.1, fz + 0.22), 0.0, 0.5, Color("9fd8ff"), true)
+	if sub_sign != null:
+		sub_sign.name = "MallSubSign"
 
 
 func _build_floor_slabs() -> void:
-	for f in FLOOR_COUNT:
+	for f in _floor_count:
 		var fr := _floor_roots[f]
 		var fy := floor_y_local(f)
 		var floor_color: Color = FLOOR_PALETTE[_rng.randi() % FLOOR_PALETTE.size()]
@@ -799,14 +976,14 @@ func _build_roof() -> void:
 	box.size = Vector3(HALF_W * 2.0 + 2.0, 0.9, depth + 2.4)
 	box.material = GameVisuals.mat(Color("a4161a"))
 	_roof.mesh = box
-	_roof.position = Vector3(0.0, FLOOR_COUNT * FLOOR_HEIGHT + 0.45, mid_z)
+	_roof.position = Vector3(0.0, _floor_count * FLOOR_HEIGHT + 0.45, mid_z)
 	_shell_root.add_child(_roof)
-	_roof_snow = GameVisuals.box(_shell_root, Vector3(HALF_W * 2.0 - 2.0, 0.12, depth - 2.0), Vector3(0.0, FLOOR_COUNT * FLOOR_HEIGHT + 0.96, mid_z), Color("f6fbff"))
+	_roof_snow = GameVisuals.box(_shell_root, Vector3(HALF_W * 2.0 - 2.0, 0.12, depth - 2.0), Vector3(0.0, _floor_count * FLOOR_HEIGHT + 0.96, mid_z), Color("f6fbff"))
 	_roof_snow.name = "MallRoofSnow"
 
 
 func floor_y_local(floor_index: int) -> float:
-	return clampf(float(floor_index), 0.0, float(FLOOR_COUNT - 1)) * FLOOR_HEIGHT
+	return clampf(float(floor_index), 0.0, float(_floor_count - 1)) * FLOOR_HEIGHT
 
 
 # -- Elevator + safety rails ----------------------------------------------------
@@ -816,15 +993,26 @@ func _build_elevator_and_gates() -> void:
 		return
 	var pos := _elev_pos_local
 	_connectors.append({
-		"kind": "elevator", "floor_from": 0, "floor_to": 2,
-		"pos": pos, "bottom": pos, "top": pos + Vector3(0.0, floor_y_local(2), 0.0),
+		"kind": "elevator", "floor_from": 0, "floor_to": _floor_count - 1,
+		"pos": pos, "bottom": pos, "top": pos + Vector3(0.0, floor_y_local(_floor_count - 1), 0.0),
 		"width": ELEVATOR_SHAFT_HALF.x * 2.0,
 	})
-	# Shaft corner posts and top cap.
-	for sx: float in [-1.0, 1.0]:
-		for sz: float in [-1.0, 1.0]:
-			GameVisuals.box(_connector_root, Vector3(0.26, FLOOR_COUNT * FLOOR_HEIGHT + 0.6, 0.26), pos + Vector3(sx * (ELEVATOR_SHAFT_HALF.x + 0.15), (FLOOR_COUNT * FLOOR_HEIGHT + 0.6) * 0.5, sz * (ELEVATOR_SHAFT_HALF.y + 0.15)), Color("334155"), Vector3.ZERO, "ElevatorShaftPost")
-	GameVisuals.box(_connector_root, Vector3(ELEVATOR_SHAFT_HALF.x * 2.0 + 0.8, 0.25, ELEVATOR_SHAFT_HALF.y * 2.0 + 0.8), pos + Vector3(0.0, FLOOR_COUNT * FLOOR_HEIGHT + 0.7, 0.0), Color("1e293b"), Vector3.ZERO, "ElevatorShaftTop")
+	# Shaft corner posts: one segment node per floor, so the culled interior
+	# only shows the shaft of the current floor; the top cap sits on the top
+	# floor's segment.
+	_elev_shaft_floors.clear()
+	for f in _floor_count:
+		var seg := Node3D.new()
+		seg.name = "ElevatorShaft%d" % f
+		_connector_root.add_child(seg)
+		_elev_shaft_floors.append(seg)
+		var seg_fy := floor_y_local(f)
+		var seg_h := FLOOR_HEIGHT + 0.6
+		for sx: float in [-1.0, 1.0]:
+			for sz: float in [-1.0, 1.0]:
+				GameVisuals.box(seg, Vector3(0.26, seg_h, 0.26), pos + Vector3(sx * (ELEVATOR_SHAFT_HALF.x + 0.15), seg_fy + seg_h * 0.5, sz * (ELEVATOR_SHAFT_HALF.y + 0.15)), Color("334155"), Vector3.ZERO, "ElevatorShaftPost")
+		if f == _floor_count - 1:
+			GameVisuals.box(seg, Vector3(ELEVATOR_SHAFT_HALF.x * 2.0 + 0.8, 0.25, ELEVATOR_SHAFT_HALF.y * 2.0 + 0.8), pos + Vector3(0.0, float(_floor_count) * FLOOR_HEIGHT + 0.7, 0.0), Color("1e293b"), Vector3.ZERO, "ElevatorShaftTop")
 	# Rideable moving platform (AnimatableBody3D with box collider).
 	_elevator_plat = AnimatableBody3D.new()
 	_elevator_plat.name = "ElevatorPlatform"
@@ -859,7 +1047,7 @@ func _build_elevator_and_gates() -> void:
 	# Safety rails around the shaft opening on every floor; they open when the
 	# car is stopped at that floor so players can step on and off.
 	_elev_rails.clear()
-	for f in FLOOR_COUNT:
+	for f in _floor_count:
 		var rail_root := Node3D.new()
 		rail_root.name = "ElevatorRails%d" % f
 		_connector_root.add_child(rail_root)
@@ -882,7 +1070,9 @@ func _update_elevator_rails() -> void:
 		var entry := _elev_rails[f] as Dictionary
 		var root := entry["root"] as Node3D
 		var open := not _elevator_moving and absf(_elevator_y - floor_y_local(f)) <= 0.2
-		root.visible = not open
+		# When the interior is culled to one floor, only that floor's rail
+		# shows; outside view (or build time) keeps the open/closed state.
+		root.visible = not open and (not _view_inside or f == _view_floor)
 		for body_v: Variant in entry["bodies"] as Array:
 			var body := body_v as StaticBody3D
 			if body != null:
@@ -892,9 +1082,21 @@ func _update_elevator_rails() -> void:
 						(child as CollisionShape3D).set_deferred("disabled", open)
 
 
+## Show only the current floor's elevator shaft segment, light and sign while
+## the interior is culled to one floor; the exterior view keeps them all.
+func _update_elevator_shaft_view() -> void:
+	for f in _elev_shaft_floors.size():
+		var seg := _elev_shaft_floors[f] as Node3D
+		if seg != null and is_instance_valid(seg):
+			seg.visible = not _view_inside or f == _view_floor
+	for node: Node3D in [_elevator_light, _elevator_label]:
+		if node != null and is_instance_valid(node):
+			node.visible = not _view_inside or _view_floor == 0
+
+
 func _update_elevator_label() -> void:
-	# The elevator sign is a fixed Blender mesh; its glow light pulses while the
-	# car moves so riders can see it from the atrium.
+	# The elevator sign is flat 3D text; its glow light pulses while the car
+	# moves so riders can see it from the atrium.
 	if _elevator_label == null or not is_instance_valid(_elevator_label):
 		return
 	var glow := _elevator_label.get_node_or_null("SignGlow") as OmniLight3D
@@ -916,13 +1118,13 @@ func _elevator_start_next() -> void:
 	# A rider on board: stop at the next floor in the travel direction, and
 	# reverse at the top/bottom so every floor can be reached from any floor.
 	var next_i := _elevator_index + _elevator_dir
-	if next_i >= FLOOR_COUNT:
+	if next_i >= _floor_count:
 		_elevator_dir = -1
 		next_i = _elevator_index + _elevator_dir
 	elif next_i < 0:
 		_elevator_dir = 1
 		next_i = _elevator_index + _elevator_dir
-	_elevator_index = clampi(next_i, 0, FLOOR_COUNT - 1)
+	_elevator_index = clampi(next_i, 0, _floor_count - 1)
 	_elevator_target = floor_y_local(_elevator_index)
 	_elevator_moving = true
 	_elevator_wait = 0.0
@@ -970,7 +1172,7 @@ func _physics_process(delta: float) -> void:
 				break
 			continue
 		if dx <= VOXEL.x * 0.5 - 0.4 and dz <= VOXEL.z * 0.5 - 0.4:
-			for fi in FLOOR_COUNT:
+			for fi in _floor_count:
 				var fy := floor_y_local(fi)
 				if absf(lp.y - fy) <= 1.0 and absf(_elevator_y - fy) > 0.7:
 					_elevator_index = fi
@@ -1027,7 +1229,7 @@ func _collect_occupied_cells() -> void:
 ## True for an open, walkable floor cell on `f` (slab visual present, no room
 ## footprint, no floor hole). Corridors and open atrium cells count as walkway.
 func _cell_is_walkable(f: int, gx: int, gz: int) -> bool:
-	if f < 0 or f >= FLOOR_COUNT or gx < 0 or gx >= GRID_X or gz < 0 or gz >= GRID_Z:
+	if f < 0 or f >= _floor_count or gx < 0 or gx >= GRID_X or gz < 0 or gz >= GRID_Z:
 		return false
 	if bool(_floor_holes[f][gz * GRID_X + gx]) or bool(_floor_visual_holes[f][gz * GRID_X + gx]):
 		return false
@@ -1124,30 +1326,85 @@ func _floor_walk_loop(f: int, rng: RandomNumberGenerator) -> Array[Vector3]:
 	return pts
 
 
-## Light tiled walkway on every open floor cell with a red carpet runner down
-## the middle of multi-cell runs. Sits just above the slab visual (never
-## coplanar with floor tops) and is converted to the cutout shader later.
+## Subtract an axis-aligned rect from another rect. Returns 0..4 remaining
+## rects (mall-local XZ, Rect2.position.y is the Z coordinate).
+static func _rect_subtract(rect: Rect2, cut: Rect2) -> Array[Rect2]:
+	var out: Array[Rect2] = []
+	if not rect.intersects(cut):
+		out.append(rect)
+		return out
+	var x0 := rect.position.x
+	var x1 := rect.end.x
+	var z0 := rect.position.y
+	var z1 := rect.end.y
+	var cx0 := clampf(cut.position.x, x0, x1)
+	var cx1 := clampf(cut.end.x, x0, x1)
+	var cz0 := clampf(cut.position.y, z0, z1)
+	var cz1 := clampf(cut.end.y, z0, z1)
+	if cz0 - z0 > 0.02:
+		out.append(Rect2(x0, z0, x1 - x0, cz0 - z0))
+	if z1 - cz1 > 0.02:
+		out.append(Rect2(x0, cz1, x1 - x0, z1 - cz1))
+	if cx0 - x0 > 0.02:
+		out.append(Rect2(x0, cz0, cx0 - x0, cz1 - cz0))
+	if x1 - cx1 > 0.02:
+		out.append(Rect2(cx1, cz0, x1 - cx1, cz1 - cz0))
+	return out
+
+
+## Mall-local XZ cells of a walkable cell with the small store footprints on
+## floor `f` carved out, so walkway tiles never run under a store interior.
+func _cell_free_rects(f: int, gx: int, gz: int) -> Array[Rect2]:
+	var cell := Rect2(float(gx) * VOXEL.x - HALF_W, BACK_Z + float(gz) * VOXEL.z, VOXEL.x, VOXEL.z)
+	var rects: Array[Rect2] = [cell]
+	for rect_v: Variant in _store_rects[f] as Array:
+		var sr := (rect_v as Rect2).grow(0.06)
+		var next: Array[Rect2] = []
+		for r: Rect2 in rects:
+			for piece: Rect2 in _rect_subtract(r, sr):
+				next.append(piece)
+		rects = next
+		if rects.is_empty():
+			break
+	return rects
+
+
+## Polished walkway tiles in every open cell, carved around the small store
+## interiors, plus a diamond medallion at every walkable cell centre. Sits
+## just above the slab visual (never coplanar with floor tops, 2 mm above the
+## store floors and clear of store footprints).
 func _build_walkway_visuals() -> void:
-	for f in FLOOR_COUNT:
+	for f in _floor_count:
 		var fr := _floor_roots[f]
 		var fy := floor_y_local(f)
-		var tile_col := Color("f4ecdf") if f % 2 == 0 else Color("eaf0f8")
+		var tile_palette: Array = [Color("c2ae96"), Color("b3c1d2"), Color("9a8da4")]
+		var inlay_palette: Array = [Color("a9926c"), Color("8fa3b9"), Color("817591")]
+		var tile_col: Color = tile_palette[f % tile_palette.size()] as Color
+		var inlay_col: Color = inlay_palette[f % inlay_palette.size()] as Color
 		var tile_top := fy + 0.041
 		for gz in GRID_Z:
-			var gx := 0
-			while gx < GRID_X:
+			for gx in GRID_X:
 				if not _cell_is_walkable(f, gx, gz):
-					gx += 1
 					continue
-				var run_start := gx
-				while gx < GRID_X and _cell_is_walkable(f, gx, gz):
-					gx += 1
-				var run_len := gx - run_start
-				var cx := float(run_start) * VOXEL.x - HALF_W + float(run_len) * VOXEL.x * 0.5
-				var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
-				GameVisuals.box(fr, Vector3(float(run_len) * VOXEL.x, 0.012, VOXEL.z), Vector3(cx, tile_top + 0.006, cz), tile_col, Vector3.ZERO, "MallWalkwayTile")
-				if run_len >= 2:
-					GameVisuals.box(fr, Vector3(float(run_len) * VOXEL.x - 1.0, 0.01, 2.6), Vector3(cx, tile_top + 0.012 + 0.005, cz), Color("9b2335"), Vector3.ZERO, "MallWalkwayRunner")
+				var band_col := tile_col if gz % 2 == 0 else tile_col.darkened(0.06)
+				for rect_v: Variant in _cell_free_rects(f, gx, gz):
+					var free := rect_v as Rect2
+					if free.size.x < 0.35 or free.size.y < 0.35:
+						continue
+					var center := free.get_center()
+					var tile := GameVisuals.box(fr, Vector3(free.size.x, 0.012, free.size.y), Vector3(center.x, tile_top + 0.006, center.y), band_col, Vector3.ZERO, "MallWalkwayTile")
+					tile.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					if free.size.x > 2.6:
+						for side: float in [-1.0, 1.0]:
+							var iz := center.y + side * minf(1.9, free.size.y * 0.32)
+							if iz > free.position.y + 0.35 and iz < free.end.y - 0.35:
+								var inlay := GameVisuals.box(fr, Vector3(free.size.x - 0.6, 0.01, 0.14), Vector3(center.x, tile_top + 0.016, iz), inlay_col, Vector3.ZERO, "MallWalkwayInlay")
+								inlay.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				# Diamond medallion at the cell centre (always clear of stores).
+				var mx := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
+				var mz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
+				var med := GameVisuals.box(fr, Vector3(1.25, 0.008, 1.25), Vector3(mx, tile_top + 0.018, mz), inlay_col.darkened(0.05), Vector3(0.0, 45.0, 0.0), "MallFloorMedallion")
+				med.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 ## Deterministic shoppers: two in the lobby loop plus shoppers on the open
@@ -1155,6 +1412,7 @@ func _build_walkway_visuals() -> void:
 ## loop so they never cross walls or room floors.
 func _spawn_shoppers() -> void:
 	_shoppers.clear()
+	_shopper_floors.clear()
 	var parent := get_parent()
 	if parent == null or not is_inside_tree():
 		return
@@ -1175,19 +1433,22 @@ func _spawn_shoppers() -> void:
 			_add_shopper(shopper_i, lobby_pts, shopper_i, 0)
 			shopper_i += 1
 	# Open walkway cells on each floor.
-	for f in FLOOR_COUNT:
-		for i in FLOOR_SHOPPER_COUNTS[f]:
+	for f in _floor_count:
+		var wanted := int(FLOOR_SHOPPER_COUNTS[f]) if f < FLOOR_SHOPPER_COUNTS.size() else 3
+		for i in wanted:
 			var pts := _floor_walk_loop(f, _rng)
+			var pts_floor := f
 			if pts.size() < 3:
 				# Sparse floor: try the next floors before giving up on this one.
-				for alt in FLOOR_COUNT:
-					var f2 := (f + 1 + alt) % FLOOR_COUNT
+				for alt in _floor_count:
+					var f2 := (f + 1 + alt) % _floor_count
 					pts = _floor_walk_loop(f2, _rng)
 					if pts.size() >= 3:
+						pts_floor = f2
 						break
 			if pts.size() < 3:
 				continue
-			_add_shopper(shopper_i, pts, shopper_i, f)
+			_add_shopper(shopper_i, pts, shopper_i, pts_floor)
 			shopper_i += 1
 
 
@@ -1202,205 +1463,747 @@ func _add_shopper(index: int, points: Array[Vector3], variant: int, f: int) -> v
 	shopper.setup(mood, points, _rng.randi() % points.size(), speed, _rng.randi(), palette)
 	_shopper_root.add_child(shopper)
 	_shoppers.append(shopper)
+	_shopper_floors.append(clampi(f, 0, _floor_count - 1))
 
 
 func shoppers() -> Array[MallShopper]:
 	return _shoppers.duplicate()
 
 
-## Bar row of storefronts, benches, planters and fairy lights that make the
-## open mall floor feel busy. Storefronts back onto walls/room edges so the
-## centre of every walkway stays clear.
+## Fill the open floors like a real shopping mall: rows of two-word 3D-text
+## storefronts line the walls around every walkable area, and furniture/props
+## (benches, planters, trees, kiosks, food tables, a fountain, arcade
+## cabinets), hanging ceiling lights and warm row lights fill the wide open
+## cells. Nothing is placed on a room door exit cell so shops stay accessible.
 func _build_decor() -> void:
-	var names := DECO_NAMES.duplicate()
-	_shuffle(names)
-	var name_i := 0
-	# Hanging floor signs near the lobby.
-	for f in FLOOR_COUNT:
+	_collect_reserved_exit_cells()
+	_build_floor_signs()
+	_build_store_grid()
+	_ensure_hidden_pickups()
+	_build_atrium_props()
+	_build_ceiling_lights()
+	_build_floor_lighting()
+
+
+## FLOOR 1..N 3D text signs: floor 1 on the lobby's back wall beside the
+## directory, then every upper floor above the top doorway of the stair or
+## escalator room that arrives there, so the player reads the floor number
+## when arriving upstairs.
+func _build_floor_signs() -> void:
+	if _lobby_room != null:
+		var lsize := _room_size_of(_lobby_room)
+		var lbase := _room_base_y(_lobby_room)
+		var lobby_sign := EnvSign.make(_lobby_room, "floor_1", Vector3(5.6, lbase + 4.07, -lsize.z * 0.5 + RoomGeometry.WALL_T + 0.08), 0.0, 0.4, FLOOR_SIGN_COLORS[0], false)
+		if lobby_sign != null:
+			lobby_sign.name = "MallFloorSign0"
+	if _rooms_container == null or not is_instance_valid(_rooms_container):
+		return
+	for child in _rooms_container.get_children():
+		if not (child is DungeonRoom3D):
+			continue
+		var room := child as DungeonRoom3D
+		var kind := str(room.get("room_kind"))
+		if kind != "stair" and kind != "escalator":
+			continue
+		var top_idx := clampi(_room_floor_index(room) + 1, 1, _floor_count - 1)
+		var rsize := _room_size_of(room)
+		var rbase := _room_base_y(room)
+		var sign := EnvSign.make(room, "floor_%d" % (top_idx + 1), Vector3(0.0, rbase + FLOOR_HEIGHT + 3.97, -rsize.z * 0.5 - 0.08), PI, 0.42, FLOOR_SIGN_COLORS[top_idx % FLOOR_SIGN_COLORS.size()], false)
+		if sign != null:
+			sign.name = "MallFloorSign%d" % top_idx
+
+
+func _room_size_of(room: Node3D) -> Vector3:
+	return Vector3(room.get("size_in_voxels") as Vector3i) * (room.get("voxel_scale") as Vector3)
+
+
+## Walkable cell in front of every room door on each floor. Decor keeps these
+## cells completely clear so a storefront, prop or planter can never seal a
+## shop door or a stair/escalator/elevator exit.
+func _collect_reserved_exit_cells() -> void:
+	_exit_cells.clear()
+	for f in _floor_count:
+		_exit_cells.append({})
+	if _rooms_container == null or not is_instance_valid(_rooms_container):
+		return
+	for child in _rooms_container.get_children():
+		if not (child is DungeonRoom3D):
+			continue
+		var room := child as DungeonRoom3D
+		if str(room.get("room_kind")) == "corridor":
+			continue
+		var origin := _room_cell_origin(room)
+		var sz := room.get("size_in_voxels") as Vector3i
+		var rot := posmod(int(room.get("room_rotations")), 4)
+		var f0 := _room_floor_index(room)
+		for door in room.get_doors():
+			var dirv: Vector3 = DungeonUtils.DIRECTION_VECTORS[door.dir]
+			var exit_l := Vector2i(int(round(door.local_pos.x + dirv.x)), int(round(door.local_pos.z + dirv.z)))
+			var rot_exit := _rotate_grid(exit_l, sz.x, sz.z, rot)
+			var cell := origin + rot_exit
+			var fl := clampi(f0 + int(door.local_pos.y), 0, _floor_count - 1)
+			if cell.x >= 0 and cell.x < GRID_X and cell.y >= 0 and cell.y < GRID_Z:
+				(_exit_cells[fl] as Dictionary)[cell] = true
+
+
+func _cell_is_exit(f: int, gx: int, gz: int) -> bool:
+	if f < 0 or f >= _exit_cells.size():
+		return false
+	return (_exit_cells[f] as Dictionary).has(Vector2i(gx, gz))
+
+
+## True when the walkable cell (gx, gz) can host a storefront backing onto the
+## neighbour in direction `d`: the neighbour is the outer shell wall or a real
+## room wall, never a stair/shaft opening, another open cell or a door exit
+## cell. The entrance-adjacent row (gz = 9) stays open.
+func _backs_onto(f: int, gx: int, gz: int, d: Vector2i) -> bool:
+	if gx < 0 or gx >= GRID_X or gz < 0 or gz >= GRID_Z:
+		return false
+	if gz == GRID_Z - 1:
+		return false
+	if not _cell_is_walkable(f, gx, gz) or _cell_is_exit(f, gx, gz):
+		return false
+	var nx := gx + d.x
+	var nz := gz + d.y
+	if nx < 0 or nx >= GRID_X or nz < 0 or nz >= GRID_Z:
+		return true
+	if bool(_floor_holes[f][nz * GRID_X + nx]):
+		return false
+	return _occupied_cells.has(Vector3i(nx, f, nz))
+
+
+## Open walkable cells of floor `f` that back onto a real wall (outer shell
+## or a room wall) and can host a grid of small stores. Door exit cells, the
+## front entrance row and cells next to floor holes are never store cells.
+func _store_cell_candidates(f: int) -> Array:
+	var dirs: Array[Vector2i] = [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]
+	var out: Array = []
+	for gz in GRID_Z:
+		for gx in GRID_X:
+			if not _cell_is_walkable(f, gx, gz) or _cell_is_exit(f, gx, gz) or gz == GRID_Z - 1:
+				continue
+			var walls: Array[Vector2i] = []
+			for d: Vector2i in dirs:
+				if _backs_onto(f, gx, gz, d):
+					walls.append(d)
+			if not walls.is_empty():
+				out.append({"cell": Vector2i(gx, gz), "walls": walls})
+	return out
+
+
+## Generate the mall's interior store grid: seeded store cells on every floor,
+## each tiled by a pattern of 2.8 m modules into 2.8 m, 5.6 m and 8.4 m stores
+## with real interiors, colliders, doorways and signs. Store footprints stay
+## off the cell centre lines, exit cells and room doors, so walkways and room
+## doors stay open. The 4 big combat shops stay the fight rooms.
+func _build_store_grid() -> void:
+	_bay_cells.clear()
+	for f in _floor_count:
 		var fr := _floor_roots[f]
 		var fy := floor_y_local(f)
-		var floor_sign := EnvSign.make(fr, "floor_%d" % (f + 1), Vector3(0.0, fy + 4.2, FRONT_Z - 4.0), PI, 0.42, Color("fff7ed"), false)
-		if floor_sign != null:
-			floor_sign.name = "MallFloorSign%d" % f
-	# Storefront bays along room edges / shell walls on every floor.
-	var accents: Array[Color] = [Color("e63946"), Color("2ec4b6"), Color("3a86ff"), Color("ff9f1c"), Color("e0568c"), Color("7c5cff"), Color("2a9d8f")]
-	for f in FLOOR_COUNT:
-		var fr2 := _floor_roots[f]
-		var fy2 := floor_y_local(f)
-		var built := 0
-		for gz in GRID_Z:
-			for gx in GRID_X:
-				if built >= 9:
-					break
-				if not _cell_is_walkable(f, gx, gz):
-					continue
-				if (gx + gz * 2 + f) % 3 != 0:
-					continue
-				var dirs: Array[Vector2i] = [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]
-				var chosen := Vector2i.ZERO
-				var found := false
-				for s in 4:
-					var d: Vector2i = dirs[(s + gx + gz + f) % 4]
-					var nx := gx + d.x
-					var nz := gz + d.y
-					if _cell_is_walkable(f, nx, nz):
-						continue
-					# Do not back a storefront onto a stair / shaft opening.
-					if nx >= 0 and nx < GRID_X and nz >= 0 and nz < GRID_Z and bool(_floor_holes[f][nz * GRID_X + nx]):
-						continue
-					chosen = d
-					found = true
-					break
-				if not found:
-					continue
-				var store_name: String = str(names[name_i % names.size()])
-				_build_storefront(fr2, f, gx, gz, chosen, store_name, accents[(name_i + f) % accents.size()] as Color, name_i)
-				name_i += 1
-				built += 1
-			if built >= 9:
+		var candidates := _store_cell_candidates(f)
+		_shuffle(candidates)
+		var widths_seen: Dictionary = {}
+		var picked := 0
+		var store_sum := Vector3.ZERO
+		var store_cells := 0
+		for cv: Variant in candidates:
+			if picked >= STORE_CELLS_PER_FLOOR:
 				break
-	# Benches, planters, ceiling fairy lights and a soft atrium light per floor.
-	for f in FLOOR_COUNT:
-		var fr3 := _floor_roots[f]
-		var fy3 := floor_y_local(f)
-		var placed := 0
-		for gz in GRID_Z:
+			var cand := cv as Dictionary
+			var cell: Vector2i = cand["cell"] as Vector2i
+			var walls: Array = cand["walls"] as Array
+			var dir: Vector2i = walls[_rng.randi() % walls.size()] as Vector2i
+			var pat: Array = (STORE_PATTERNS[_rng.randi() % STORE_PATTERNS.size()] as Array).duplicate()
+			# The last store cell of a floor guarantees at least two store widths.
+			if picked == STORE_CELLS_PER_FLOOR - 1 and widths_seen.size() < 2:
+				pat = [3, 1]
+			_bay_cells[Vector3i(cell.x, f, cell.y)] = dir
+			var built := _build_store_cell(fr, f, cell.x, cell.y, dir, pat, widths_seen)
+			if int(built.get("count", 0)) > 0:
+				store_sum += built["sum"] as Vector3
+				store_cells += 1
+				picked += 1
+		if store_cells > 0:
+			var mid := store_sum / float(store_cells)
+			var row_light := OmniLight3D.new()
+			row_light.name = "MallStoreRowLight%d" % f
+			row_light.light_color = Color("ffe6c0")
+			row_light.light_energy = 0.55
+			row_light.omni_range = 34.0
+			row_light.position = Vector3(mid.x, fy + 3.6, mid.z)
+			fr.add_child(row_light)
+			_lights.append(row_light)
+
+
+## Build one cell's wall row: 4 store modules (11.2 m) with 0.4 m piers at the
+## cell edges, split by `pattern`, e.g. [3, 1] -> an 8.4 m store + a 2.8 m
+## kiosk. Each store is built by _spawn_store.
+func _build_store_cell(fr: Node3D, f: int, gx: int, gz: int, dir: Vector2i, pattern: Array, widths_seen: Dictionary) -> Dictionary:
+	var cell_x0 := float(gx) * VOXEL.x - HALF_W
+	var cell_z0 := BACK_Z + float(gz) * VOXEL.z
+	var face := Vector2(-float(dir.x), -float(dir.y))
+	var wall_x := cell_x0
+	var wall_z := cell_z0
+	var along_start := cell_x0 + STORE_EDGE_MARGIN
+	var along_x := true
+	if dir.x != 0:
+		wall_x = cell_x0 if dir.x < 0 else cell_x0 + VOXEL.x
+		along_start = cell_z0 + STORE_EDGE_MARGIN
+		along_x = false
+	else:
+		wall_z = cell_z0 if dir.y < 0 else cell_z0 + VOXEL.z
+	var cursor := along_start
+	var sum := Vector3.ZERO
+	var count := 0
+	for mod_v: Variant in pattern:
+		var mods := clampi(int(mod_v), 1, 3)
+		var width := float(mods) * STORE_MODULE
+		var along_center := cursor + width * 0.5
+		cursor += width
+		var depth: float = float(STORE_DEPTHS.get(mods, 4.2))
+		var bx := wall_x
+		var bz := wall_z
+		if along_x:
+			bx = along_center
+		else:
+			bz = along_center
+		var fx := bx + face.x * depth
+		var fz := bz + face.y * depth
+		var store_name := _roll_shop_name(SHOP_NOUNS)
+		var spec := _spawn_store(fr, f, gx, gz, dir, mods, width, depth, fx, fz, face, store_name)
+		if spec.is_empty():
+			continue
+		_store_specs.append(spec)
+		(_store_rects[f] as Array).append(spec["rect"] as Rect2)
+		_store_doors.append({"floor": f, "rect": spec["door_rect"] as Rect2})
+		widths_seen[mods] = true
+		sum += Vector3(fx, 0.0, fz)
+		count += 1
+	return {"count": count, "sum": (sum / float(maxi(count, 1)))}
+
+
+## Axis-aligned mall-local XZ rect from a local rect in a store frame (origin
+## at the facade centre, local X along the facade, local Z into the store).
+static func _local_rect_to_mall(fx: float, fz: float, face: Vector2, lx0: float, lx1: float, lz0: float, lz1: float) -> Rect2:
+	var lx_axis := Vector2(-face.y, face.x)
+	var lz_axis := Vector2(-face.x, -face.y)
+	var origin := Vector2(fx, fz)
+	var p0 := origin + lx_axis * lx0 + lz_axis * lz0
+	var p1 := origin + lx_axis * lx1 + lz_axis * lz0
+	var p2 := origin + lx_axis * lx0 + lz_axis * lz1
+	var p3 := origin + lx_axis * lx1 + lz_axis * lz1
+	var minx := minf(minf(p0.x, p1.x), minf(p2.x, p3.x))
+	var maxx := maxf(maxf(p0.x, p1.x), maxf(p2.x, p3.x))
+	var minz := minf(minf(p0.y, p1.y), minf(p2.y, p3.y))
+	var maxz := maxf(maxf(p0.y, p1.y), maxf(p2.y, p3.y))
+	return Rect2(minx, minz, maxx - minx, maxz - minz)
+
+
+func _add_box_shape(body: StaticBody3D, shape_name: String, size: Vector3, center: Vector3) -> CollisionShape3D:
+	var cs := CollisionShape3D.new()
+	cs.name = shape_name
+	cs.position = center
+	var box := BoxShape3D.new()
+	box.size = size
+	cs.shape = box
+	body.add_child(cs)
+	return cs
+
+
+## Build one small store at facade centre (fx, fz) facing `face` (unit vector
+## from the wall toward the walkway). The store root sits on the floor root at
+## floor level: local -Z is outward toward the walkway, local +Z runs into the
+## store, local X runs along the facade. The facade collider has a real
+## doorway gap (>= 1.8 m); side and back walls close the interior.
+func _spawn_store(fr: Node3D, f: int, gx: int, gz: int, dir: Vector2i, mods: int, width: float, depth: float, fx: float, fz: float, face: Vector2, store_name: String) -> Dictionary:
+	var fy := floor_y_local(f)
+	var yaw := atan2(-face.x, -face.y)
+	var world_i := _store_specs.size()
+	var root := Node3D.new()
+	root.name = "MallStorefront_f%d_%d" % [f, world_i]
+	root.position = Vector3(fx, fy, fz)
+	root.rotation.y = yaw
+	fr.add_child(root)
+	var door_x: float = float(STORE_DOOR_X.get(mods, 0.0))
+	var door_w: float = float(STORE_DOOR_WIDTH.get(mods, 1.8))
+	var door_h: float = float(STORE_DOOR_H.get(mods, 3.0))
+	var kit_id := ""
+	if mods == 1:
+		# 2.8 m kiosks use the dedicated Blender kiosk facade kit.
+		if MallPropLibrary.has("mall_facade_kiosk"):
+			kit_id = "mall_facade_kiosk"
+	else:
+		var want := STORE_KIT_IDS[world_i % STORE_KIT_IDS.size()]
+		if MallPropLibrary.has(want):
+			kit_id = want
+	var accent: Color = [Color("e63946"), Color("2ec4b6"), Color("3a86ff"), Color("ff9f1c"), Color("e0568c"), Color("7c5cff"), Color("2a9d8f"), Color("b5175a")][(world_i + f) % 8] as Color
+	var trim_col: Color = [Color("ffd166"), Color("9fd8ff"), Color("fff7ed"), Color("ffd9e6"), Color("b9f3c9")][(world_i + f * 2) % 5] as Color
+	var wall_col: Color = STORE_WALL_PALETTE[(world_i + f * 3) % STORE_WALL_PALETTE.size()] as Color
+	var floor_col: Color = STORE_FLOOR_PALETTE[(world_i + f) % STORE_FLOOR_PALETTE.size()] as Color
+	# -- Colliders: facade panels left/right of the doorway + lintel above it.
+	var facade_body := StaticBody3D.new()
+	facade_body.name = "StoreFacade"
+	facade_body.collision_layer = 1
+	facade_body.collision_mask = 0
+	root.add_child(facade_body)
+	var half := width * 0.5
+	var gap_l := door_x - door_w * 0.5
+	var gap_r := door_x + door_w * 0.5
+	if gap_l + half > 0.05:
+		_add_box_shape(facade_body, "LeftShape", Vector3(gap_l + half, STORE_HEIGHT, STORE_FACADE_T), Vector3((-half + gap_l) * 0.5, STORE_HEIGHT * 0.5, 0.0))
+	if half - gap_r > 0.05:
+		_add_box_shape(facade_body, "RightShape", Vector3(half - gap_r, STORE_HEIGHT, STORE_FACADE_T), Vector3((gap_r + half) * 0.5, STORE_HEIGHT * 0.5, 0.0))
+	if STORE_HEIGHT - door_h > 0.05:
+		_add_box_shape(facade_body, "LintelShape", Vector3(door_w, STORE_HEIGHT - door_h, STORE_FACADE_T), Vector3(door_x, door_h + (STORE_HEIGHT - door_h) * 0.5, 0.0))
+	# -- Interior floor: 2 mm above the slab visual top (0.041) so it never
+	#    z-fights the slab, and the walkway tiles are carved around it.
+	var interior_z0 := STORE_FACADE_T * 0.5
+	var interior_z1 := depth - STORE_WALL_T
+	var floor_mesh := GameVisuals.box(root, Vector3(width - STORE_WALL_T, 0.04, interior_z1 - interior_z0), Vector3(0.0, 0.023, (interior_z0 + interior_z1) * 0.5), floor_col, Vector3.ZERO, "StoreFloor")
+	floor_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# -- Visible + solid side walls and back wall (StaticBody + mesh).
+	var wall_len := depth - STORE_WALL_T
+	RoomGeometry.wall_box(root, Vector3(STORE_WALL_T, STORE_WALL_H, wall_len), Vector3(-(width * 0.5 - STORE_WALL_T * 0.5), STORE_WALL_H * 0.5, wall_len * 0.5), wall_col.darkened(0.06), "StoreWallLeft")
+	RoomGeometry.wall_box(root, Vector3(STORE_WALL_T, STORE_WALL_H, wall_len), Vector3(width * 0.5 - STORE_WALL_T * 0.5, STORE_WALL_H * 0.5, wall_len * 0.5), wall_col.darkened(0.06), "StoreWallRight")
+	RoomGeometry.wall_box(root, Vector3(width, STORE_WALL_H, STORE_WALL_T), Vector3(0.0, STORE_WALL_H * 0.5, depth - STORE_WALL_T * 0.5), wall_col, "StoreWallBack")
+	# -- Facade visuals: Blender facade kit when present, code-built fallback.
+	var panel := Node3D.new()
+	panel.name = "StorefrontPanel"
+	root.add_child(panel)
+	_build_store_facade_visual(panel, mods, width, door_x, door_w, door_h, kit_id, wall_col, accent, trim_col)
+	# -- Flat 3D two-word sign on the facade band (kit fascia: y 3.20..3.92,
+	#    front face z = -0.42; fallback bands are slightly lower).
+	var sign_y := 3.56 if kit_id != "" else (3.0 if mods == 1 else 3.36)
+	var sign_z := -0.44 if kit_id != "" else -0.30
+	var letter_h := _storefront_letter_height(store_name)
+	if mods == 1:
+		letter_h = minf(letter_h, 0.32)
+	EnvSign.make_text(root, "MallStoreSign", store_name, Vector3(0.0, sign_y, sign_z), PI, letter_h, trim_col.lerp(Color("ffd166"), 0.35), false)
+	# -- Interior dressing: soffit over the back wall, door mat and props.
+	_dress_store_interior(root, mods, width, depth, door_x, accent, wall_col, trim_col)
+	# Some small stores hide a collectible inside (heart or upgrade card) so
+	# exploring the facade shops is rewarded.
+	var pickup_roll := _rng.randf()
+	var hidden_kind := "card" if pickup_roll < 0.14 else ("heart" if pickup_roll < 0.28 else "")
+	var pickup_info: Dictionary = {}
+	if hidden_kind != "":
+		pickup_info = _place_shop_pickup(root, f, hidden_kind, mods, width, depth, door_x)
+	var rect := _local_rect_to_mall(fx, fz, face, -half, half, -STORE_FACADE_T * 0.5, depth)
+	var approach := 2.0
+	var door_rect := _local_rect_to_mall(fx, fz, face, door_x - door_w * 0.5 - 0.25, door_x + door_w * 0.5 + 0.25, -STORE_FACADE_T * 0.5 - approach, -STORE_FACADE_T * 0.5)
+	return {
+		"index": world_i, "floor": f, "name": store_name,
+		"kind": "kiosk" if mods == 1 else ("shop" if mods == 2 else "hall"),
+		"modules": mods, "width": width, "depth": depth,
+		"door_offset": door_x, "door_width": door_w, "door_height": door_h,
+		"x": fx, "z": fz, "yaw": yaw, "face": face,
+		"rect": rect, "door_rect": door_rect, "node": root, "kit": kit_id,
+		"gx": gx, "gz": gz, "dir": dir,
+		"pickup": {"kind": str(pickup_info.get("kind", "")), "card_id": str(pickup_info.get("card_id", ""))} if not pickup_info.is_empty() else {},
+	}
+
+
+## Put a hidden ShopPickup inside a store root at a back-corner spot behind
+## the doorway line. Returns {kind, card_id, node} or {} when no card id is
+## available. Card ids cycle through a shuffled pool so hidden cards vary.
+func _place_shop_pickup(root: Node3D, f: int, kind: String, mods: int, width: float, depth: float, door_x: float) -> Dictionary:
+	if root == null or not is_instance_valid(root):
+		return {}
+	var card_id := ""
+	if kind == "card":
+		for id: String in _pickup_card_pool:
+			if not _hidden_cards.has(id):
+				card_id = id
+				break
+		if card_id == "":
+			var all_ids: Array[String] = Upgrades.UPGRADE_IDS
+			card_id = all_ids[_rng.randi() % all_ids.size()]
+		_hidden_cards.append(card_id)
+	else:
+		_hidden_heart_count += 1
+	var side := 1.0 if _rng.randf() < 0.5 else -1.0
+	var px := side * maxf(0.45, width * 0.5 - 0.72)
+	var pz := maxf(1.3, depth - (0.85 if mods == 1 else 1.05))
+	if mods >= 2:
+		# Wide stores: keep the pickup in the corner opposite the doorway.
+		px = -side * maxf(0.75, width * 0.5 - 0.8) if door_x >= 0.0 else side * maxf(0.75, width * 0.5 - 0.8)
+	var pickup: Node3D = SHOP_PICKUP_SCRIPT.new()
+	pickup.name = "HiddenShopPickup_%d" % _shop_pickups.size()
+	pickup.setup(kind, card_id, self, f)
+	pickup.position = Vector3(px, 0.96, pz)
+	root.add_child(pickup)
+	_shop_pickups.append(pickup)
+	return {"kind": kind, "card_id": card_id, "node": pickup}
+
+
+## Guarantee at least one hidden heart and one hidden upgrade card somewhere
+## in the mall: if the per-store roll missed a kind, tuck it into the first
+## stores that do not hold a pickup yet (wide stores first).
+func _ensure_hidden_pickups() -> void:
+	var have_heart := _hidden_heart_count > 0
+	var have_card := not _hidden_cards.is_empty()
+	var need: Array[String] = []
+	if not have_heart:
+		need.append("heart")
+	if not have_card:
+		need.append("card")
+	if need.is_empty():
+		return
+	for pass_i in 2:
+		for spec_v: Variant in _store_specs:
+			if need.is_empty():
+				break
+			var spec := spec_v as Dictionary
+			if not (spec.get("pickup", {}) as Dictionary).is_empty():
+				continue
+			if pass_i == 0 and int(spec.get("modules", 1)) < 2:
+				continue
+			var kind: String = need[0]
+			var rec := _place_shop_pickup(spec["node"] as Node3D, int(spec["floor"]), kind, int(spec["modules"]), float(spec["width"]), float(spec["depth"]), float(spec["door_offset"]))
+			if rec.is_empty():
+				continue
+			spec["pickup"] = {"kind": str(rec["kind"]), "card_id": str(rec["card_id"])}
+			need.pop_front()
+
+
+## Called by ShopPickup when the player touches it. The handler set by main
+## decides if the pickup is consumed (heart room left / card not owned) and
+## awards the effect; true means the pickup is freed and the signal emitted.
+func request_shop_pickup(pickup: Node3D, kind: String, id: String) -> bool:
+	if pickup == null or not is_instance_valid(pickup) or pickup.is_queued_for_deletion():
+		return false
+	if not shop_pickup_handler.is_valid():
+		return false
+	if not bool(shop_pickup_handler.call(kind, id)):
+		return false
+	_shop_pickups.erase(pickup)
+	shop_pickup_collected.emit(kind, id)
+	return true
+
+
+## Live hidden collectibles in the mall as {kind, card_id, floor, position}.
+func hidden_pickups() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p_v: Node3D in _shop_pickups:
+		if p_v == null or not is_instance_valid(p_v) or p_v.is_queued_for_deletion():
+			continue
+		out.append({"kind": str(p_v.get("kind")), "card_id": str(p_v.get("card_id")), "floor": int(p_v.get("floor_index")), "position": p_v.global_position if p_v.is_inside_tree() else p_v.position})
+	return out
+
+
+func hidden_pickup_count() -> int:
+	return hidden_pickups().size()
+
+
+## Facade visuals for a store: the Blender facade kit for 5.6 m stores (and
+## for the middle of 8.4 m stores with code wings), or a code-built shopfront
+## with doorway frame, display window, striped awning and sign band.
+func _build_store_facade_visual(panel: Node3D, mods: int, width: float, door_x: float, door_w: float, door_h: float, kit_id: String, wall_col: Color, accent: Color, trim_col: Color) -> void:
+	var half := width * 0.5
+	var base_col := wall_col.darkened(0.05)
+	if kit_id != "":
+		MallPropLibrary.spawn(panel, kit_id, Vector3(0.0, 0.0, 0.0), 0.0)
+		if mods == 3:
+			# 8.4 m store: the 5.6 m kit sits in the middle, Blender 1.4 m
+			# wings close the sides (matching the 4.2 m facade height).
+			var wing_kit := MallPropLibrary.has("mall_facade_wing")
+			for side: float in [-1.0, 1.0]:
+				if wing_kit:
+					MallPropLibrary.spawn(panel, "mall_facade_wing", Vector3(side * 3.5, 0.0, 0.0), 0.0)
+				else:
+					GameVisuals.box(panel, Vector3(1.4, STORE_HEIGHT, 0.26), Vector3(side * 3.5, STORE_HEIGHT * 0.5, 0.0), base_col, Vector3.ZERO, "StorefrontPanel")
+					GameVisuals.box(panel, Vector3(1.46, 0.4, 0.32), Vector3(side * 3.5, 0.2, 0.0), trim_col, Vector3.ZERO, "StorefrontBase")
+		return
+	# Code-built fallback facade.
+	if mods == 1:
+		GameVisuals.box(panel, Vector3(width, 0.34, 0.3), Vector3(0.0, 0.17, 0.0), trim_col, Vector3.ZERO, "StorefrontBase")
+		for side: float in [-1.0, 1.0]:
+			GameVisuals.box(panel, Vector3(0.4, STORE_HEIGHT, 0.26), Vector3(side * (half - 0.2), STORE_HEIGHT * 0.5, 0.0), base_col, Vector3.ZERO, "StorefrontPanel")
+		GameVisuals.box(panel, Vector3(width - 0.1, STORE_HEIGHT - door_h, 0.26), Vector3(0.0, door_h + (STORE_HEIGHT - door_h) * 0.5, 0.0), base_col, Vector3.ZERO, "StorefrontHeader")
+		GameVisuals.box(panel, Vector3(width - 0.5, 0.8, 0.12), Vector3(0.0, 3.05, -0.2), accent.darkened(0.5), Vector3.ZERO, "StorefrontSignBand")
+		for side2: float in [-1.0, 1.0]:
+			GameVisuals.box(panel, Vector3(0.14, door_h, 0.32), Vector3(side2 * (door_w * 0.5 + 0.07), door_h * 0.5, 0.0), accent, Vector3.ZERO, "StorefrontFrame")
+		GameVisuals.box(panel, Vector3(0.08, 0.08, 0.3), Vector3(door_x + door_w * 0.5 - 0.22, 1.1, -0.3), Color("ffd166"), Vector3.ZERO, "StorefrontHandle")
+		var glass := GameVisuals.box(panel, Vector3(0.06, 0.7, 1.1), Vector3(0.0, 1.95, -0.17), Color("9fd8ff"), Vector3.ZERO, "StorefrontWindow")
+		glass.material_override = GameVisuals.mat(Color("9fd8ff"), 0.2, 0.65)
+		glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		return
+	# 5.6 m / 8.4 m code-built shopfront.
+	var gap_l := door_x - door_w * 0.5
+	var gap_r := door_x + door_w * 0.5
+	for side: float in [-1.0, 1.0]:
+		var x0 := -half if side < 0.0 else gap_r
+		var x1 := gap_l if side < 0.0 else half
+		if x1 - x0 > 0.08:
+			GameVisuals.box(panel, Vector3(x1 - x0, STORE_HEIGHT, 0.26), Vector3((x0 + x1) * 0.5, STORE_HEIGHT * 0.5, 0.0), base_col, Vector3.ZERO, "StorefrontPanel")
+			GameVisuals.box(panel, Vector3(x1 - x0, 0.42, 0.34), Vector3((x0 + x1) * 0.5, 0.21, 0.0), trim_col, Vector3.ZERO, "StorefrontBase")
+	GameVisuals.box(panel, Vector3(door_w + 0.2, STORE_HEIGHT - door_h, 0.26), Vector3(door_x, door_h + (STORE_HEIGHT - door_h) * 0.5, 0.0), base_col, Vector3.ZERO, "StorefrontHeader")
+	GameVisuals.box(panel, Vector3(minf(width - 0.5, 5.5), 0.92, 0.14), Vector3(0.0, 3.36, -0.2), accent.darkened(0.5), Vector3.ZERO, "StorefrontSignBand")
+	for side2: float in [-1.0, 1.0]:
+		GameVisuals.box(panel, Vector3(0.16, door_h, 0.34), Vector3(door_x + side2 * (door_w * 0.5 + 0.08), door_h * 0.5, 0.0), accent, Vector3.ZERO, "StorefrontFrame")
+	GameVisuals.box(panel, Vector3(0.09, 0.09, 0.32), Vector3(door_x + door_w * 0.5 - 0.26, 1.15, -0.3), Color("ffd166"), Vector3.ZERO, "StorefrontHandle")
+	# Display window on the wide side of the facade (opposite the doorway).
+	var win_side := -1.0 if door_x >= 0.0 else 1.0
+	var win_x := win_side * (half - 1.35) if mods == 2 else win_side * (half - 1.35)
+	var win_w := 2.0
+	var glass2 := GameVisuals.box(panel, Vector3(win_w, 1.5, 0.08), Vector3(win_x, 1.65, -0.17), Color("9fd8ff"), Vector3.ZERO, "StorefrontWindow")
+	glass2.material_override = GameVisuals.mat(Color("9fd8ff"), 0.2, 0.65)
+	glass2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for wy: float in [0.86, 2.44]:
+		GameVisuals.box(panel, Vector3(win_w + 0.24, 0.14, 0.2), Vector3(win_x, wy, -0.2), accent, Vector3.ZERO, "StorefrontFrame")
+	for wx: float in [-win_w * 0.5 - 0.06, win_w * 0.5 + 0.06, 0.0]:
+		GameVisuals.box(panel, Vector3(0.12, 1.5, 0.2), Vector3(win_x + wx, 1.65, -0.2), accent, Vector3.ZERO, "StorefrontFrame")
+	var awning_y := 2.85
+	for a in 4:
+		var aw := GameVisuals.box(panel, Vector3(win_w / 4.0, 0.1, 0.62), Vector3(win_x - win_w * 0.5 + (float(a) + 0.5) * (win_w / 4.0), awning_y, -0.44), accent if a % 2 == 0 else Color("f8fbff"), Vector3.ZERO, "StoreAwning")
+		aw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## Dress a small store interior with a back-wall soffit, an inner door mat
+## and a seeded set of MallPropLibrary merchandise fixtures. The centre of the
+## interior stays open so the kid can walk in from the doorway.
+func _dress_store_interior(root: Node3D, mods: int, width: float, depth: float, door_x: float, accent: Color, wall_col: Color, trim_col: Color) -> void:
+	var world_i := _store_specs.size()
+	var interior := Node3D.new()
+	interior.name = "StoreInterior"
+	root.add_child(interior)
+	var interior_z1 := depth - STORE_WALL_T
+	var clear_w := width - STORE_WALL_T * 2.0
+	# Partial soffit over the back shelving only: keeps the top-down camera
+	# able to see the kid standing inside the store.
+	var soffit := GameVisuals.box(interior, Vector3(width - STORE_WALL_T, 0.16, 0.72), Vector3(0.0, 3.1, interior_z1 - 0.36), wall_col.lightened(0.06), Vector3.ZERO, "StoreSoffit")
+	soffit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Door mat just inside the doorway.
+	var mat := GameVisuals.box(interior, Vector3(minf(1.5, clear_w - 0.3), 0.006, 0.85), Vector3(clampf(door_x, -clear_w * 0.5 + 0.85, clear_w * 0.5 - 0.85), 0.047, STORE_FACADE_T * 0.5 + 0.62), accent.darkened(0.25), Vector3.ZERO, "StoreDoorMat")
+	mat.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Back-wall fixture (always fits, every store has one).
+	var back_id: String = STORE_BACK_PROPS[(world_i + mods) % STORE_BACK_PROPS.size()]
+	var bsize := MallPropLibrary.size_of(back_id)
+	if bsize.x > clear_w - 0.25 or not MallPropLibrary.has(back_id):
+		back_id = "shop_display_table"
+		bsize = MallPropLibrary.size_of(back_id)
+	var back_z := interior_z1 - 0.1 - bsize.z * 0.5
+	var back_x := clampf(door_x * 0.25, -(clear_w * 0.5 - bsize.x * 0.5), clear_w * 0.5 - bsize.x * 0.5)
+	MallPropLibrary.spawn(interior, back_id, Vector3(back_x, 0.043, back_z), 0.0)
+	if mods >= 2:
+		# Side fixture along the wall opposite the doorway (door on +X side).
+		var side_id: String = STORE_SIDE_PROPS[(world_i * 2 + 1) % STORE_SIDE_PROPS.size()]
+		var ssize := MallPropLibrary.size_of(side_id)
+		if ssize.x > interior_z1 - 1.0 or ssize.z > clear_w * 0.5:
+			side_id = "shop_rack"
+			ssize = MallPropLibrary.size_of(side_id)
+		var side_x := -(clear_w * 0.5 - ssize.z * 0.5 - 0.02)
+		var back_front := back_z - bsize.z * 0.5
+		var side_z := maxf(1.35, back_front - ssize.x * 0.5 - 0.25)
+		MallPropLibrary.spawn(interior, side_id, Vector3(side_x, 0.043, side_z), -PI * 0.5)
+	if mods == 3:
+		# Wide store: a centre display table behind the doorway line.
+		var table_id := "shop_display_table"
+		var tz := maxf(1.9, (interior_z1 - 0.9) * 0.5 + 0.6)
+		MallPropLibrary.spawn(interior, table_id, Vector3(0.9, 0.043, tz), 0.0)
+
+
+## Free walkway test for furniture: inside the mall, clear of every store
+## footprint and door approach by `clearance`. `p` is mall-local XZ.
+func _prop_slot_free(f: int, p: Vector2, clearance: float) -> bool:
+	if absf(p.x) > HALF_W - 1.2 or p.y < BACK_Z + 1.2 or p.y > FRONT_Z - 1.2:
+		return false
+	for rect_v: Variant in _store_rects[f] as Array:
+		if (rect_v as Rect2).grow(clearance).has_point(p):
+			return false
+	for door_v: Variant in _store_doors:
+		var entry := door_v as Dictionary
+		if int(entry.get("floor", -1)) != f:
+			continue
+		if (entry.get("rect") as Rect2).grow(clearance * 0.7).has_point(p):
+			return false
+	return true
+
+
+## Furniture and set dressing on the free walkway areas: slots well clear of
+## the cell-centre lines shoppers walk along, of door exit cells, of small
+## store footprints and of the store doorway approaches.
+func _build_atrium_props() -> void:
+	for f in _floor_count:
+		var fr := _floor_roots[f]
+		var fy := floor_y_local(f)
+		var slots: Array[Vector3] = []
+		for gz in range(0, GRID_Z - 1):
 			for gx in GRID_X:
-				if placed >= 4:
-					break
-				if not _cell_is_walkable(f, gx, gz) or (gx * 2 + gz + f) % 5 != 0:
+				if not _cell_is_walkable(f, gx, gz) or _cell_is_exit(f, gx, gz):
 					continue
 				var cx := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
 				var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
-				_mall_bench(fr3, Vector3(cx - VOXEL.x * 0.5 + 1.2, fy3, cz + 2.2), PI * 0.5)
-				_mall_planter(fr3, Vector3(cx + VOXEL.x * 0.5 - 1.3, fy3, cz - 2.4))
-				placed += 1
-		for i in 11:
-			var bx := -HALF_W + 4.0 + float(i) * ((HALF_W * 2.0 - 8.0) / 10.0)
-			var bulb := GameVisuals.sphere(fr3, 0.1, Vector3(bx, fy3 + 4.55 + 0.08 * sin(float(i) * 1.9), FRONT_Z - 5.6), Color("ffe6b0"), Vector3.ONE, "MallFairyLight")
+				for off_v: Variant in [Vector2(3.8, 3.8), Vector2(-3.8, 3.8), Vector2(3.8, -3.8), Vector2(-3.8, -3.8)]:
+					var off := off_v as Vector2
+					var p := Vector2(cx + off.x, cz + off.y)
+					if not _prop_slot_free(f, p, 1.45):
+						continue
+					slots.append(Vector3(p.x, fy, p.y))
+		_shuffle(slots)
+		var plan: Array[String] = []
+		match f:
+			0:
+				plan = ["mall_fountain", "mall_kiosk", "mall_directory", "mall_food_table", "mall_bench", "mall_planter", "mall_tree", "mall_vending", "mall_food_table", "mall_planter", "mall_arcade", "mall_bench", "mall_bin", "mall_gift_stack"]
+			1:
+				plan = ["mall_kiosk", "mall_tree", "mall_food_table", "mall_bench", "mall_vending", "mall_arcade", "mall_directory", "mall_planter", "mall_food_table", "mall_bench", "mall_planter", "mall_bin", "mall_gift_stack"]
+			_:
+				plan = ["mall_tree", "mall_kiosk", "mall_food_table", "mall_bench", "mall_planter", "mall_vending", "mall_arcade", "mall_directory", "mall_bench", "mall_food_table", "mall_planter", "mall_bin", "mall_gift_stack"]
+		var slot_i := 0
+		for prop_id: String in plan:
+			if slot_i >= slots.size():
+				break
+			var pos: Vector3 = slots[slot_i]
+			# A big prop (fountain/tree) needs a wider free circle: skip a slot
+			# that is too close to a store wall instead of clipping into it.
+			var need := 2.0 if prop_id == "mall_fountain" else (1.4 if prop_id == "mall_tree" else 0.0)
+			if need > 0.0 and not _prop_slot_free(f, Vector2(pos.x, pos.z), need):
+				continue
+			slot_i += 1
+			# Face the prop toward the middle of the mall so seating and
+			# machines open onto the walkway.
+			var toward := Vector3(-pos.x, 0.0, (FRONT_Z + BACK_Z) * 0.5 - pos.z)
+			var yaw := atan2(-toward.x, -toward.z) if toward.length() > 0.1 else 0.0
+			if prop_id == "mall_food_table":
+				yaw = snappedf(yaw, PI * 0.5)
+				_spawn_prop(fr, "mall_food_table", pos, yaw, _prop_collide_size("mall_food_table"))
+				for s in 2:
+					var side := -1.0 if s == 0 else 1.0
+					var off2 := Basis(Vector3.UP, yaw) * Vector3(side * 0.95, 0.0, 0.12 * side)
+					_spawn_prop(fr, "mall_stool", pos + off2, yaw, Vector3.ZERO)
+				continue
+			if prop_id == "mall_bench" or prop_id == "mall_vending" or prop_id == "mall_arcade" or prop_id == "mall_directory" or prop_id == "mall_kiosk":
+				yaw = snappedf(yaw, PI * 0.5)
+			_spawn_prop(fr, prop_id, pos, yaw, _prop_collide_size(prop_id))
+
+
+## Hanging ceiling light fixtures over the open cells (top-anchored props:
+## their origin sits on the ceiling plane of the floor above).
+func _build_ceiling_lights() -> void:
+	for f in _floor_count:
+		var fr := _floor_roots[f]
+		var ceil_y := float(f + 1) * FLOOR_HEIGHT - 0.5 if f < _floor_count - 1 else float(_floor_count) * FLOOR_HEIGHT
+		for gz in range(1, GRID_Z, 2):
+			for gx in range(1, GRID_X, 2):
+				if not _cell_is_walkable(f, gx, gz):
+					continue
+				var cx := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
+				var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
+				MallPropLibrary.spawn(fr, "mall_light_panel", Vector3(cx, ceil_y, cz), 0.0)
+
+
+## Ceiling fairy lights over the entrance and a few soft warm atrium lights
+## spread over every floor so the whole mall reads as a lit indoor space.
+func _build_floor_lighting() -> void:
+	for f in _floor_count:
+		var fr := _floor_roots[f]
+		var fy := floor_y_local(f)
+		for i in 9:
+			var bx := -HALF_W + 6.0 + float(i) * ((HALF_W * 2.0 - 12.0) / 8.0)
+			var bulb := GameVisuals.sphere(fr, 0.1, Vector3(bx, fy + 4.45 + 0.08 * sin(float(i) * 1.9 + float(f)), FRONT_Z - 6.4), Color("ffe6b0"), Vector3.ONE, "MallFairyLight")
 			bulb.material_override = GameVisuals.mat(Color("ffe6b0"), 0.35, 2.2)
 			bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var atrium_light := OmniLight3D.new()
-		atrium_light.name = "MallAtriumLight%d" % f
-		atrium_light.light_color = Color("ffe6c0")
-		atrium_light.light_energy = 0.8
-		atrium_light.omni_range = 22.0
-		atrium_light.position = Vector3(0.0, fy3 + 4.2, FRONT_Z - 9.0)
-		fr3.add_child(atrium_light)
-		_lights.append(atrium_light)
-	# Atrium physics props on each floor.
-	for f in FLOOR_COUNT:
-		var fr4 := _floor_roots[f]
-		var fy4 := floor_y_local(f)
-		var spots: Array[Vector3] = [
-			Vector3(-HALF_W + 1.5, fy4 + 0.03, BACK_Z + 2.0),
-			Vector3(HALF_W - 1.5, fy4 + 0.03, FRONT_Z - 3.0),
-		]
-		for i in spots.size():
-			var prop := PhysicsProp.new()
-			prop.setup(PhysicsProp.Kind.TRASHCAN if (i + f) % 2 == 0 else PhysicsProp.Kind.BOX)
-			prop.position = spots[i]
-			fr4.add_child(prop)
+		var made := 0
+		for c: Vector2i in [Vector2i(2, 5), Vector2i(5, 5), Vector2i(2, 2), Vector2i(5, 2), Vector2i(1, 7), Vector2i(6, 7)]:
+			if made >= 3:
+				break
+			if not _cell_is_walkable(f, c.x, c.y):
+				continue
+			var lx := float(c.x) * VOXEL.x - HALF_W + VOXEL.x * 0.5
+			var lz := BACK_Z + (float(c.y) + 0.5) * VOXEL.z
+			var light := OmniLight3D.new()
+			light.name = "MallAtriumLight%d_%d" % [f, made]
+			light.light_color = Color("ffe6c0") if f != 1 else Color("dfeeff")
+			light.light_energy = 0.55
+			light.omni_range = 26.0
+			light.position = Vector3(lx, fy + 4.3, lz)
+			fr.add_child(light)
+			_lights.append(light)
+			made += 1
 
 
-## One storefront facade rooted on the floor: panel, glowing display window,
-## striped awning, door and a Label3D shop name (mesh signs replace these).
-func _build_storefront(parent: Node3D, f: int, gx: int, gz: int, dir: Vector2i, store_name: String, accent: Color, variant: int) -> void:
-	var fy := floor_y_local(f)
-	var cx := float(gx) * VOXEL.x - HALF_W + VOXEL.x * 0.5
-	var cz := BACK_Z + (float(gz) + 0.5) * VOXEL.z
-	var root := Node3D.new()
-	root.name = "MallStorefront"
-	var pos := Vector3(cx, fy, cz)
-	var yaw := 0.0
-	if dir.x < 0:
-		pos.x -= VOXEL.x * 0.5 - 0.35
-	elif dir.x > 0:
-		pos.x += VOXEL.x * 0.5 - 0.35
-		yaw = PI
-	elif dir.y < 0:
-		pos.z -= VOXEL.z * 0.5 - 0.35
-		yaw = -PI * 0.5
-	else:
-		pos.z += VOXEL.z * 0.5 - 0.35
-		yaw = PI * 0.5
-	root.position = pos
-	root.rotation.y = yaw
-	parent.add_child(root)
-	var wall_col: Color = WALL_PALETTE[(variant + f) % WALL_PALETTE.size()] as Color
-	var trim_col := Color("c7b299")
-	GameVisuals.box(root, Vector3(0.32, 3.0, 5.6), Vector3(0.0, 1.5, 0.0), wall_col.darkened(0.1), Vector3.ZERO, "StorefrontPanel")
-	GameVisuals.box(root, Vector3(0.14, 0.6, 5.8), Vector3(0.2, 0.3, 0.0), trim_col, Vector3.ZERO, "StorefrontBase")
-	var glass := GameVisuals.box(root, Vector3(0.08, 1.5, 3.3), Vector3(0.2, 1.65, -0.6), Color("9fd8ff"), Vector3.ZERO, "StorefrontWindow")
-	glass.material_override = GameVisuals.mat(Color("9fd8ff"), 0.2, 0.65)
-	GameVisuals.box(root, Vector3(0.16, 0.14, 3.6), Vector3(0.22, 2.46, -0.6), accent, Vector3.ZERO, "StorefrontFrame")
-	GameVisuals.box(root, Vector3(0.16, 0.14, 3.6), Vector3(0.22, 0.84, -0.6), accent, Vector3.ZERO, "StorefrontFrame")
-	GameVisuals.box(root, Vector3(0.16, 1.76, 0.14), Vector3(0.22, 1.65, -2.4), accent, Vector3.ZERO, "StorefrontFrame")
-	GameVisuals.box(root, Vector3(0.16, 1.76, 0.14), Vector3(0.22, 1.65, 1.2), accent, Vector3.ZERO, "StorefrontFrame")
-	for a in 5:
-		GameVisuals.box(root, Vector3(0.9, 0.12, 1.02), Vector3(0.5, 2.8, -2.2 + float(a) * 1.0), accent if a % 2 == 0 else Color("f8fbff"), Vector3.ZERO, "StorefrontAwning")
-	GameVisuals.box(root, Vector3(0.08, 2.1, 1.2), Vector3(0.18, 1.1, 1.9), Color("5a3a2a"), Vector3.ZERO, "StorefrontDoor")
-	GameVisuals.box(root, Vector3(0.12, 0.12, 0.5), Vector3(0.24, 1.25, 1.9), Color("ffd166"), Vector3.ZERO, "StorefrontHandle")
-	var goods: Array[Color] = [Color("e63946"), Color("ffd166"), Color("2ec4b6"), Color("7c5cff")]
-	for g in 3:
-		GameVisuals.box(root, Vector3(0.22, 0.34 + 0.12 * float(g % 2), 0.4), Vector3(0.34, 1.03 + 0.17 * float(g % 2), -1.8 + float(g) * 0.95), goods[(variant + g) % goods.size()] as Color, Vector3.ZERO, "StorefrontGoods")
-	var bay_sign := EnvSign.make(root, _store_sign_id(store_name), Vector3(0.42, 3.12, -0.6), PI * 0.5, 0.36, Color("ffd166") if variant % 3 == 0 else Color("9fd8ff"), true)
-	if bay_sign != null:
-		bay_sign.name = "MallStoreSign"
+## Spawn one mall prop from the mall prop library and give the big ones a
+## simple static footprint collider so the kid cannot walk through them.
+func _spawn_prop(parent: Node3D, id: String, pos: Vector3, yaw: float, collide_size: Vector3) -> Node3D:
+	var node := MallPropLibrary.spawn(parent, id, pos, yaw)
+	if node == null:
+		return null
+	if collide_size != Vector3.ZERO:
+		var body := StaticBody3D.new()
+		body.name = "PropBody"
+		body.collision_layer = 1
+		body.collision_mask = 0
+		var cs := CollisionShape3D.new()
+		cs.name = "Shape"
+		var shape := BoxShape3D.new()
+		shape.size = collide_size
+		cs.shape = shape
+		cs.position = Vector3(0.0, collide_size.y * 0.5, 0.0)
+		body.add_child(cs)
+		node.add_child(body)
+	return node
 
 
-## Pick the Blender sign mesh for a storefront name; unknown shops use the
-## generic SHOP sign so every bay still has a real glowing mesh sign.
-static func _store_sign_id(store_name: String) -> String:
-	var upper := store_name.to_upper()
-	if STORE_SIGN_IDS.has(upper):
-		return str(STORE_SIGN_IDS[upper])
-	if upper.contains("TOY"):
-		return "shop_toy"
-	if upper.contains("BAKERY") or upper.contains("BREAD"):
-		return "shop_bakery"
-	if upper.contains("BOOK"):
-		return "shop_books"
-	if upper.contains("GIFT"):
-		return "shop_gifts"
-	if upper.contains("SPORT") or upper.contains("SKATE"):
-		return "shop_sports"
-	if upper.contains("SWEET") or upper.contains("CANDY"):
-		return "shop_sweets"
-	if upper.contains("COCOA") or upper.contains("COFFEE") or upper.contains("CAFE"):
-		return "shop_coffee"
-	if upper.contains("FOOD") or upper.contains("DINER"):
-		return "shop_food_court"
-	if upper.contains("ARCADE") or upper.contains("GAME"):
-		return "shop_arcade"
-	if upper.contains("WINTER") or upper.contains("SCARF") or upper.contains("HAT"):
-		return "shop_winter"
-	return "store_generic"
+func _prop_collide_size(id: String) -> Vector3:
+	match id:
+		"mall_fountain":
+			return Vector3(2.3, 2.0, 2.3)
+		"mall_kiosk":
+			return Vector3(2.0, 2.2, 0.85)
+		"mall_directory":
+			return Vector3(1.2, 2.2, 0.5)
+		"mall_tree":
+			return Vector3(1.4, 3.0, 1.4)
+		"mall_vending":
+			return Vector3(1.0, 2.0, 0.85)
+		"mall_arcade":
+			return Vector3(0.8, 2.0, 0.9)
+		"mall_bench":
+			return Vector3(1.7, 0.9, 0.6)
+		"mall_planter":
+			return Vector3(1.1, 1.2, 1.1)
+		"mall_food_table":
+			return Vector3(0.95, 0.8, 0.95)
+		"mall_gift_stack":
+			return Vector3(0.9, 0.7, 0.85)
+	return Vector3.ZERO
 
 
-func _mall_bench(parent: Node3D, pos: Vector3, yaw: float) -> void:
-	var root := Node3D.new()
-	root.name = "MallBench"
-	root.position = pos
-	root.rotation.y = yaw
-	parent.add_child(root)
-	GameVisuals.box(root, Vector3(0.5, 0.12, 2.2), Vector3(0.0, 0.48, 0.0), Color("8c6a4f"), Vector3.ZERO, "BenchSeat")
-	GameVisuals.box(root, Vector3(0.14, 0.62, 2.2), Vector3(-0.24, 0.78, 0.0), Color("8c6a4f"), Vector3.ZERO, "BenchBack")
-	for side: float in [-0.85, 0.85]:
-		GameVisuals.box(root, Vector3(0.5, 0.46, 0.14), Vector3(0.0, 0.23, side), Color("5a3a2a"), Vector3.ZERO, "BenchLeg")
-	GameVisuals.box(root, Vector3(0.36, 0.06, 2.1), Vector3(0.0, 0.57, 0.0), Color("f6faff"), Vector3.ZERO, "BenchSnow")
+## Roll a unique two-word shop name (adjective + noun) from the seeded RNG.
+func _roll_shop_name(nouns: Variant) -> String:
+	var pool: Array = nouns as Array
+	if pool == null or pool.is_empty():
+		pool = SHOP_NOUNS
+	for attempt in 160:
+		var adj: String = SHOP_ADJECTIVES[_rng.randi() % SHOP_ADJECTIVES.size()]
+		var noun: String = str(pool[_rng.randi() % pool.size()])
+		if adj == noun:
+			continue
+		var candidate := adj + " " + noun
+		if _used_shop_names.has(candidate):
+			continue
+		_used_shop_names[candidate] = true
+		return candidate
+	for n_v: Variant in SHOP_NOUNS:
+		for a_v: Variant in SHOP_ADJECTIVES:
+			var candidate2 := str(a_v) + " " + str(n_v)
+			if not _used_shop_names.has(candidate2):
+				_used_shop_names[candidate2] = true
+				return candidate2
+	return "MERRY MARKET"
 
 
-func _mall_planter(parent: Node3D, pos: Vector3) -> void:
-	var root := Node3D.new()
-	root.name = "MallPlanter"
-	root.position = pos
-	parent.add_child(root)
-	GameVisuals.box(root, Vector3(0.95, 0.62, 0.95), Vector3(0.0, 0.31, 0.0), Color("8c6a4f"), Vector3.ZERO, "PlanterBox")
-	GameVisuals.box(root, Vector3(1.02, 0.1, 1.02), Vector3(0.0, 0.64, 0.0), Color("c7b299"), Vector3.ZERO, "PlanterRim")
-	GameVisuals.sphere(root, 0.46, Vector3(0.0, 0.98, 0.0), Color("4f8a5b"), Vector3(1.0, 1.1, 1.0), "Shrub")
-	GameVisuals.sphere(root, 0.34, Vector3(0.24, 1.24, 0.1), Color("5b9c6a"), Vector3.ONE, "Shrub")
-	GameVisuals.sphere(root, 0.27, Vector3(-0.2, 1.18, -0.16), Color("f6faff"), Vector3(1.0, 0.5, 1.0), "PlanterSnow")
+func _roll_theme_name(kind: String) -> String:
+	var pool: Variant = THEME_NOUNS.get(kind, SHOP_NOUNS)
+	return _roll_shop_name(pool)
+
+
+## Letter height that keeps a rolled name inside the 5.6 m sign band
+## (uppercase glyph advance is about 0.88 of the cap height).
+static func _storefront_letter_height(store_name: String) -> float:
+	var chars := maxi(store_name.length(), 5)
+	return clampf(5.0 / (float(chars) * 0.70), 0.28, 0.5)
 
 
 func _shuffle(arr: Array) -> void:
@@ -1424,6 +2227,8 @@ func _compute_signature() -> void:
 	parts.sort()
 	for c: Dictionary in _cells:
 		parts.append("cell%d:%s:%d" % [int(c["index"]), str(c["name"]), int(c["floor"])])
+	for spec: Dictionary in _store_specs:
+		parts.append("store:%d:%s:%d:%.1f:%.1f" % [int(spec["floor"]), str(spec["name"]), int(spec["modules"]), float(spec["x"]), float(spec["z"])])
 	parts.append("bnt:%d" % _rooms_container.get_child_count())
 	_signature = "|".join(parts)
 
@@ -1463,6 +2268,18 @@ func is_inside_mall(pos: Vector3) -> bool:
 	return absf(lp.x) <= HALF_W + 0.6 and lp.z >= BACK_Z - 0.6 and lp.z <= FRONT_Z + 0.6
 
 
+## Stricter than is_inside_mall for visibility culling and the mall mini-map:
+## true only inside the building volume behind the front plane, so a kid on
+## the doorstep outside the closed sliding doors keeps the exterior view.
+func is_inside_for_view(pos: Vector3) -> bool:
+	var lp := _to_local(pos)
+	if lp.x < -HALF_W or lp.x > HALF_W:
+		return false
+	if lp.z < BACK_Z or lp.z > FRONT_Z - 0.25:
+		return false
+	return lp.y >= -0.4 and lp.y <= float(_floor_count) * FLOOR_HEIGHT + 0.8
+
+
 func _is_hole(floor_i: int, lp: Vector3) -> bool:
 	if floor_i < 0 or floor_i >= _floor_holes.size():
 		return false
@@ -1476,7 +2293,7 @@ func _is_hole(floor_i: int, lp: Vector3) -> bool:
 # -- Public queries -----------------------------------------------------------
 
 func floor_count() -> int:
-	return FLOOR_COUNT
+	return _floor_count
 
 
 func combat_cell_count() -> int:
@@ -1660,21 +2477,30 @@ func surface_height_at(pos: Vector3, feet_y: float) -> float:
 	var feet_local := _to_local(Vector3(pos.x, feet_y, pos.z)).y
 	var y_off := _to_world(Vector3(lp.x, 0.0, lp.z)).y
 	# Stair / escalator flat landing strips at both doors (the upper floor slab
-	# is holed over the whole room, so these need provider support).
+	# is holed over the whole room, so these need provider support). The strips
+	# and the ramp below are matched by XZ *and* by the feet height: another
+	# floor may sit under the upper landing or above the ramp, and a kid
+	# standing there must get that floor's height, never the connector's.
 	for ramp2: Dictionary in _ramps:
 		var rtf := ramp2["tf"] as Transform3D
 		var rl := rtf.affine_inverse() * Vector3(lp.x, lp.y, lp.z)
 		var rp := Vector2(rl.x, rl.z)
-		if (ramp2["top_rect"] as Rect2).has_point(rp):
-			return y_off + float(ramp2["top_y"])
-		if (ramp2["bottom_rect"] as Rect2).has_point(rp):
-			return y_off + float(ramp2["bottom_y"])
+		var bottom_y := float(ramp2["bottom_y"])
+		var top_y := float(ramp2["top_y"])
+		if (ramp2["bottom_rect"] as Rect2).has_point(rp) and absf(feet_local - bottom_y) <= 0.9:
+			return y_off + bottom_y
+		if (ramp2["top_rect"] as Rect2).has_point(rp) and absf(feet_local - top_y) <= 0.9:
+			return y_off + top_y
 	# Ramp / stair / escalator continuous surface: the height depends only on
 	# the position along the ramp, so walking, jumping or landing on the stairs
 	# always gives the same smooth line from the lower floor to the upper floor.
 	for ramp: Dictionary in _ramps:
 		var a: Vector3 = ramp["start"] as Vector3
 		var b: Vector3 = ramp["end"] as Vector3
+		var lo_y := minf(a.y, b.y)
+		var hi_y := maxf(a.y, b.y)
+		if feet_local < lo_y - 0.9 or feet_local > hi_y + 0.9:
+			continue
 		var seg := Vector2(b.x - a.x, b.z - a.z)
 		var seg_len := seg.length()
 		if seg_len < 0.01:
@@ -1697,7 +2523,7 @@ func surface_height_at(pos: Vector3, feet_y: float) -> float:
 		# Landing ring on upper floors around the shaft opening.
 		if edx <= VOXEL.x * 0.5 and edz <= VOXEL.z * 0.5 and not (edx < ELEVATOR_SHAFT_HALF.x - 0.05 and edz < ELEVATOR_SHAFT_HALF.y - 0.05):
 			var best_land := -1.0
-			for f in range(1, FLOOR_COUNT):
+			for f in range(1, _floor_count):
 				var fy := floor_y_local(f)
 				if fy <= feet_local + 0.9 and fy >= best_land:
 					best_land = fy
@@ -1705,7 +2531,7 @@ func surface_height_at(pos: Vector3, feet_y: float) -> float:
 				return y_off + best_land
 	# Floor slabs, skipping stair/escalator/elevator holes.
 	var best := 0.0
-	for f in FLOOR_COUNT:
+	for f in _floor_count:
 		var fy2 := floor_y_local(f)
 		if fy2 > feet_local + 0.9 or fy2 < best:
 			continue
@@ -1720,35 +2546,218 @@ func surface_height_at(pos: Vector3, feet_y: float) -> float:
 ## The first viewer is the local player: while they are inside, the cutout
 ## shader drops geometry above them around a wide cylinder so the top-down
 ## camera still sees the kid through the upper floors.
+## Floor index (0..2) of a world position: local Y / FLOOR_HEIGHT, clamped.
+func floor_at(pos: Vector3) -> int:
+	var lp := _to_local(pos)
+	return clampi(int(floorf((lp.y + 1.0) / FLOOR_HEIGHT)), 0, _floor_count - 1)
+
+
+## Floors a room occupies: x = lowest floor, y = highest floor. Stair and
+## escalator rooms span two floors; the elevator shaft spans all three.
+func _room_floor_range(room: Node3D) -> Vector2i:
+	var f0 := clampi(_room_floor_index(room), 0, _floor_count - 1)
+	if str(room.get("room_kind")) == "elevator":
+		# The elevator room prefab is only three voxels tall, but the shaft it
+		# represents runs through every floor of the mall.
+		return Vector2i(0, _floor_count - 1)
+	var h := maxi(1, int(room.get("size_in_voxels").y))
+	return Vector2i(f0, mini(f0 + h - 1, _floor_count - 1))
+
+
+func _door_floor(door: Node3D) -> int:
+	return clampi(int(roundf(door.position.y / FLOOR_HEIGHT)), 0, _floor_count - 1)
+
+
+## Public copies of the generated small store specs (all floors, or one).
+func store_specs(floor_index: int = -1) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for spec: Dictionary in _store_specs:
+		if floor_index >= 0 and int(spec["floor"]) != floor_index:
+			continue
+		out.append(spec.duplicate())
+	return out
+
+
+func _room_minimap_rect(room: Node3D) -> Rect2:
+	var tf := _room_tf(room)
+	var size := _room_size_of(room)
+	var minx := INF
+	var maxx := -INF
+	var minz := INF
+	var maxz := -INF
+	for sx: float in [-0.5, 0.5]:
+		for sz: float in [-0.5, 0.5]:
+			var p: Vector3 = tf * Vector3(size.x * sx, 0.0, size.z * sz)
+			minx = minf(minx, p.x)
+			maxx = maxf(maxx, p.x)
+			minz = minf(minz, p.z)
+			maxz = maxf(maxz, p.z)
+	return Rect2(minx, minz, maxx - minx, maxz - minz)
+
+
+## Floor plan for the HUD mini-map (mall mode). Rect positions are mall-local
+## metres (x = local X, z = local Z). Kinds: walk, lobby, shop (small store
+## interiors), combat (the 4 fight stores, cleared = cell cleared), upgrade,
+## boss, stair, escalator, elevator, store (small store footprint).
+## `entrances` lists the big room doorways on that floor as {x, z, dx, dz,
+## kind, label}: (x, z) is the doorway centre in mall-local metres and
+## (dx, dz) is the unit direction pointing INTO the room (the arrow the
+## mini-map draws). Room doors use the room kind (lobby, upgrade, boss, shop,
+## stair, escalator, elevator); the mall's front door in the lobby uses kind
+## "entrance". Small facade stores are not marked as entrances.
+func minimap_data(floor_i: int) -> Dictionary:
+	var f := clampi(floor_i, 0, _floor_count - 1)
+	var rects: Array[Dictionary] = []
+	var entrances: Array[Dictionary] = []
+	if _rooms_container != null and is_instance_valid(_rooms_container):
+		for child in _rooms_container.get_children():
+			if not (child is DungeonRoom3D):
+				continue
+			var room := child as DungeonRoom3D
+			var kind := str(room.get("room_kind"))
+			if kind == "corridor":
+				continue
+			var frange := _room_floor_range(room)
+			if f < frange.x or f > frange.y:
+				continue
+			var rect := _room_minimap_rect(room)
+			var out_kind := kind
+			var label := ""
+			var cleared := false
+			if kind == "shop":
+				out_kind = "combat"
+				for ci in _cell_rooms.size():
+					if _cell_rooms[ci] == room:
+						cleared = cell_is_cleared(ci)
+						label = cell_name(ci)
+						break
+			elif kind == "lobby":
+				label = "LOBBY"
+			elif kind == "upgrade":
+				label = "UPGRADE"
+			elif kind == "boss":
+				label = "SANTA"
+			elif kind == "stair":
+				label = "STAIRS"
+			elif kind == "escalator":
+				label = "ESCALATOR"
+			elif kind == "elevator":
+				label = "LIFT"
+			rects.append({"kind": out_kind, "x0": rect.position.x, "z0": rect.position.y, "x1": rect.end.x, "z1": rect.end.y, "label": label, "cleared": cleared})
+			_append_room_entrances(room, kind, label, f, entrances)
+	for gz in GRID_Z:
+		for gx in GRID_X:
+			if not _cell_is_walkable(f, gx, gz):
+				continue
+			var x0 := float(gx) * VOXEL.x - HALF_W
+			var z0 := BACK_Z + float(gz) * VOXEL.z
+			rects.append({"kind": "walk", "x0": x0, "z0": z0, "x1": x0 + VOXEL.x, "z1": z0 + VOXEL.z, "label": "", "cleared": false})
+	for spec: Dictionary in _store_specs:
+		if int(spec["floor"]) != f:
+			continue
+		var sr: Rect2 = spec["rect"] as Rect2
+		rects.append({"kind": "store", "x0": sr.position.x, "z0": sr.position.y, "x1": sr.end.x, "z1": sr.end.y, "label": str(spec["name"]), "cleared": false})
+	return {
+		"floor": f, "floor_count": _floor_count,
+		"bounds": Rect2(-HALF_W, BACK_Z, HALF_W * 2.0, FRONT_Z - BACK_Z),
+		"rects": rects,
+		"entrances": entrances,
+	}
+
+
+## Doorway arrows for a room on floor `f`: every room door that lands on this
+## floor contributes an arrow pointing into the room; the lobby also gets the
+## mall's front entrance door in its outer (+Z) wall.
+func _append_room_entrances(room: Node3D, kind: String, label: String, f: int, out: Array[Dictionary]) -> void:
+	if room == null or not is_instance_valid(room):
+		return
+	var tf := _room_tf(room)
+	var f0 := _room_floor_index(room)
+	for door_v: Variant in room.get_doors() as Array:
+		if not (door_v is DungeonRoom3D.Door):
+			continue
+		var door := door_v as DungeonRoom3D.Door
+		var door_floor := clampi(f0 + int(door.local_pos.y), 0, _floor_count - 1)
+		if door_floor != f:
+			continue
+		var face := RoomGeometry.door_face_point(room as DungeonRoom3D, door)
+		var wpos: Vector3 = tf * (face["pos"] as Vector3)
+		var outward: Vector3 = tf.basis * (face["dir"] as Vector3)
+		# Room doors face outward from the room: the entrance arrow points in.
+		var into := Vector2(-outward.x, -outward.z)
+		if into.length() < 0.01:
+			continue
+		into = into.normalized()
+		out.append({"x": wpos.x, "z": wpos.z, "dx": into.x, "dz": into.y, "kind": kind, "label": label})
+	if kind == "lobby" and f == f0:
+		# Front mall entrance (the lobby cuts this opening in its +Z wall; it
+		# is not a DungeonRoom door). Arrow points into the lobby.
+		var size := _room_size_of(room)
+		var entry: Vector3 = tf * Vector3(0.0, 0.0, size.z * 0.5)
+		var inward: Vector3 = tf.basis * Vector3(0.0, 0.0, -1.0)
+		var dir := Vector2(inward.x, inward.z)
+		if dir.length() > 0.01:
+			dir = dir.normalized()
+			out.append({"x": entry.x, "z": entry.z, "dx": dir.x, "dz": dir.y, "kind": "entrance", "label": "MAIN ENTRANCE"})
+
+
+## Real visibility culling for the mall (replaces the old cylinder cutout):
+##  * outside: exterior shell + roof + facade show, the whole interior hides;
+##  * inside on floor f: the outside walls/shell/facade/roof hide and every
+##    floor except f hides: only floor f's roots, rooms, doors, stores, decor,
+##    shoppers and elevator rails render. Stair rooms (floors 0-1), escalator
+##    rooms (floors 1-2) and the elevator shaft (0-2) stay visible on each
+##    floor they connect. viewer_positions[0] (local player) decides the
+##    floor; other viewers only keep the interior on if they are inside.
 func update_view(viewer_positions: Array[Vector3], allow_cutout: bool = true) -> void:
-	var any_inside := false
-	for p: Vector3 in viewer_positions:
-		if is_inside_mall(p):
-			any_inside = true
-			break
+	var inside := false
+	var view_floor := -1
+	# viewer_positions[0] is the local player and decides the view: outside
+	# means exterior only, inside means interior culled to that player's
+	# floor. Remote co-op positions never change what the local player sees.
+	if not viewer_positions.is_empty() and is_inside_for_view(viewer_positions[0]):
+		inside = true
+		view_floor = floor_at(viewer_positions[0])
+	_view_inside = inside
+	_view_floor = view_floor
+	if _shell_root != null and is_instance_valid(_shell_root):
+		_shell_root.visible = not inside
 	if _roof != null and is_instance_valid(_roof):
-		_roof.visible = not any_inside
+		_roof.visible = not inside
 	if _roof_snow != null and is_instance_valid(_roof_snow):
-		_roof_snow.visible = not any_inside
-	if _shopper_root != null and is_instance_valid(_shopper_root):
-		# Shoppers live beside the mall subtree (outside the cutout material
-		# pass) and only show while the interior is visible.
-		_shopper_root.visible = any_inside
+		_roof_snow.visible = not inside
 	if _interior_root != null and is_instance_valid(_interior_root):
-		_interior_root.visible = any_inside
-	elif not _floor_roots.is_empty():
-		for fr in _floor_roots:
-			fr.visible = any_inside
-	var cut_pos := Vector3.ZERO
-	var cut_on := false
-	# viewer_positions[0] is the local player. No cutout in the shoulder/aim
-	# view, and none on the top floor where no upper slab hides the kid.
-	if allow_cutout and not viewer_positions.is_empty() and is_inside_mall(viewer_positions[0]):
-		var local_y := _to_local(viewer_positions[0]).y
-		if local_y < floor_y_local(FLOOR_COUNT - 1) - 0.75:
-			cut_pos = viewer_positions[0]
-			cut_on = true
-	_update_cutout(cut_pos, cut_on)
+		_interior_root.visible = inside
+	for f in _floor_roots.size():
+		var fr := _floor_roots[f]
+		if fr != null and is_instance_valid(fr):
+			fr.visible = inside and f == view_floor
+	if _rooms_container != null and is_instance_valid(_rooms_container):
+		for child in _rooms_container.get_children():
+			if not (child is DungeonRoom3D):
+				continue
+			var room := child as DungeonRoom3D
+			var frange := _room_floor_range(room)
+			room.visible = inside and view_floor >= frange.x and view_floor <= frange.y
+	if _door_root != null and is_instance_valid(_door_root):
+		for child in _door_root.get_children():
+			var door := child as Node3D
+			if door != null:
+				door.visible = inside and _door_floor(door) == view_floor
+	if _connector_root != null and is_instance_valid(_connector_root):
+		_connector_root.visible = inside
+	if _shopper_root != null and is_instance_valid(_shopper_root):
+		_shopper_root.visible = inside
+	for i in _shoppers.size():
+		var sh := _shoppers[i]
+		if sh != null and is_instance_valid(sh):
+			var sf := _shopper_floors[i] if i < _shopper_floors.size() else 0
+			sh.visible = inside and sf == view_floor
+	_update_elevator_rails()
+	_update_elevator_shaft_view()
+	# Compatibility with the old cutout API: upper floors are culled by
+	# visibility now, so the cylinder cutout is always off.
+	_update_cutout(Vector3.ZERO, false)
 
 
 ## Replace the mall's opaque mesh materials with the shared cutout shader
@@ -1764,6 +2773,8 @@ func _install_cutout_materials() -> void:
 	for node: Node in _root.find_children("*", "MeshInstance3D", true, false):
 		var mi := node as MeshInstance3D
 		if mi == null or mi.mesh == null:
+			continue
+		if _cutout_skips(mi):
 			continue
 		for surface in mi.mesh.get_surface_count():
 			var src := mi.get_active_material(surface) as StandardMaterial3D
@@ -1788,6 +2799,29 @@ func _install_cutout_materials() -> void:
 				mi.material_override = cut
 			else:
 				mi.set_surface_override_material(surface, cut)
+
+
+## Only structure is removed by the cylinder cutout (floors, ceilings, walls,
+## shell, roof): storefront bays, props and the furniture dressed into the
+## rooms stay solid, so shops and their 3D text signs never vanish when the
+## kid walks up to them.
+func _cutout_skips(mi: MeshInstance3D) -> bool:
+	var node: Node = mi.get_parent()
+	while node != null and node != _root:
+		var nm := str(node.name)
+		if node is DungeonRoom3D:
+			# Inside a room the generated wall meshes (RoomWall children named
+			# "Mesh") and the generator's own geometry are cut; named decor is not.
+			var leaf := str(mi.name)
+			if leaf == "Mesh" and str(mi.get_parent().name).begins_with("RoomWall"):
+				return false
+			return not (leaf.begins_with("@MeshInstance3D") or leaf.begins_with("@Mesh"))
+		if nm.begins_with("MallStorefront_"):
+			return true
+		if nm.begins_with("Prop_"):
+			return nm != "Prop_mall_light_panel"
+		node = node.get_parent()
+	return false
 
 
 func _update_cutout(center: Vector3, active: bool) -> void:

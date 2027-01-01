@@ -116,6 +116,7 @@ func finalize(meta: Dictionary = {}) -> ReplayData:
 	data.map_id = str(meta.get("map_id", "street"))
 	data.map_name = str(meta.get("map_name", data.map_id.capitalize()))
 	data.game_mode = str(meta.get("game_mode", "ffa"))
+	data.map_seed = int(meta.get("map_seed", 0))
 	data.is_multiplayer = bool(meta.get("is_multiplayer", false))
 	data.players = players.duplicate(true)
 	data.score = int(meta.get("score", 0))
@@ -183,6 +184,7 @@ func build_clip(window_seconds: float = 4.5, meta: Dictionary = {}) -> ReplayDat
 	data.map_id = str(meta.get("map_id", "street"))
 	data.map_name = str(meta.get("map_name", data.map_id.capitalize()))
 	data.game_mode = str(meta.get("game_mode", "ffa"))
+	data.map_seed = int(meta.get("map_seed", 0))
 	data.is_multiplayer = true
 	data.players = players.duplicate(true)
 	data.score = int(meta.get("score", 0))

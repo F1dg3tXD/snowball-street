@@ -25,6 +25,8 @@ Game="*res://scripts/game_session.gd"
 Net="*res://scripts/net/network_manager.gd"
 DialogueManager="*res://addons/dialogue_manager/dialogue_manager.gd"
 InputIcons="*res://scripts/input_icons.gd"
+PhantomCameraManager="*res://addons/phantom_camera/scripts/managers/phantom_camera_manager.gd"
+XMBSave="*res://addons/godot_xmb/scripts/api.gd"
 
 [clean_copy_examples]
 
@@ -44,7 +46,7 @@ window/stretch/aspect="expand"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/dialogue_manager/plugin.cfg", "res://addons/godot_mcp/plugin.cfg", "res://addons/maaacks_menus_template/plugin.cfg", "res://addons/plugin_updater/plugin.cfg", "res://addons/SimpleDungeons/plugin.cfg", "res://addons/tube/plugin.cfg")
+enabled=PackedStringArray("res://addons/SimpleDungeons/plugin.cfg", "res://addons/dialogue_manager/plugin.cfg", "res://addons/godot_mcp/plugin.cfg", "res://addons/godot_xmb/plugin.cfg", "res://addons/maaacks_menus_template/plugin.cfg", "res://addons/phantom_camera/plugin.cfg", "res://addons/plugin_updater/plugin.cfg", "res://addons/tube/plugin.cfg")
 
 [filesystem]
 

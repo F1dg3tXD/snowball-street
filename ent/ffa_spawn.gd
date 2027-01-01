@@ -7,9 +7,9 @@ extends Area3D
 ## editor: drop the entity, move it, run the game.
 
 func _ready() -> void:
-	# In the editor the pad and label stay visible as debug shapes (this script
-	# is @tool, so the scene editor can show them). The running game only uses
-	# the spawn point and hides them.
+	# In the editor the pad stays visible as a debug shape (this script is
+	# @tool, so the scene editor can show it). The running game only uses the
+	# spawn point and hides it.
 	if Engine.is_editor_hint():
 		return
 	add_to_group("spawn_ffa")
@@ -23,7 +23,7 @@ func _ready() -> void:
 
 ## Hide the editor-only debug shapes in the running game.
 func hide_editor_markers() -> void:
-	for path: String in ["Pad", "Label"]:
+	for path: String in ["Pad"]:
 		var marker := get_node_or_null(path) as Node3D
 		if marker != null:
 			marker.visible = false

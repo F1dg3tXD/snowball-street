@@ -4,7 +4,7 @@ extends Area3D
 ## Map entity: the King of the Hill zone. Stand inside `radius` while no other
 ## player is inside to score. Set `radius` in the inspector to resize the hill:
 ## the editor's debug ring and rim follow it. The running game and replay
-## playback hide the ring, rim and label and only use the capture zone.
+## playback hide the ring and rim and only use the capture zone.
 
 @export var radius := 4.2:
 	set(value):
@@ -14,8 +14,8 @@ extends Area3D
 
 
 func _ready() -> void:
-	# In the editor the painted ring, rim and label stay visible as debug
-	# shapes at the zone size. The running game hides them.
+	# In the editor the painted ring and rim stay visible as debug shapes at
+	# the zone size. The running game hides them.
 	if Engine.is_editor_hint():
 		_apply_ring()
 		return
@@ -54,7 +54,7 @@ func contains_point(point: Vector3) -> bool:
 
 ## Hide the editor-only debug shapes in the running game.
 func hide_editor_markers() -> void:
-	for path: String in ["Ring", "Rim", "Label"]:
+	for path: String in ["Ring", "Rim"]:
 		var marker := get_node_or_null(path) as Node3D
 		if marker != null:
 			marker.visible = false

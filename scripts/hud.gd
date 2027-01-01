@@ -43,6 +43,8 @@ var _homing_panel: PanelContainer
 var _homing_gauge: HomingGauge
 var _homing_state: Label
 var _toast_label: Label
+var _world_prompt_label: Label
+var _world_prompt_text := ""
 var _down_label: Label
 var _tutorial_panel: PanelContainer
 var _tutorial_step_label: Label
@@ -64,6 +66,12 @@ var _result_nav: MenuInput
 var _result_note: Label
 var _gameover_tip: Label
 var _minimap: Minimap
+## Last mall floor-plan update while the mini-map was hidden; applied as soon
+## as the mini-map is shown again.
+var _mall_minimap_pending := false
+var _mall_minimap_layout: Dictionary = {}
+var _mall_minimap_player := Vector2.ZERO
+var _mall_minimap_yaw := 0.0
 var _leaderboard_box: VBoxContainer
 var _leaderboard_title: Label
 var _leaderboard_rows: VBoxContainer
@@ -81,6 +89,9 @@ var _homing_ready := true
 
 
 func _ready() -> void:
+	# Game UI band (16..199) used by XMBSave: save thumbnails hide every
+	# CanvasLayer on this band so the preview shows only the game world.
+	layer = 16
 	_root = Control.new()
 	_root.name = "Root"
 	add_child(_root)
@@ -95,6 +106,7 @@ func _ready() -> void:
 	_build_homing_panel()
 	_build_cover_badge()
 	_build_toast()
+	_build_world_prompt()
 	_build_down_label()
 	_build_gameover_overlay()
 	_build_scoreboard()
@@ -390,6 +402,24 @@ func _build_toast() -> void:
 	_toast_label.modulate.a = 0.0
 
 
+## Bottom-strip interaction prompt (gate, mall sliding doors, liftable prop).
+## This replaces the old floating 2D labels in the 3D world.
+func _build_world_prompt() -> void:
+	_world_prompt_label = _label("", 18, SUNNY, NAVY, 6, HORIZONTAL_ALIGNMENT_CENTER)
+	_world_prompt_label.name = "WorldPrompt"
+	_root.add_child(_world_prompt_label)
+	_world_prompt_label.anchor_left = 0.5
+	_world_prompt_label.anchor_right = 0.5
+	_world_prompt_label.anchor_top = 1.0
+	_world_prompt_label.anchor_bottom = 1.0
+	_world_prompt_label.offset_left = -420.0
+	_world_prompt_label.offset_right = 420.0
+	_world_prompt_label.offset_top = -166.0
+	_world_prompt_label.offset_bottom = -132.0
+	_world_prompt_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_world_prompt_label.visible = false
+
+
 func _build_down_label() -> void:
 	_down_label = _label("DOWN!", 28, Color("ff8fa3"), Color("3a0d1f"), 8, HORIZONTAL_ALIGNMENT_CENTER)
 	_root.add_child(_down_label)
@@ -502,7 +532,12 @@ func _build_minimap() -> void:
 func set_minimap_visible(value: bool) -> void:
 	if _minimap != null and is_instance_valid(_minimap):
 		_minimap.visible = value
-		if not value:
+		if value:
+			if _mall_minimap_pending:
+				_mall_minimap_pending = false
+				_minimap.set_mall_state(_mall_minimap_layout, _mall_minimap_player, _mall_minimap_yaw)
+		else:
+			_mall_minimap_pending = false
 			_minimap.clear()
 
 
@@ -510,9 +545,39 @@ func minimap_node() -> Minimap:
 	return _minimap
 
 
+## Feed the neighborhood mini-map (13 x 13 grid). Leaves mall floor mode.
 func update_minimap(revealed: Dictionary, completed: Dictionary, danger: Dictionary, player_cell: Vector2i, player_yaw: float = 0.0, labels: Dictionary = {}) -> void:
+	_mall_minimap_pending = false
 	if _minimap != null and is_instance_valid(_minimap) and _minimap.visible:
 		_minimap.set_state(revealed, completed, danger, player_cell, player_yaw, labels)
+
+
+## Feed the mall floor plan for the floor the kid is on. While the mini-map is
+## hidden the last layout is remembered and applied when it is shown.
+func update_mall_minimap(layout: Dictionary, player_local: Vector2, player_yaw_local: float = 0.0) -> void:
+	_mall_minimap_layout = layout.duplicate(true)
+	_mall_minimap_player = player_local
+	_mall_minimap_yaw = player_yaw_local
+	if _minimap != null and is_instance_valid(_minimap) and _minimap.visible:
+		_mall_minimap_pending = false
+		_minimap.set_mall_state(_mall_minimap_layout, _mall_minimap_player, _mall_minimap_yaw)
+	else:
+		_mall_minimap_pending = true
+
+
+## Leave mall floor mode without hiding the mini-map (the next update_minimap
+## call redraws the neighborhood grid).
+func clear_mall_minimap() -> void:
+	_mall_minimap_pending = false
+	_mall_minimap_layout = {}
+	_mall_minimap_player = Vector2.ZERO
+	_mall_minimap_yaw = 0.0
+	if _minimap != null and is_instance_valid(_minimap):
+		_minimap.clear_mall_state()
+
+
+func has_pending_mall_minimap() -> bool:
+	return _mall_minimap_pending
 
 
 ## Hide the leaderboard table on the result screen (non-dungeon modes).
@@ -723,6 +788,21 @@ func set_cover(active: bool) -> void:
 	_cover_panel.visible = active
 
 
+## One-line interaction prompt above the toast. Empty text hides it.
+func set_world_prompt(text: String) -> void:
+	var cleaned := text.strip_edges()
+	if cleaned == _world_prompt_text:
+		return
+	_world_prompt_text = cleaned
+	if _world_prompt_label != null:
+		_world_prompt_label.text = cleaned
+		_world_prompt_label.visible = cleaned != ""
+
+
+func world_prompt_text() -> String:
+	return _world_prompt_text
+
+
 func set_muted(value: bool) -> void:
 	_muted = value
 	_update_sound_label()
@@ -846,6 +926,7 @@ func show_playing() -> void:
 	_sound_label.visible = true
 	_scoreboard_overlay.visible = false
 	_down_label.visible = false
+	set_world_prompt("")
 	_gameover_title.text = "GAME OVER"
 	_gameover_title.add_theme_color_override("font_color", Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a0d1f"))
@@ -885,6 +966,7 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 	_down_label.visible = false
 	_help_panel.visible = false
 	_wave_banner.visible = false
+	set_world_prompt("")
 	_gameover_title.text = "GAME OVER"
 	_gameover_title.add_theme_color_override("font_color", Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a0d1f"))
@@ -914,6 +996,7 @@ func show_match_over(title: String, detail: String, score_value: int = -1, win: 
 	_down_label.visible = false
 	_help_panel.visible = false
 	_wave_banner.visible = false
+	set_world_prompt("")
 	_gameover_title.text = title
 	_gameover_title.add_theme_color_override("font_color", SUNNY if win else Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a2a05") if win else Color("3a0d1f"))

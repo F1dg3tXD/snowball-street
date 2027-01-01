@@ -47,6 +47,14 @@ var lane_bounds := true
 ## Floor height for multi-floor mall cells (0 on the street). Rivals stay on
 ## their shop cell floor.
 var floor_y := 0.0
+## Infinite Dungeon rivals belong to one fenced neighborhood: when active,
+## the rival never leaves cell_bounds (world XZ Rect2) and only aggros while
+## the target (the kid) is inside that home area.
+var cell_bounds := Rect2()
+var cell_bounds_active := false
+## Infinite Dungeon: district id (a0..a5) of the fenced neighborhood this
+## rival was spawned in, or "" outside that mode.
+var home_district := ""
 
 var _visual: Node3D
 var _shadow: MeshInstance3D
@@ -102,6 +110,18 @@ func setup(p_wave: int, color_index: int, p_target: Node3D, p_anchor: Vector3, r
 	_strafe_speed = rng.randf_range(1.2, 1.85)
 	_strafe_radius = rng.randf_range(0.8, 1.25)
 	_peek_timer = rng.randf_range(0.35, 0.9)
+
+
+## Tie this rival to a home area rectangle (world XZ): one fenced
+## neighborhood in Infinite Dungeon. Called when a neighborhood wave spawns.
+func set_cell_bounds(rect: Rect2, district_id: String = "") -> void:
+	cell_bounds = rect
+	cell_bounds_active = true
+	home_district = district_id
+
+
+func has_cell_bounds() -> bool:
+	return cell_bounds_active
 
 
 ## Plot twist modifier from Neighborhood.plot_twist_for_seed(). Heavy rivals
@@ -215,6 +235,18 @@ func _physics_process(delta: float) -> void:
 		if chosen is Node3D:
 			target = chosen as Node3D
 
+	# Home-bound rivals only aggro while their target stands inside their own
+	# fenced neighborhood; otherwise they wait where they are inside it.
+	if cell_bounds_active:
+		var inside_cell := false
+		if target != null and is_instance_valid(target):
+			var tp := target.global_position
+			inside_cell = cell_bounds.grow(0.5).has_point(Vector2(tp.x, tp.z)) and absf(tp.y - floor_y) <= 2.0
+		if not inside_cell:
+			velocity = Vector3.ZERO
+			_animate(delta, false)
+			return
+
 	# Combat: strafe around the chosen cover anchor and peek toward the player.
 	_peek_timer -= delta
 	if _peek_timer <= 0.0:
@@ -239,6 +271,9 @@ func _physics_process(delta: float) -> void:
 	if lane_bounds:
 		global_position.x = clampf(global_position.x, -6.2, 6.2)
 		global_position.z = clampf(global_position.z, anchor.z - 2.4, anchor.z + 2.0)
+	elif cell_bounds_active:
+		global_position.x = clampf(global_position.x, cell_bounds.position.x, cell_bounds.end.x)
+		global_position.z = clampf(global_position.z, cell_bounds.position.y, cell_bounds.end.y)
 
 	if _target_alive():
 		_throw_timer -= delta
@@ -247,9 +282,12 @@ func _physics_process(delta: float) -> void:
 			var can_throw := global_position.z < target.global_position.z - 4.0
 			if not lane_bounds:
 				# Arena survival: rival kids cover the whole map and throw at
-				# the player from any direction within range.
+				# the player from any direction within range. Dungeon rivals
+				# only throw at a kid inside their home neighborhood.
 				var flat_dist := Vector2(target.global_position.x - global_position.x, target.global_position.z - global_position.z).length()
 				can_throw = flat_dist < 26.0
+				if cell_bounds_active:
+					can_throw = can_throw and cell_bounds.grow(0.5).has_point(Vector2(target.global_position.x, target.global_position.z))
 			if can_throw:
 				_throw_at_player()
 

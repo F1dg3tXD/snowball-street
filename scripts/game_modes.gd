@@ -98,6 +98,19 @@ static func normalize(id: String, multiplayer: bool = false) -> String:
 	return id if SOLO_MODES.has(id) else INFINITE
 
 
+## True when the mode builds its world from a seed the player may choose:
+## Infinite Dungeon and Santa Hunt (generated Snowball Street neighborhood)
+## and Infinite Run (streamed procedural street). Static arenas and the
+## tutorial do not use a map seed.
+static func uses_map_seed(id: String) -> bool:
+	return id == DUNGEON or id == INFINITE or id == COOP
+
+
+## True for the generated Snowball Street neighborhood modes.
+static func is_neighborhood_mode(id: String) -> bool:
+	return id == DUNGEON or id == COOP
+
+
 static func is_team_mode(id: String) -> bool:
 	return id == TDM or id == CTF
 

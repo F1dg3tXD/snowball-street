@@ -1,9 +1,11 @@
 class_name PotgOverlay
 extends CanvasLayer
 ## Full-screen "PLAY OF THE GAME" recap shown at the end of a round or game.
-## A SubViewport plays the auto-generated highlight (10-30 s, player camera on
-## the highlight's star) over the result screen, with the title, the star's
-## name and the reason. A / Enter / click / B / Esc / Start skips it; when the
+## A SubViewport plays the auto-generated highlight (10-30 s) over the result
+## screen, with the title, the star's name and the reason. The replay's Phantom
+## Camera cinematic direction is enabled for the recap so the camera cuts
+## between tweened wide, close, action and dolly PhantomCamera3D shots around
+## the highlight's star. A / Enter / click / B / Esc / Start skips it; when the
 ## clip ends it closes by itself and emits finished(skipped).
 
 signal finished(skipped: bool)
@@ -163,6 +165,9 @@ func start(replay: ReplayData, info: Dictionary) -> void:
 	_playback.load_replay(replay)
 	_playback.set_focus_peer(peer, false)
 	_playback.set_camera_mode(ReplayPlayback.CamMode.PLAYER, false)
+	# Directed Phantom Camera shots (orbit / close / action / dolly) with
+	# PhantomCameraTween cuts for the Play of the Game.
+	_playback.set_cinematic_enabled(true, true)
 	_playback.speed = 1.0
 	_playback.seek(_clip_start)
 	_playback.playing = true

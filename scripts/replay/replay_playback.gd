@@ -42,6 +42,9 @@ var _cam: Camera3D
 var _world: StreetWorld = null
 var _uses_stream := false
 var _arena: Node3D = null
+## Generated Santa Hunt / Infinite Dungeon neighborhood shown for procedural
+## replays (built with the replay's saved map seed).
+var _neighborhood: Neighborhood = null
 var _actors: Dictionary = {}       # peer -> RemotePlayer
 var _enemies: Dictionary = {}      # id -> RemotePlayer
 var _balls: Array[Dictionary] = []
@@ -52,6 +55,8 @@ var _focus_index := 0
 var _cam_pos := Vector3.ZERO
 var _cam_look := Vector3.ZERO
 var _has_cam := false
+var _rig: ReplayCameraRig = null
+var _cinematic_enabled := false
 var _initialized := false
 var _last_tick_state: Dictionary = {}
 
@@ -80,6 +85,13 @@ func _build_roots() -> void:
 	_cam.far = 500.0
 	_cam.current = true
 	add_child(_cam)
+	# Phantom Camera rig: one host under the replay camera and a PhantomCamera3D
+	# per replay camera mode (FOLLOW / PLAYER / FLY) plus four directed
+	# cinematic shots for highlights and the Play of the Game.
+	_rig = ReplayCameraRig.new()
+	_rig.name = "ReplayCameraRig"
+	add_child(_rig)
+	_rig.setup(_cam)
 
 
 ## Load a replay and prepare the world. Does not start playback.
@@ -114,8 +126,12 @@ func _clear_replay() -> void:
 	_balls.clear()
 	_world = null
 	_arena = null
+	_neighborhood = null
 	_uses_stream = false
 	_has_cam = false
+	_cinematic_enabled = false
+	if _rig != null and is_instance_valid(_rig):
+		_rig.reset_for_new_replay()
 	_event_cursor = 0
 	_last_tick_state = {}
 
@@ -123,7 +139,8 @@ func _clear_replay() -> void:
 func _build_environment() -> void:
 	var map_id := replay.map_id
 	var known := GameMaps.has_map(map_id)
-	var cfg: Dictionary = GameMaps.get_map(map_id) if known else _fallback_theme()
+	var procedural := GameModes.is_neighborhood_mode(replay.game_mode) or map_id == "coop"
+	var cfg: Dictionary = GameMaps.get_map(map_id) if known else (GameMaps.get_map("street") if procedural else _fallback_theme())
 	var env_node := WorldEnvironment.new()
 	env_node.name = "Environment"
 	var env := Environment.new()
@@ -161,12 +178,22 @@ func _build_environment() -> void:
 	sun.shadow_normal_bias = 1.3
 	_world_root.add_child(sun)
 
+	if procedural:
+		# Procedural map (Santa Hunt co-op, Infinite Dungeon or any generated
+		# replay): rebuild the same neighborhood from the saved map seed.
+		_neighborhood = Neighborhood.new()
+		_neighborhood.name = "Neighborhood"
+		_world_root.add_child(_neighborhood)
+		_neighborhood.build(replay.map_seed if replay.map_seed > 0 else 1)
+		return
 	if known and replay.game_mode == "infinite" and GameMaps.is_mod(map_id) == false:
 		# Solo Infinite Run: rebuild the streamed street around the runner.
 		_world = StreetWorld.new()
 		_world.name = "Street"
 		_world.configure(map_id)
 		_world_root.add_child(_world)
+		# Rebuild the same streamed street when the replay saved a seed.
+		_world.set_seed(replay.map_seed)
 		_world.reset_stream()
 		_uses_stream = true
 		return
@@ -335,8 +362,37 @@ func set_camera_mode(mode: int, snap_camera: bool = true) -> void:
 		fly_yaw = atan2(-fwd.x, -fwd.z)
 		fly_pitch = asin(clampf(fwd.y, -0.98, 0.98))
 	camera_mode = next
-	if snap_camera:
-		update_camera(0.0, true)
+	if snap_camera or _cinematic_enabled:
+		update_camera(0.0, snap_camera)
+
+
+## Enable or disable the directed cinematic Phantom Camera shots (Play of the
+## Game, highlight clips and highlight renders). When disabled the replay
+## returns to its manual camera_mode PhantomCamera3D.
+func set_cinematic_enabled(enabled: bool, snap_camera: bool = false) -> void:
+	if _cinematic_enabled == enabled:
+		return
+	_cinematic_enabled = enabled
+	if _rig != null and is_instance_valid(_rig):
+		_rig.reset_cinematic()
+	update_camera(0.0, snap_camera)
+
+
+func is_cinematic_enabled() -> bool:
+	return _cinematic_enabled
+
+
+## Name of the current cinematic shot ("orbit", "close", "action", "dolly")
+## or "" while the manual replay camera modes are active.
+func current_shot_name() -> String:
+	if _rig == null or not is_instance_valid(_rig):
+		return ""
+	return _rig.current_shot_name()
+
+
+## The Phantom Camera rig that drives the replay camera.
+func camera_rig() -> ReplayCameraRig:
+	return _rig
 
 
 func fly_pos_hold(pos: Vector3) -> void:
@@ -357,8 +413,9 @@ func fly_move(input: Vector3, look: Vector2, delta: float) -> void:
 	var right := Vector3(cos(fly_yaw), 0.0, -sin(fly_yaw))
 	fly_pos += (right * input.x + Vector3.UP * input.y + fwd_flat * input.z) * fly_speed * delta
 	fly_pos.y = clampf(fly_pos.y, -2.0, 80.0)
-	fly_pos.x = clampf(fly_pos.x, -120.0, 120.0)
-	fly_pos.z = clampf(fly_pos.z, -160.0, 160.0)
+	# Wide enough to explore the whole 464 m generated neighborhood.
+	fly_pos.x = clampf(fly_pos.x, -260.0, 260.0)
+	fly_pos.z = clampf(fly_pos.z, -260.0, 260.0)
 
 
 func change_fly_speed(factor: float) -> void:
@@ -768,50 +825,67 @@ func _spawn_puff(pos: Vector3, color: Color = Color("f6faff")) -> void:
 ## snap_camera is true the camera jumps straight to its target pose (used for
 ## scrubbing and fixed-step video frames); otherwise it eases smoothly.
 func update_camera(delta: float, snap_camera: bool = false) -> void:
-	if _cam == null:
-		return
-	if camera_mode == CamMode.FLY:
-		var fwd := Vector3(-sin(fly_yaw) * cos(fly_pitch), sin(fly_pitch), -cos(fly_yaw) * cos(fly_pitch))
-		_cam.global_position = fly_pos
-		_cam.look_at(fly_pos + fwd, Vector3.UP)
-		_cam_pos = fly_pos
+	if _cam == null or _rig == null or not is_instance_valid(_rig):
 		return
 	var focus := _focus_pos
 	var yaw := _focus_yaw
+	var actor: RemotePlayer = null
 	if replay != null and _actors.has(focus_peer):
-		var actor := _actors[focus_peer] as RemotePlayer
+		actor = _actors[focus_peer] as RemotePlayer
 		if actor != null and is_instance_valid(actor):
 			focus = actor.global_position
 			yaw = actor.target_yaw
 			_focus_pos = focus
 			_focus_yaw = yaw
-	var desired_pos := Vector3.ZERO
-	var desired_look := Vector3.ZERO
-	if camera_mode == CamMode.PLAYER:
-		var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
-		var right := fwd.cross(Vector3.UP).normalized()
-		var pivot := focus + Vector3(0.0, 1.5, 0.0)
-		desired_pos = pivot - fwd * 3.6 + right * 0.9 + Vector3(0.0, 0.45, 0.0)
-		desired_look = pivot + fwd * 6.0 + right * 0.3 + Vector3(0.0, -0.15, 0.0)
+	# Feed the rig: the focused player, the free-fly state and every nearby
+	# actor / enemy / snowball so the cinematic shots can frame the action.
+	_rig.focus_pos = focus
+	_rig.focus_yaw = yaw
+	_rig.focus_actor = actor
+	_rig.fly_pos = fly_pos
+	_rig.fly_yaw = fly_yaw
+	_rig.fly_pitch = fly_pitch
+	_rig.action_points = _collect_action_points(focus)
+	if _cinematic_enabled:
+		_rig.apply_cinematic(time, snap_camera)
 	else:
-		desired_pos = focus + Vector3(0.0, 16.5, 11.0)
-		desired_look = focus + Vector3(0.0, 0.4, -3.5)
-	if snap_camera or not _has_cam:
-		_cam_pos = desired_pos
-		_cam_look = desired_look
-		_has_cam = true
-	else:
-		var blend := 1.0 - exp(-7.0 * maxf(delta, 0.0))
-		_cam_pos = _cam_pos.lerp(desired_pos, blend)
-		_cam_look = _cam_look.lerp(desired_look, blend)
-	_cam.global_position = _cam_pos
-	if _cam_pos.distance_to(_cam_look) > 0.05:
-		_cam.look_at(_cam_look, Vector3.UP)
+		_rig.apply_manual(camera_mode, delta, snap_camera)
+	_has_cam = true
+
+
+func _collect_action_points(focus: Vector3) -> Array[Vector3]:
+	var pts: Array[Vector3] = []
+	var range_sq := ReplayCameraRig.ACTION_RANGE * ReplayCameraRig.ACTION_RANGE
+	for peer_variant: Variant in _actors.keys():
+		var a := _actors[peer_variant] as Node3D
+		if a == null or not is_instance_valid(a) or a.is_queued_for_deletion():
+			continue
+		var p := a.global_position
+		if Vector2(p.x - focus.x, p.z - focus.z).length_squared() <= range_sq:
+			pts.append(p)
+	for id_variant: Variant in _enemies.keys():
+		var e := _enemies[id_variant] as Node3D
+		if e == null or not is_instance_valid(e) or e.is_queued_for_deletion():
+			continue
+		var pe := e.global_position
+		if Vector2(pe.x - focus.x, pe.z - focus.z).length_squared() <= range_sq:
+			pts.append(pe)
+	for ball_variant: Variant in _balls:
+		var ball: Dictionary = ball_variant as Dictionary
+		var pb: Vector3 = ball.get("pos", Vector3.ZERO) as Vector3
+		if Vector2(pb.x - focus.x, pb.z - focus.z).length_squared() <= range_sq:
+			pts.append(pb)
+	return pts
 
 
 ## Camera currently used (for tests and the viewer).
 func camera() -> Camera3D:
 	return _cam
+
+
+## The generated neighborhood built for a procedural replay (null otherwise).
+func neighborhood() -> Neighborhood:
+	return _neighborhood
 
 
 func focus_position() -> Vector3:

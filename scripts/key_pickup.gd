@@ -16,7 +16,6 @@ var total := 1
 var collected_flag := false
 var _model: BakedPropModel
 var _light: OmniLight3D
-var _label: Label3D
 
 
 ## p_slot / p_total index this key among the keys a plot dropped (0-based).
@@ -47,18 +46,11 @@ func _ready() -> void:
 	_light.position = Vector3(0.0, 1.5, 0.0)
 	add_child(_light)
 
-	_label = Label3D.new()
-	_label.name = "KeyLabel"
-	_label.text = "GIANT KEY" if total <= 1 else "GIANT KEY %d/%d" % [slot + 1, total]
-	_label.font_size = 48
-	_label.pixel_size = 0.0056
-	_label.outline_size = 16
-	_label.modulate = Color("ffe08a")
-	_label.outline_modulate = Color("5a3a08")
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.no_depth_test = true
-	_label.position = Vector3(0.0, 2.9, 0.0)
-	add_child(_label)
+
+## Name of the key in a multi-key drop ("GIANT KEY 1/2"); the HUD toast
+## names it when collected instead of a floating world label.
+func display_text() -> String:
+	return "GIANT KEY" if total <= 1 else "GIANT KEY %d/%d" % [slot + 1, total]
 
 
 func model() -> BakedPropModel:

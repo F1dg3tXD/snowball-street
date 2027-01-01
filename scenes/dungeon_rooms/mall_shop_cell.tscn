@@ -6,7 +6,7 @@
 script = ExtResource("1")
 room_kind = "shop"
 size_in_voxels = Vector3i(2, 1, 2)
-voxel_scale = Vector3(12, 6, 12.5)
+voxel_scale = Vector3(12, 6, 12)
 min_count = 0
 max_count = 1
 show_debug_in_editor = false

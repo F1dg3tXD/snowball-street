@@ -15,9 +15,24 @@ extends AudioStreamPlayer
 const RATE := 22050
 const CLIP_NAMES: Array[StringName] = [&"explore", &"combat", &"boss"]
 const BPM := {"explore": 104.0, "combat": 146.0, "boss": 128.0}
+## LMMS-rendered looping clips (see src/lmms_music/build_music.js and
+## render_music.sh). Each file is a real multi-track song arranged for its
+## state: explore = "Snowfall Promenade" (F major, 104 BPM, 48 bars),
+## combat = "Snowball Rush" (D minor, 146 BPM, 48 bars) and
+## boss = "The Grotto Guard" (D minor, 128 BPM, 48 bars). Every song runs
+## through several sections (intro, A/B themes, bridge and full return) with
+## different melodies, instruments and drum grooves so the loop stays varied.
+const CLIP_DIR := "res://audio/music/"
+const CLIP_FILES := {
+	"explore": "explore.wav",
+	"combat": "combat.wav",
+	"boss": "boss.wav",
+}
 
-## Cached synthesized loops shared by every DynamicMusic instance.
+## Cached clips shared by every DynamicMusic instance. Clips are the rendered
+## LMMS WAV files when present, else the procedural fallback synth below.
 static var _clip_cache: Dictionary = {}
+static var _clip_sources: Dictionary = {}
 
 var _interactive: AudioStreamInteractive = null
 var _state := "explore"
@@ -116,21 +131,64 @@ func stop_music() -> void:
 		_interactive.set_initial_clip(maxi(0, CLIP_NAMES.find(StringName(_state))))
 
 
-# -- Procedural clips ---------------------------------------------------------
+# -- Clip sources ---------------------------------------------------------------
 
+## Res path of the LMMS-rendered WAV for a clip key.
+static func clip_path(key: String) -> String:
+	return CLIP_DIR + str(CLIP_FILES.get(key, key + ".wav"))
+
+
+## "lmms" when the clip came from the rendered LMMS song, "synth" for the
+## procedural fallback (only used when the WAV file is missing).
+static func clip_source(key: String) -> String:
+	_clip_for(key)
+	return str(_clip_sources.get(key, "synth"))
+
+
+## Looping AudioStreamWAV for a clip key (cached per process).
 static func _clip_for(key: String) -> AudioStreamWAV:
 	if _clip_cache.has(key):
 		return _clip_cache[key] as AudioStreamWAV
-	var wav: AudioStreamWAV
-	match key:
-		"combat":
-			wav = _synth_combat()
-		"boss":
-			wav = _synth_boss()
-		_:
-			wav = _synth_explore()
+	var wav := _load_rendered_clip(key)
+	if wav == null:
+		wav = _synth_fallback(key)
+		_clip_sources[key] = "synth"
+	else:
+		_clip_sources[key] = "lmms"
 	_clip_cache[key] = wav
 	return wav
+
+
+## Load the LMMS-rendered WAV as a seamless looping AudioStreamWAV.
+static func _load_rendered_clip(key: String) -> AudioStreamWAV:
+	var path := clip_path(key)
+	if not ResourceLoader.exists(path):
+		return null
+	var res: Resource = load(path)
+	if not (res is AudioStreamWAV):
+		return null
+	var wav := (res as AudioStreamWAV).duplicate() as AudioStreamWAV
+	if wav == null:
+		return null
+	var frames := int(round(wav.get_length() * float(maxi(1, wav.mix_rate))))
+	if wav.format == AudioStreamWAV.FORMAT_16_BITS and wav.data.size() > 0:
+		var bytes_per_frame := 2 * (2 if wav.stereo else 1)
+		frames = wav.data.size() / bytes_per_frame
+	if frames <= 0:
+		return null
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = frames
+	return wav
+
+
+static func _synth_fallback(key: String) -> AudioStreamWAV:
+	match key:
+		"combat":
+			return _synth_combat()
+		"boss":
+			return _synth_boss()
+	return _synth_explore()
 
 
 static func _wrap_loop(data: PackedByteArray, frames: int) -> AudioStreamWAV:

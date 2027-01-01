@@ -29,6 +29,9 @@ const MOVE_DISTANCE := 2.5
 const THROW_TARGET_DISTANCE := 5.0
 const HOMING_TARGET_DISTANCE := 8.0
 const TUTORIAL_DIALOGUE := "res://dialogues/tutorial.dialogue"
+## Seconds the Phantom Camera holds its punch-in on Coach Frost and the kid
+## when a lesson line appears, before returning to the gameplay view.
+const COACH_SHOT_TIME := 1.6
 
 ## Fallback lines (also replace the dialogue file if it fails to load). The
 ## `cue` field matches a cue in res://dialogues/tutorial.dialogue.
@@ -100,6 +103,7 @@ func begin(main_node: Node, player_node: Player, hud_node: GameHUD) -> void:
 ## Called on a restart: Main clears the actors (the dummy and the coach too),
 ## so the director forgets them and returns to step 1.
 func restart() -> void:
+	_end_coach_shot()
 	_dummy = null
 	_coach = null
 	_coach_request += 1
@@ -222,6 +226,9 @@ func _show_coach_line(cue: String, fallback: String, for_step: int) -> void:
 	if not complete and for_step != step:
 		return
 	_coach.set_speech(text, 0.0)
+	# Phantom Camera punch-in: hold a close two shot on the Coach and the kid
+	# while the lesson line appears, then hand the view back to gameplay.
+	_coach_line_shot(token)
 
 
 func _advance() -> void:
@@ -232,6 +239,7 @@ func _advance() -> void:
 	if step >= STEPS.size():
 		complete = true
 		_coach_request += 1
+		_end_coach_shot()
 		if _hud != null:
 			_hud.clear_tutorial_step()
 		finished.emit()
@@ -253,6 +261,39 @@ func _enter_step() -> void:
 
 ## Move the training dummy `distance` metres ahead of the kid. One dummy lasts
 ## the whole tutorial: a snowball can never knock it out or make it go away.
+func _tutorial_camera() -> FollowCamera:
+	if _main != null and is_instance_valid(_main):
+		var cam: Variant = _main.get("camera")
+		if cam is FollowCamera:
+			return cam as FollowCamera
+	return null
+
+
+## Punch in on the Coach and the kid for COACH_SHOT_TIME seconds. `token` is
+## the coach-line request id: if a newer line (or the end of the tutorial)
+## took over, the old timer leaves the newer shot alone.
+func _coach_line_shot(token: int) -> void:
+	if not is_instance_valid(_coach):
+		return
+	var cam := _tutorial_camera()
+	if cam == null or not cam.has_method("begin_dialogue_shot"):
+		return
+	cam.begin_dialogue_shot(_coach, _player, {"duration": 0.3})
+	await get_tree().create_timer(COACH_SHOT_TIME).timeout
+	if token == _coach_request and is_instance_valid(cam) and cam.has_method("end_dialogue_shot"):
+		cam.end_dialogue_shot()
+
+
+func _end_coach_shot() -> void:
+	var cam := _tutorial_camera()
+	if cam != null and cam.has_method("end_dialogue_shot"):
+		cam.end_dialogue_shot()
+
+
+func _exit_tree() -> void:
+	_end_coach_shot()
+
+
 func _place_dummy(distance: float) -> void:
 	if _main == null or _player == null:
 		return

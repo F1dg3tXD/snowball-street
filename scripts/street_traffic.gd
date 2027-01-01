@@ -12,9 +12,12 @@ extends Node3D
 ## group.
 
 const CELL_SIZE := 16.0
-const GRID_HALF_CELLS := 6.0
+const GRID_SIZE := 29
+const GRID_HALF_CELLS := 14.0
 const MIN_RUN_CELLS := 3
-const MAX_CARS := 6
+const MAX_CARS := 12
+## Street runs that get a pair of cars (one per direction) before extras.
+const MAX_RUNS := 6
 const LANE_OFFSET := 2.4
 ## How far a car centre travels into the first/last cell (keeps the whole car
 ## on the paved cell edge: 5.8 + 1.75 m car half length < 8 m cell half).
@@ -39,14 +42,14 @@ static func find_runs(cells: Array[Vector2i]) -> Array[Dictionary]:
 	for c: Vector2i in cells:
 		has[c] = true
 	var runs: Array[Dictionary] = []
-	for row in 13:
+	for row in GRID_SIZE:
 		var col := 0
-		while col < 13:
+		while col < GRID_SIZE:
 			if not has.has(Vector2i(col, row)):
 				col += 1
 				continue
 			var start_c := col
-			while col < 13 and has.has(Vector2i(col, row)):
+			while col < GRID_SIZE and has.has(Vector2i(col, row)):
 				col += 1
 			var count := col - start_c
 			if count >= MIN_RUN_CELLS:
@@ -56,14 +59,14 @@ static func find_runs(cells: Array[Vector2i]) -> Array[Dictionary]:
 					"end_center": _cell_center(col - 1, row),
 					"cells": count, "axis": "h", "line": row,
 				})
-	for column in 13:
+	for column in GRID_SIZE:
 		var row2 := 0
-		while row2 < 13:
+		while row2 < GRID_SIZE:
 			if not has.has(Vector2i(column, row2)):
 				row2 += 1
 				continue
 			var start_r := row2
-			while row2 < 13 and has.has(Vector2i(column, row2)):
+			while row2 < GRID_SIZE and has.has(Vector2i(column, row2)):
 				row2 += 1
 			var count2 := row2 - start_r
 			if count2 >= MIN_RUN_CELLS:
@@ -140,7 +143,7 @@ func setup(seed_value: int, cells: Array[Vector2i], focus: Vector3 = Vector3.ZER
 		return float(a["rank"]) < float(b["rank"])
 	)
 	var chosen: Array[int] = []
-	for i in mini(3, ranked.size()):
+	for i in mini(MAX_RUNS, ranked.size()):
 		chosen.append(int(ranked[i]["index"]))
 	var car_i := 0
 	for run_index: int in chosen:
@@ -152,13 +155,15 @@ func setup(seed_value: int, cells: Array[Vector2i], focus: Vector3 = Vector3.ZER
 				break
 			_spawn_car(run, float(lane_side), rng, car_i, rng.randf() * 0.8)
 			car_i += 1
-	# Fewer than three runs (rare): add extra cars on the longest run, one per
-	# direction, staggered along the lane so they do not overlap.
+	# Fewer runs than MAX_RUNS (rare): add extra cars in both directions,
+	# staggered evenly along the lane so they never start on top of each other.
 	var extra := 0
 	while car_i < MAX_CARS and extra < MAX_CARS * 2:
 		var long_run: Dictionary = runs[chosen[extra % chosen.size()]]
 		if int(long_run["cells"]) >= 5:
-			_spawn_car(long_run, float(extra % 2), rng, car_i, 0.25 + 0.5 * float((extra / 2) % 2))
+			var lane_pick := float(extra % 2)
+			var progress := fposmod(0.16 + 0.24 * float(extra / 2), 0.92)
+			_spawn_car(long_run, lane_pick, rng, car_i, progress)
 			car_i += 1
 		extra += 1
 

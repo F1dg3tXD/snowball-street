@@ -31,6 +31,12 @@ func _ready() -> void:
 	# where it was dropped, lift the model so it sits on the snow, and turn off
 	# its physics so it cannot push players or snowballs.
 	var body := find_child("Heart_rigid", true, false) as RigidBody3D
+	if body == null:
+		# The exported Heart.glb root is a RigidBody3D child; older exports
+		# named it Heart_rigid and newer ones name it Heart.
+		for node: Node in find_children("*", "RigidBody3D", true, false):
+			body = node as RigidBody3D
+			break
 	if body != null:
 		body.freeze = true
 		body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC

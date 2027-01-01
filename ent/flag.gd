@@ -3,10 +3,10 @@ class_name FlagPoint
 extends Area3D
 ## Map entity: a Capture the Flag home base. Team 0 = Red flag, 1 = Blue flag.
 ## In CTF a player grabs the enemy flag by getting inside `capture_radius` of
-## it and carries it back to their own flag base to score. The pole, base,
-## cloth and label are editor-only debug shapes that follow the team in the
-## editor; the running game and replay playback hide them. Read `carried` for
-## the flag state.
+## it and carries it back to their own flag base to score. The pole, base and
+## cloth are editor-only debug shapes that follow the team in the editor; the
+## running game and replay playback hide them. Read `carried` for the flag
+## state.
 
 @export_enum("Red", "Blue") var team: int = 0:
 	set(value):
@@ -19,8 +19,8 @@ var carried := false
 
 
 func _ready() -> void:
-	# In the editor the pole, base, cloth and label stay visible as debug
-	# shapes. The running game hides them and only uses the capture area.
+	# In the editor the pole, base and cloth stay visible as debug shapes. The
+	# running game hides them and only uses the capture area.
 	if Engine.is_editor_hint():
 		apply_look()
 		return
@@ -52,23 +52,18 @@ func set_carried(value: bool) -> void:
 	apply_look()
 
 
-## Update the debug cloth colour and label text to match the team and state
-## (editor debug look and runtime state).
+## Update the debug cloth colour to match the team and state (editor debug
+## look and runtime state).
 func apply_look() -> void:
 	var color := GameModes.team_color(team)
 	var cloth := get_node_or_null("Cloth") as MeshInstance3D
 	if cloth != null:
 		cloth.material_override = GameVisuals.mat(color, 0.6, 0.15)
-	var label := get_node_or_null("Label") as Label3D
-	if label != null:
-		var base := "RED FLAG" if team == GameModes.TEAM_RED else "BLUE FLAG"
-		label.text = base + (" (TAKEN)" if carried else "")
-		label.modulate = color.lightened(0.4)
 
 
 ## Hide the editor-only debug shapes in the running game.
 func hide_editor_markers() -> void:
-	for path: String in ["Pole", "Base", "Cloth", "Label"]:
+	for path: String in ["Pole", "Base", "Cloth"]:
 		var marker := get_node_or_null(path) as Node3D
 		if marker != null:
 			marker.visible = false

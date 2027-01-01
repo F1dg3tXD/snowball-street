@@ -27,24 +27,25 @@ const FLOOR_THICKNESS := 0.041
 const RAMP_THICKNESS := 0.3
 ## Decorative rugs / walkway strips sit this thick on top of the floor mesh.
 const RUNNER_THICKNESS := 0.012
-## Store theme kind -> Blender sign mesh id (see tools/blender_build_signs.py).
-const STORE_SIGN_IDS := {
-	"toys": "shop_toy", "bakery": "shop_bakery", "books": "shop_books",
-	"gifts": "shop_gifts", "sports": "shop_sports", "sweets": "shop_sweets",
-	"coffee": "shop_coffee", "food": "shop_food_court",
-	"arcade": "shop_arcade", "winter": "shop_winter",
-}
 const CELL_SIGN_POS_Y := 3.55
 
 var _built := false
 var _room_size := Vector3.ZERO
 var _room_base_y := 0.0
 var _dressed_store := false
+## Real character NPC running the upgrade shop (null on other room kinds).
+var _clerk: Shopkeeper = null
 
 
 func _ready() -> void:
 	super._ready()
 	_build()
+
+
+func allows_no_doors() -> bool:
+	# The mall elevator has no doors of its own: MallComplex builds the shaft
+	# rails, platform and floor gates, so the missing DOOR warning is noise.
+	return room_kind == "elevator"
 
 
 func get_doors() -> Array:
@@ -75,6 +76,11 @@ func get_doors() -> Array:
 
 func floor_local_y() -> float:
 	return -float(size_in_voxels.y) * voxel_scale.y * 0.5
+
+
+## The upgrade shop keeper NPC (null when this room is not the upgrade shop).
+func clerk() -> Shopkeeper:
+	return _clerk
 
 
 func room_size() -> Vector3:
@@ -129,31 +135,71 @@ func _build_lobby(size: Vector3, base_y: float) -> void:
 	RoomGeometry.build_walls_with_openings(self, size, base_y, ROOM_WALL_HEIGHT, _wall_color(), openings)
 	_inner_floor(size, base_y, Color("f7efe3"), "LobbyFloor")
 	var floor_top := base_y + FLOOR_THICKNESS
-	GameVisuals.box(self, Vector3(5.0, 0.06, 2.6), Vector3(0.0, floor_top + 0.03, size.z * 0.5 - 2.2), Color("8c2f39"), Vector3.ZERO, "WelcomeMat")
-	GameVisuals.box(self, Vector3(2.2, 0.14, 4.6), Vector3(-size.x * 0.5 + 2.0, base_y + 0.35, 1.0), Color("8c6a4f"), Vector3.ZERO, "LobbyBench")
-	GameVisuals.box(self, Vector3(2.2, 0.16, 4.6), Vector3(size.x * 0.5 - 2.0, base_y + 0.35, 1.0), Color("8c6a4f"), Vector3.ZERO, "LobbyBench")
-	# Clear carpet walkway from the sliding doors straight through the lobby.
-	_decor_box(self, Vector3(3.2, RUNNER_THICKNESS, size.z - 1.6), Vector3(0.0, floor_top + RUNNER_THICKNESS * 0.5, 0.0), Color("9b2335"), "LobbyRunner")
-	_decor_box(self, Vector3(0.34, RUNNER_THICKNESS, size.z - 1.6), Vector3(-1.45, floor_top + RUNNER_THICKNESS * 0.5 + 0.002, 0.0), Color("ffd166"), "LobbyRunnerTrim")
-	_decor_box(self, Vector3(0.34, RUNNER_THICKNESS, size.z - 1.6), Vector3(1.45, floor_top + RUNNER_THICKNESS * 0.5 + 0.002, 0.0), Color("ffd166"), "LobbyRunnerTrim")
+	# Entrance mat (dark red): sits inside the lobby 0.65 m clear of the front
+	# wall and ends 0.15 m before the walkway runner, so the mat never overlaps
+	# the runner or the forecourt pavement. Its bottom is 2 mm above the lobby
+	# floor top and its top stays 1 cm+ above the runner top: no coplanar
+	# surfaces and no z-fighting with the parking lot.
+	var mat_depth := 2.6
+	var mat_front := size.z * 0.5 - 0.65
+	var mat_center_z := mat_front - mat_depth * 0.5
+	var mat_base := floor_top + 0.002
+	var mat_node: Node3D = null
+	if MallPropLibrary.has("mall_welcome_mat"):
+		mat_node = MallPropLibrary.spawn(self, "mall_welcome_mat", Vector3(0.0, mat_base, mat_center_z), 0.0)
+	if mat_node != null:
+		mat_node.name = "WelcomeMat"
+		var msize := MallPropLibrary.size_of("mall_welcome_mat")
+		if msize.y < 0.022:
+			mat_node.scale.y = 0.03 / maxf(msize.y, 0.001)
+	else:
+		_decor_box(self, Vector3(5.0, 0.03, mat_depth), Vector3(0.0, mat_base + 0.015, mat_center_z), Color("8c2f39"), "WelcomeMat")
+	for bench_side: float in [-1.0, 1.0]:
+		var bench_pos := Vector3(bench_side * (size.x * 0.5 - 1.05), base_y, 1.0)
+		var bench: Node3D = null
+		if MallPropLibrary.has("mall_lobby_bench"):
+			bench = MallPropLibrary.spawn(self, "mall_lobby_bench", bench_pos, bench_side * PI * 0.5)
+		if bench != null:
+			bench.name = "LobbyBench"
+		else:
+			GameVisuals.box(self, Vector3(0.8, 0.9, 4.2), bench_pos + Vector3(0.0, 0.45, 0.0), Color("8c6a4f"), Vector3.ZERO, "LobbyBench")
+	# Clear carpet walkway from the mat back through the lobby. The runner ends
+	# 0.15 m before the mat and the gold trims sit 1 cm outside the runner at
+	# their own higher top plane (2 mm above the runner), so nothing overlaps.
+	var runner_front := mat_center_z - mat_depth * 0.5 - 0.15
+	var runner_back := -size.z * 0.5 + 0.8
+	var runner_len := runner_front - runner_back
+	var runner_center := (runner_front + runner_back) * 0.5
+	var runner_w := 2.5
+	_decor_box(self, Vector3(runner_w, RUNNER_THICKNESS, runner_len), Vector3(0.0, floor_top + RUNNER_THICKNESS * 0.5, runner_center), Color("9b2335"), "LobbyRunner")
+	for trim_side: float in [-1.0, 1.0]:
+		_decor_box(self, Vector3(0.16, RUNNER_THICKNESS, runner_len), Vector3(trim_side * (runner_w * 0.5 + 0.01 + 0.08), floor_top + 0.002 + RUNNER_THICKNESS * 0.5, runner_center), Color("ffd166"), "LobbyRunnerTrim")
 	# Food court tables in the four corners, clear of the doorway centre line.
 	for sx: float in [-1.0, 1.0]:
 		for sz: float in [-1.0, 1.0]:
-			_food_court_table(Vector3(sx * (size.x * 0.5 - 3.2), base_y, sz * (size.z * 0.5 - 3.6)), Color("8c5a3c"))
+			var table_pos := Vector3(sx * (size.x * 0.5 - 3.2), base_y, sz * (size.z * 0.5 - 3.8))
+			MallPropLibrary.spawn(self, "mall_food_table", table_pos, 0.0)
+			MallPropLibrary.spawn(self, "mall_stool", table_pos + Vector3(0.95, 0.0, 0.1), 0.0)
+			MallPropLibrary.spawn(self, "mall_stool", table_pos + Vector3(-0.95, 0.0, -0.1), 0.0)
 		_planter(self, Vector3(sx * (size.x * 0.5 - 1.7), base_y, size.z * 0.5 - 1.4), Color("5b8c5a"))
-	# Directory board against the right wall (doorways stay clear).
+	# Directory board against the right wall (doorways stay clear): Blender
+	# directory board GLB facing into the lobby, code-built board as fallback.
 	var board_x := size.x * 0.5 - RoomGeometry.WALL_T - 0.14
-	_decor_box(self, Vector3(0.16, 2.4, 5.6), Vector3(board_x, base_y + 1.9, -5.0), Color("1e293b"), "MallDirectoryBoard")
-	for row in 4:
-		_decor_box(self, Vector3(0.05, 0.26, 4.9), Vector3(board_x - 0.11, base_y + 2.9 - float(row) * 0.48, -5.0), Color("9fd8ff") if row % 2 == 0 else Color("ffd166"), "DirectoryRow")
+	var board_model: Node3D = null
+	if MallPropLibrary.has("mall_directory_board"):
+		board_model = MallPropLibrary.spawn(self, "mall_directory_board", Vector3(board_x - 0.02, base_y + 0.2, -5.0), PI * 0.5)
+	if board_model == null:
+		_decor_box(self, Vector3(0.16, 2.4, 5.6), Vector3(board_x, base_y + 1.9, -5.0), Color("1e293b"), "MallDirectoryBoard")
+		for row in 4:
+			_decor_box(self, Vector3(0.05, 0.26, 4.9), Vector3(board_x - 0.11, base_y + 2.9 - float(row) * 0.48, -5.0), Color("9fd8ff") if row % 2 == 0 else Color("ffd166"), "DirectoryRow")
 	# Fairy lights along the ceiling edges and a warm skip of glow.
 	_string_lights(self, size.x * 0.5 - 1.6, base_y + 4.0, -size.z * 0.5 + 1.1, 9, Color("fff3c4"))
 	_string_lights(self, size.x * 0.5 - 1.6, base_y + 4.0, size.z * 0.5 - 1.1, 9, Color("ffd9a0"))
 	# Gift stacks in the back corners.
 	_gift_stack(self, Vector3(-size.x * 0.5 + 3.0, base_y, -size.z * 0.5 + 3.0), 1)
 	_gift_stack(self, Vector3(size.x * 0.5 - 3.0, base_y, -size.z * 0.5 + 3.0), 2)
-	# Real Blender text-object mesh sign with emission and its own glow light.
-	_replace_env_sign("MallDirectory", "directory", Vector3(0.0, base_y + 4.05, -size.z * 0.5 + 1.2), 0.0, 0.5, Color("ffd166"), false)
+	# Flat 3D text DIRECTORY sign on the right wall above the directory board.
+	_replace_env_sign("MallDirectory", "directory", Vector3(board_x - 0.12, base_y + 3.55, -5.0), -PI * 0.5, 0.42, Color("ffd166"), false)
 	var light := OmniLight3D.new()
 	light.name = "LobbyLight"
 	light.light_color = Color("ffe6b0")
@@ -176,34 +222,55 @@ func _build_shop_cell(size: Vector3, base_y: float) -> void:
 	# Back wall shelves on both sides of the door so the doorway stays clear.
 	for shelf_side: float in [-1.0, 1.0]:
 		GameVisuals.box(self, Vector3(size.x * 0.5 - 3.8, 0.55, 0.6), Vector3(shelf_side * (size.x * 0.25 + 0.9), base_y + 0.275, -size.z * 0.5 + wall_in + 0.45), Color("cbd5e1"), Vector3.ZERO, "ShopShelf")
-	# Side wall shelving units with three shelf boards each.
+	# Side wall shelving units: Blender shop shelf GLBs (three per side, facing
+	# into the shop), code-built shelving kept as a fallback.
+	var shelf_kit := MallPropLibrary.has("shop_shelf")
 	for side: float in [-1.0, 1.0]:
 		var sx := side * (size.x * 0.5 - wall_in - 0.5)
-		GameVisuals.box(self, Vector3(0.6, 2.5, 5.2), Vector3(sx, base_y + 1.25, -size.z * 0.5 + 4.0), Color("cbd5e1"), Vector3.ZERO, "ShopShelf")
-		GameVisuals.box(self, Vector3(0.75, 0.4, 5.4), Vector3(sx, base_y + 2.6, -size.z * 0.5 + 4.0), Color("8c2f39"), Vector3.ZERO, "ShopShelfTrim")
-		for shelf_y: float in [0.95, 1.65, 2.25]:
-			GameVisuals.box(self, Vector3(0.72, 0.07, 5.0), Vector3(sx, base_y + shelf_y, -size.z * 0.5 + 4.0), Color("e2e8f0"), Vector3.ZERO, "ShopShelfBoard")
+		if shelf_kit:
+			for k in 3:
+				MallPropLibrary.spawn(self, "shop_shelf", Vector3(sx, base_y, -size.z * 0.5 + 4.0 + float(k - 1) * 1.75), side * PI * 0.5)
+		else:
+			GameVisuals.box(self, Vector3(0.6, 2.5, 5.2), Vector3(sx, base_y + 1.25, -size.z * 0.5 + 4.0), Color("cbd5e1"), Vector3.ZERO, "ShopShelf")
+			GameVisuals.box(self, Vector3(0.75, 0.4, 5.4), Vector3(sx, base_y + 2.6, -size.z * 0.5 + 4.0), Color("8c2f39"), Vector3.ZERO, "ShopShelfTrim")
+			for shelf_y: float in [0.95, 1.65, 2.25]:
+				GameVisuals.box(self, Vector3(0.72, 0.07, 5.0), Vector3(sx, base_y + shelf_y, -size.z * 0.5 + 4.0), Color("e2e8f0"), Vector3.ZERO, "ShopShelfBoard")
 		GameVisuals.sphere(self, 0.36, Vector3(side * (size.x * 0.5 - wall_in - 0.9), base_y + 3.05, -size.z * 0.5 + 4.0), Color("9fd8ff"), Vector3.ONE, "SnowGlobe")
-	# Checkout counter in the front-left corner (clear of the centre walkway).
-	_decor_box(self, Vector3(3.2, 0.95, 1.1), Vector3(-size.x * 0.5 + 3.4, base_y + 0.48, size.z * 0.5 - 2.6), Color("7c3f2c"), "CheckoutCounter")
-	_decor_box(self, Vector3(3.4, 0.12, 1.3), Vector3(-size.x * 0.5 + 3.4, base_y + 1.0, size.z * 0.5 - 2.6), Color("ffd166"), "CheckoutTop")
-	_decor_box(self, Vector3(0.5, 0.35, 0.45), Vector3(-size.x * 0.5 + 4.3, base_y + 1.22, size.z * 0.5 - 2.6), Color("334155"), "CashRegister")
-	_decor_box(self, Vector3(0.55, 0.08, 0.12), Vector3(-size.x * 0.5 + 2.7, base_y + 1.08, size.z * 0.5 - 2.6), Color("e63946"), "ShopBell")
-	# Display window on the front wall with a glowing glass panel.
+	# Checkout counter in the front-left corner (clear of the centre walkway):
+	# Blender checkout counter GLB (register, bell, gift display, card stand)
+	# with the old code-built boxes kept as a fallback.
+	var counter_pos := Vector3(-size.x * 0.5 + 3.4, base_y, size.z * 0.5 - 2.6)
+	var counter_model: Node3D = null
+	if MallPropLibrary.has("shop_checkout_counter"):
+		counter_model = MallPropLibrary.spawn(self, "shop_checkout_counter", counter_pos, 0.0)
+	if counter_model == null:
+		_decor_box(self, Vector3(3.2, 0.95, 1.1), Vector3(-size.x * 0.5 + 3.4, base_y + 0.48, size.z * 0.5 - 2.6), Color("7c3f2c"), "CheckoutCounter")
+		_decor_box(self, Vector3(3.4, 0.12, 1.3), Vector3(-size.x * 0.5 + 3.4, base_y + 1.0, size.z * 0.5 - 2.6), Color("ffd166"), "CheckoutTop")
+		_decor_box(self, Vector3(0.5, 0.35, 0.45), Vector3(-size.x * 0.5 + 4.3, base_y + 1.22, size.z * 0.5 - 2.6), Color("334155"), "CashRegister")
+		_decor_box(self, Vector3(0.55, 0.08, 0.12), Vector3(-size.x * 0.5 + 2.7, base_y + 1.08, size.z * 0.5 - 2.6), Color("e63946"), "ShopBell")
+	# Display window on the front wall: Blender window frame (glowing glass,
+	# mullions, sill) and a striped awning above it, code fallback otherwise.
 	var win_x := size.x * 0.18
-	_decor_box(self, Vector3(5.6, 2.1, 0.16), Vector3(win_x, base_y + 1.65, size.z * 0.5 - wall_in - 0.12), Color("334155"), "DisplayWindowFrame")
-	var glass := GameVisuals.box(self, Vector3(5.2, 1.7, 0.06), Vector3(win_x, base_y + 1.65, size.z * 0.5 - wall_in - 0.22), Color("9fd8ff"), Vector3.ZERO, "DisplayWindowGlass")
-	glass.material_override = GameVisuals.mat(Color("9fd8ff"), 0.2, 0.5)
+	var win_model: Node3D = null
+	if MallPropLibrary.has("shop_window_frame"):
+		win_model = MallPropLibrary.spawn(self, "shop_window_frame", Vector3(win_x, base_y + 0.5, size.z * 0.5 - wall_in), 0.0)
+	if win_model == null:
+		_decor_box(self, Vector3(5.6, 2.1, 0.16), Vector3(win_x, base_y + 1.65, size.z * 0.5 - wall_in - 0.12), Color("334155"), "DisplayWindowFrame")
+		var glass := GameVisuals.box(self, Vector3(5.2, 1.7, 0.06), Vector3(win_x, base_y + 1.65, size.z * 0.5 - wall_in - 0.22), Color("9fd8ff"), Vector3.ZERO, "DisplayWindowGlass")
+		glass.material_override = GameVisuals.mat(Color("9fd8ff"), 0.2, 0.5)
 	_decor_box(self, Vector3(5.2, 0.16, 0.5), Vector3(win_x, base_y + 0.78, size.z * 0.5 - wall_in - 0.42), Color("e2e8f0"), "DisplayShelf")
-	# Striped awning above the display window.
-	for i in 6:
-		_decor_box(self, Vector3(0.92, 0.14, 1.0), Vector3(win_x - 2.5 + float(i) * 1.0, base_y + 3.0, size.z * 0.5 - wall_in - 0.5), Color("e63946") if i % 2 == 0 else Color("f8fbff"), "ShopAwning")
+	var awning_model: Node3D = null
+	if MallPropLibrary.has("shop_awning"):
+		awning_model = MallPropLibrary.spawn(self, "shop_awning", Vector3(win_x, base_y + 2.95, size.z * 0.5 - wall_in), 0.0)
+	if awning_model == null:
+		for i in 6:
+			_decor_box(self, Vector3(0.92, 0.14, 1.0), Vector3(win_x - 2.5 + float(i) * 1.0, base_y + 3.0, size.z * 0.5 - wall_in - 0.5), Color("e63946") if i % 2 == 0 else Color("f8fbff"), "ShopAwning")
 	# Wood wainscot along the side walls.
 	for side2: float in [-1.0, 1.0]:
 		_decor_box(self, Vector3(0.14, 1.25, size.z - 2.0), Vector3(side2 * (size.x * 0.5 - wall_in - 0.08), base_y + 0.62, 0.0), Color("c7b299"), "ShopWainscot")
-	# Generic shop sign mesh above the back wall; MallComplex swaps it for the
-	# store's own Blender sign when it dresses the cell.
-	_replace_env_sign("CellSign", "store_generic", Vector3(0.0, base_y + CELL_SIGN_POS_Y, -size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, 0.55, Color("ffffff"), true)
+	# Placeholder 3D text sign; MallComplex swaps it for the shop's own rolled
+	# two-word name sign when it dresses the cell.
+	EnvSign.make_text(self, "CellSign", "SHOP", Vector3(0.0, base_y + CELL_SIGN_POS_Y, -size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, 0.55, Color("ffffff"), true)
 
 
 func _build_upgrade_shop(size: Vector3, base_y: float) -> void:
@@ -215,9 +282,19 @@ func _build_upgrade_shop(size: Vector3, base_y: float) -> void:
 	_decor_box(self, Vector3(2.8, RUNNER_THICKNESS, size.z - 1.2), Vector3(0.0, floor_top + RUNNER_THICKNESS * 0.5, 0.0), Color("8c2f39"), "UpgradeShopRunner")
 	_decor_box(self, Vector3(0.26, RUNNER_THICKNESS, size.z - 1.2), Vector3(-1.3, floor_top + RUNNER_THICKNESS * 0.5 + 0.002, 0.0), Color("ffd166"), "UpgradeShopRunnerTrim")
 	_decor_box(self, Vector3(0.26, RUNNER_THICKNESS, size.z - 1.2), Vector3(1.3, floor_top + RUNNER_THICKNESS * 0.5 + 0.002, 0.0), Color("ffd166"), "UpgradeShopRunnerTrim")
-	GameVisuals.box(self, Vector3(4.0, 0.95, 1.5), Vector3(0.0, base_y + 0.48, -2.0), Color("7c3f2c"), Vector3.ZERO, "ShopCounter")
-	GameVisuals.box(self, Vector3(4.2, 0.12, 1.7), Vector3(0.0, base_y + 1.0, -2.0), Color("ffd166"), Vector3.ZERO, "ShopCounterTop")
-	GameVisuals.box(self, Vector3(4.8, 0.16, 2.6), Vector3(0.0, base_y + 2.7, -2.0), Color("c1121f"), Vector3.ZERO, "ShopAwning")
+	# Upgrade shop counter + hanging awning: Blender checkout counter and
+	# striped awning GLBs with the old boxes kept as a fallback.
+	var up_counter: Node3D = null
+	if MallPropLibrary.has("shop_checkout_counter"):
+		up_counter = MallPropLibrary.spawn(self, "shop_checkout_counter", Vector3(0.0, base_y, -2.0), 0.0)
+	if up_counter == null:
+		GameVisuals.box(self, Vector3(4.0, 0.95, 1.5), Vector3(0.0, base_y + 0.48, -2.0), Color("7c3f2c"), Vector3.ZERO, "ShopCounter")
+		GameVisuals.box(self, Vector3(4.2, 0.12, 1.7), Vector3(0.0, base_y + 1.0, -2.0), Color("ffd166"), Vector3.ZERO, "ShopCounterTop")
+	var up_awning: Node3D = null
+	if MallPropLibrary.has("shop_awning"):
+		up_awning = MallPropLibrary.spawn(self, "shop_awning", Vector3(0.0, base_y + 2.6, -0.9), 0.0)
+	if up_awning == null:
+		GameVisuals.box(self, Vector3(4.8, 0.16, 2.6), Vector3(0.0, base_y + 2.7, -2.0), Color("c1121f"), Vector3.ZERO, "ShopAwning")
 	# Hanging card racks and shelves along the side walls.
 	for side: float in [-1.0, 1.0]:
 		var sx := side * (size.x * 0.5 - wall_in - 0.7)
@@ -232,20 +309,31 @@ func _build_upgrade_shop(size: Vector3, base_y: float) -> void:
 	# Gift display stands on the front corners.
 	_gift_stack(self, Vector3(-size.x * 0.5 + 3.2, base_y, size.z * 0.5 - 3.0), 3)
 	_gift_stack(self, Vector3(size.x * 0.5 - 3.2, base_y, size.z * 0.5 - 3.0), 4)
-	# Counter display items.
+	# Upgrade shop fixtures from the prop library.
+	MallPropLibrary.spawn(self, "shop_display_table", Vector3(5.6, base_y, 4.6), 0.0)
+	MallPropLibrary.spawn(self, "shop_rack", Vector3(-6.2, base_y, 4.6), 0.0)
+	MallPropLibrary.spawn(self, "mall_bin", Vector3(size.x * 0.5 - 1.6, base_y, size.z * 0.5 - 1.5), 0.0)
+	# Counter display items. The Blender counter already carries a register,
+	# bell, gift boxes and a card stand on top, so the loose card packs move
+	# to the display table; the old boxes keep them on the counter top.
 	for i in 4:
+		if up_counter != null:
+			_decor_box(self, Vector3(0.42, 0.3, 0.34), Vector3(5.35 + float(i % 2) * 0.5, base_y + 1.15, 4.35 + float(i / 2) * 0.5), [Color("e63946"), Color("2ec4b6"), Color("ffd166"), Color("7c5cff")][i] as Color, "UpgradeCardPack")
+			continue
 		_decor_box(self, Vector3(0.42, 0.3, 0.34), Vector3(-1.3 + float(i) * 0.85, base_y + 1.21, -2.0), [Color("e63946"), Color("2ec4b6"), Color("ffd166"), Color("7c5cff")][i] as Color, "UpgradeCardPack")
 	# Fairy lights over the counter.
 	_string_lights(self, 7.5, base_y + 3.6, -2.0, 9, Color("ffe6b0"))
-	var clerk := Node3D.new()
-	clerk.name = "ShopClerk"
-	clerk.position = Vector3(0.0, base_y, -3.2)
-	add_child(clerk)
-	GameVisuals.box(clerk, Vector3(0.7, 1.2, 0.5), Vector3(0.0, 0.6, 0.0), Color("2f6b4f"))
-	GameVisuals.sphere(clerk, 0.32, Vector3(0.0, 1.42, 0.0), Color("f6c8a8"))
-	var hat := GameVisuals.box(clerk, Vector3(0.72, 0.2, 0.72), Vector3(0.0, 1.78, 0.0), Color("c1121f"))
-	hat.name = "ClerkHat"
-	var card_stack := GameVisuals.box(clerk, Vector3(0.5, 0.45, 0.22), Vector3(1.3, 1.28, 0.0), Color("9fd8ff"))
+	# Shop keeper NPC on the staff side of the counter (z > -2, the door is on
+	# the -Z wall), facing the customers with a wave and a speech bubble. Uses
+	# the rigged kid pawn (Shopkeeper / PlayerPawn), not a static blockout.
+	var keeper := Shopkeeper.new()
+	keeper.name = "ShopClerk"
+	keeper.home_yaw = 0.0
+	keeper.position = Vector3(0.0, base_y, -0.8)
+	add_child(keeper)
+	_clerk = keeper
+	# Extra upgrade-card stacks on the counter top beside the keeper.
+	var card_stack := GameVisuals.box(self, Vector3(0.5, 0.45, 0.22), Vector3(1.15, base_y + 1.57 + 0.225, -2.0), Color("9fd8ff"), Vector3.ZERO, "CardStack")
 	card_stack.name = "CardStack"
 	_replace_env_sign("UpgradeShopSign", "upgrade_shop", Vector3(0.0, base_y + 3.65, -size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, 0.55, Color("ffd166"), true)
 	var light := OmniLight3D.new()
@@ -269,18 +357,29 @@ func _build_boss(size: Vector3, base_y: float) -> void:
 	_decor_box(self, Vector3(0.4, RUNNER_THICKNESS, size.z - 2.2), Vector3(1.85, floor_top + RUNNER_THICKNESS * 0.5 + 0.002, 0.0), Color("fff7ed"), "BossRunnerTrim")
 	GameVisuals.box(self, Vector3(6.0, 0.25, 6.0), Vector3(0.0, base_y + 0.16, 0.0), Color("7f1d1d"), Vector3.ZERO, "BossStage")
 	for side: float in [-1.0, 1.0]:
-		GameVisuals.box(self, Vector3(0.45, 4.4, 0.45), Vector3(side * 12.0, base_y + 2.2, 3.0), Color("c1121f"), Vector3.ZERO, "CandyPillar")
-		GameVisuals.box(self, Vector3(0.7, 0.3, 0.7), Vector3(side * 12.0, base_y + 4.55, 3.0), Color("ffffff"), Vector3.ZERO, "CandyPillarCap")
+		var pillar: Node3D = null
+		if MallPropLibrary.has("boss_candy_pillar"):
+			pillar = MallPropLibrary.spawn(self, "boss_candy_pillar", Vector3(side * 12.0, base_y, 3.0), 0.0)
+		if pillar == null:
+			GameVisuals.box(self, Vector3(0.45, 4.4, 0.45), Vector3(side * 12.0, base_y + 2.2, 3.0), Color("c1121f"), Vector3.ZERO, "CandyPillar")
+			GameVisuals.box(self, Vector3(0.7, 0.3, 0.7), Vector3(side * 12.0, base_y + 4.55, 3.0), Color("ffffff"), Vector3.ZERO, "CandyPillarCap")
 	# Giant candy canes beside the pillars and gift stacks in the far corners.
 	for side2: float in [-1.0, 1.0]:
-		GameVisuals.cylinder(self, 0.14, 0.14, 3.4, Vector3(side2 * 10.4, base_y + 1.7, 5.4), Color("f8fbff"), Vector3.ZERO, "CandyCane")
-		for stripe in 5:
-			GameVisuals.cylinder(self, 0.155, 0.155, 0.22, Vector3(side2 * 10.4, base_y + 0.35 + float(stripe) * 0.65, 5.4), Color("e63946"), Vector3.ZERO, "CandyCaneStripe")
-		GameVisuals.sphere(self, 0.34, Vector3(side2 * 10.4, base_y + 3.5, 5.2), Color("e63946"), Vector3(1.0, 0.8, 1.0), "CandyCaneHook")
+		var cane: Node3D = null
+		if MallPropLibrary.has("boss_candy_cane"):
+			cane = MallPropLibrary.spawn(self, "boss_candy_cane", Vector3(side2 * 10.4, base_y, 5.4), side2 * 0.35)
+		if cane == null:
+			GameVisuals.cylinder(self, 0.14, 0.14, 3.4, Vector3(side2 * 10.4, base_y + 1.7, 5.4), Color("f8fbff"), Vector3.ZERO, "CandyCane")
+			for stripe in 5:
+				GameVisuals.cylinder(self, 0.155, 0.155, 0.22, Vector3(side2 * 10.4, base_y + 0.35 + float(stripe) * 0.65, 5.4), Color("e63946"), Vector3.ZERO, "CandyCaneStripe")
+			GameVisuals.sphere(self, 0.34, Vector3(side2 * 10.4, base_y + 3.5, 5.2), Color("e63946"), Vector3(1.0, 0.8, 1.0), "CandyCaneHook")
 	_gift_stack(self, Vector3(-size.x * 0.5 + wall_in + 2.6, base_y, -size.z * 0.5 + wall_in + 2.8), 5)
 	_gift_stack(self, Vector3(size.x * 0.5 - wall_in - 2.6, base_y, -size.z * 0.5 + wall_in + 2.8), 6)
 	_gift_stack(self, Vector3(-size.x * 0.5 + wall_in + 2.8, base_y, size.z * 0.5 - wall_in - 3.0), 7)
 	_gift_stack(self, Vector3(size.x * 0.5 - wall_in - 2.8, base_y, size.z * 0.5 - wall_in - 3.0), 8)
+	# Decorated trees flanking the stage behind the candy pillars.
+	MallPropLibrary.spawn(self, "mall_tree", Vector3(-8.4, base_y, 8.4), 0.0)
+	MallPropLibrary.spawn(self, "mall_tree", Vector3(8.4, base_y, 8.4), 0.0)
 	# Warm fairy lights along the side walls.
 	_string_lights(self, size.z * 0.5 - 2.5, base_y + 4.0, -size.x * 0.5 + wall_in + 0.25, 11, Color("ffe6b0"), true)
 	_string_lights(self, size.z * 0.5 - 2.5, base_y + 4.0, size.x * 0.5 - wall_in - 0.25, 11, Color("ffe6b0"), true)
@@ -408,7 +507,7 @@ func _build_stair(size: Vector3, base_y: float, is_escalator: bool) -> void:
 	_replace_env_sign("EscalatorSign" if is_escalator else "StairSign", "escalator" if is_escalator else "stairs", Vector3(0.0, base_y + 3.7, size.z * 0.5 - 0.5), PI, 0.5, Color("38bdf8") if is_escalator else Color("ffd166"), true)
 
 
-## Remove an old sign node and build a Blender mesh environment sign in its
+## Remove an old sign node and build a flat 3D text environment sign in its
 ## place, keeping the node name tests and callers expect.
 func _replace_env_sign(node_name: String, sign_id: String, pos: Vector3, yaw: float, letter_height: float, color: Color, with_light: bool = false) -> Node3D:
 	var old := get_node_or_null(node_name)
@@ -421,15 +520,26 @@ func _replace_env_sign(node_name: String, sign_id: String, pos: Vector3, yaw: fl
 	return created
 
 
-## MallComplex calls this after it picks a shop cell's store name and theme:
-## swap the generic SHOP sign for that store's Blender mesh sign.
+## Remove an old sign node and build a flat 3D text sign with any text in its
+## place (used for the rolled two-word shop names).
+func _replace_name_sign(node_name: String, text: String, pos: Vector3, yaw: float, letter_height: float, color: Color, with_light: bool = false) -> Node3D:
+	var old := get_node_or_null(node_name)
+	if old != null:
+		remove_child(old)
+		old.queue_free()
+	return EnvSign.make_text(self, node_name, text, pos, yaw, letter_height, color, with_light)
+
+
+## MallComplex calls this after it picks a shop cell's rolled two-word store
+## name and theme: swap the placeholder sign for the store's own flat 3D text
+## name sign in the store's trim colour.
 func set_cell_sign(store_name: String, wave_number: int, theme: Dictionary) -> void:
 	if room_kind != "shop" or _room_size == Vector3.ZERO:
 		return
-	var kind := str(theme.get("kind", "gifts"))
-	var sign_id: String = str(STORE_SIGN_IDS.get(kind, "store_generic"))
 	var trim: Color = theme.get("trim", Color("ffd166")) as Color
-	_replace_env_sign("CellSign", sign_id, Vector3(0.0, _room_base_y + CELL_SIGN_POS_Y, -_room_size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, 0.55, trim, true)
+	var chars := maxi(store_name.length(), 5)
+	var letter_h := clampf(9.0 / (float(chars) * 0.88), 0.4, 0.62)
+	_replace_name_sign("CellSign", store_name, Vector3(0.0, _room_base_y + CELL_SIGN_POS_Y, -_room_size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, letter_h, trim, true)
 
 
 func _build_elevator_shaft(size: Vector3, base_y: float) -> void:
@@ -467,8 +577,33 @@ func dress_store(store_name: String, theme: Dictionary) -> void:
 	# Glowing header band above the window.
 	var header := _decor_box(self, Vector3(6.2, 0.16, 0.12), Vector3(win_x, base_y + 3.2, size.z * 0.5 - wall_in - 0.34), trim, "StoreHeaderGlow")
 	header.material_override = GameVisuals.mat(trim, 0.35, 1.6)
-	# The cell sign uses the store's own Blender sign mesh and trim colour.
 	_stock_store(kind, size, base_y, accent, trim)
+	# Solid shop fixtures from the mall prop library: stocked shelves against
+	# the side walls, display tables, a window mannequin, a clothes rack and a
+	# themed centre piece, all clear of the centre walkway and the door.
+	var half_w := size.x * 0.5
+	var half_d := size.z * 0.5
+	var wall_x := half_w - wall_in - 0.36
+	for side: float in [-1.0, 1.0]:
+		MallPropLibrary.spawn(self, "shop_shelf", Vector3(side * wall_x, base_y, 1.4), side * PI * 0.5)
+	MallPropLibrary.spawn(self, "shop_display_table", Vector3(-half_w * 0.42, base_y, 3.2), 0.0)
+	MallPropLibrary.spawn(self, "shop_mannequin", Vector3(half_w * 0.34, base_y, half_d - 2.0), PI)
+	MallPropLibrary.spawn(self, "shop_rack", Vector3(half_w - wall_in - 0.42, base_y, 5.6), PI * 0.5)
+	MallPropLibrary.spawn(self, "mall_bin", Vector3(half_w - 2.4, base_y, half_d - 1.4), 0.0)
+	match kind:
+		"arcade":
+			for i in 3:
+				MallPropLibrary.spawn(self, "mall_arcade", Vector3(-half_w + wall_in + 0.7, base_y, -2.6 + float(i) * 1.3), -PI * 0.5)
+		"coffee", "food", "bakery":
+			MallPropLibrary.spawn(self, "mall_food_table", Vector3(half_w * 0.42, base_y, 3.2), 0.0)
+			MallPropLibrary.spawn(self, "mall_stool", Vector3(half_w * 0.42 + 0.95, base_y, 3.2), 0.0)
+			MallPropLibrary.spawn(self, "mall_stool", Vector3(half_w * 0.42 - 0.95, base_y, 3.2), 0.0)
+		"gifts", "sweets", "toys":
+			MallPropLibrary.spawn(self, "mall_gift_stack", Vector3(half_w * 0.42, base_y, 3.2), 0.4)
+		"winter", "sports":
+			MallPropLibrary.spawn(self, "shop_rack", Vector3(-half_w * 0.44, base_y, 6.2), -PI * 0.5)
+		"books":
+			MallPropLibrary.spawn(self, "shop_shelf", Vector3(half_w * 0.42, base_y, 6.4), PI)
 
 
 ## Stock one shop cell with merchandise for its store kind.
@@ -624,6 +759,10 @@ func _planter(parent: Node3D, pos: Vector3, foliage: Color) -> void:
 	root.name = "MallPlanter"
 	root.position = pos
 	parent.add_child(root)
+	if MallPropLibrary.has("mall_planter"):
+		var planter_model := MallPropLibrary.spawn(root, "mall_planter", Vector3.ZERO, 0.0)
+		if planter_model != null:
+			return
 	_decor_box(root, Vector3(0.95, 0.62, 0.95), Vector3(0.0, 0.31, 0.0), Color("8c6a4f"), "PlanterBox")
 	_decor_box(root, Vector3(1.02, 0.1, 1.02), Vector3(0.0, 0.64, 0.0), Color("c7b299"), "PlanterRim")
 	_decor_sphere(root, 0.46, Vector3(0.0, 0.98, 0.0), foliage, Vector3(1.0, 1.1, 1.0), "Shrub")
@@ -638,6 +777,10 @@ func _gift_stack(parent: Node3D, pos: Vector3, variant: int) -> void:
 	root.name = "GiftDisplay"
 	root.position = pos
 	parent.add_child(root)
+	if MallPropLibrary.has("mall_gift_stack"):
+		var gift_model := MallPropLibrary.spawn(root, "mall_gift_stack", Vector3.ZERO, float(variant % 4) * PI * 0.5)
+		if gift_model != null:
+			return
 	var sizes: Array[Vector3] = [Vector3(0.85, 0.7, 0.85), Vector3(0.6, 0.5, 0.6), Vector3(0.42, 0.36, 0.42)]
 	var stack_y := 0.0
 	for i in sizes.size():

@@ -28,14 +28,3 @@ shape = SubResource("shape_pad")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
 cast_shadow = 0
 mesh = SubResource("mesh_pad")
-
-[node name="Label" type="Label3D" parent="." unique_id=898353239]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
-pixel_size = 0.006
-billboard = 1
-no_depth_test = true
-modulate = Color(0.6, 0.93, 1, 1)
-outline_modulate = Color(0.05, 0.12, 0.25, 1)
-text = "SPAWN"
-font_size = 44
-outline_size = 10

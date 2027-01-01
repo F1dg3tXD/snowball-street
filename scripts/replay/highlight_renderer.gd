@@ -112,6 +112,9 @@ func render(replay: ReplayData, start: float, end: float, width: int, height: in
 		peer = replay.local_peer()
 	playback.set_focus_peer(peer, false)
 	playback.set_camera_mode(ReplayPlayback.CamMode.PLAYER, false)
+	# Highlight clips render with the directed Phantom Camera shots, picked
+	# deterministically from the clip's replay time.
+	playback.set_cinematic_enabled(true, true)
 	playback.seek(clip_start)
 	playback.playing = false
 

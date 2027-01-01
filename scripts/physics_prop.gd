@@ -68,6 +68,10 @@ func _ready() -> void:
 
 
 static func add_trashcan_visual(parent: Node3D) -> void:
+	# Blender trash can model (tools/blender_build_rem_props.py); the old
+	# code-built cylinders stay as a fallback when the GLB is missing.
+	if parent != null and StreetPropLibrary.spawn(parent, "rem_trashcan", Vector3.ZERO, 0.0) != null:
+		return
 	var body := MeshInstance3D.new()
 	body.name = "Body"
 	var cyl := CylinderMesh.new()
@@ -105,6 +109,9 @@ static func add_trashcan_visual(parent: Node3D) -> void:
 
 
 static func add_box_visual(parent: Node3D) -> void:
+	# Blender cardboard box model; the old code-built boxes stay as a fallback.
+	if parent != null and StreetPropLibrary.spawn(parent, "rem_cardboard_box", Vector3.ZERO, 0.0) != null:
+		return
 	var body := GameVisuals.box(parent, Vector3(0.8, 0.58, 0.8), Vector3(0.0, 0.30, 0.0), Color("b08968"))
 	body.name = "Body"
 	GameVisuals.box(parent, Vector3(0.82, 0.07, 0.18), Vector3(0.0, 0.60, 0.0), Color("e6ccb2")).name = "TapeTop"

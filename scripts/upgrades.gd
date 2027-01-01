@@ -203,15 +203,49 @@ static func roll(rng: RandomNumberGenerator, count: int, pool: Array[String] = U
 
 ## Offer for a solo / co-op wave clear. One-time cards already owned (dash,
 ## all-homing, big homing, second wind) are not offered again because they
-## cannot stack. Quick Dash only shows up once Dash is owned.
-static func roll_wave_upgrades(rng: RandomNumberGenerator, owned: Array, count: int = 3) -> Array[String]:
-	var exclude: Array = []
+## cannot stack. Quick Dash only shows up once Dash is owned. `exclude` holds
+## extra card ids to skip (the shop reroll passes its current offers so a
+## reroll shows fresh cards whenever the pool has enough left).
+static func roll_wave_upgrades(rng: RandomNumberGenerator, owned: Array, count: int = 3, exclude: Array = []) -> Array[String]:
+	var skip: Array = exclude.duplicate()
 	for one_time: String in ["dash", "all_homing", "big_homing", "second_wind", "do_u_lift"]:
 		if owned.has(one_time):
-			exclude.append(one_time)
+			skip.append(one_time)
 	if not owned.has("dash"):
-		exclude.append("quick_dash")
-	return roll(rng, count, UPGRADE_IDS, exclude)
+		skip.append("quick_dash")
+	var out := roll(rng, count, UPGRADE_IDS, skip)
+	# If the skip list left too few cards, fill the rest from the full pool
+	# (minus owned one-time cards).
+	if out.size() < count:
+		var fallback_skip: Array = []
+		for one_time2: String in ["dash", "all_homing", "big_homing", "second_wind", "do_u_lift"]:
+			if owned.has(one_time2):
+				fallback_skip.append(one_time2)
+		if not owned.has("dash"):
+			fallback_skip.append("quick_dash")
+		for id: String in out:
+			fallback_skip.append(id)
+		var extra := roll(rng, count - out.size(), UPGRADE_IDS, fallback_skip)
+		out.append_array(extra)
+	return out
+
+
+## Money cost of the next shop reroll. Grows with every reroll bought on the
+## same visit so endless rerolling has a real price.
+const SHOP_REROLL_BASE := 10
+const SHOP_REROLL_STEP := 5
+
+
+static func shop_reroll_cost(rerolls_done: int) -> int:
+	return SHOP_REROLL_BASE + maxi(0, rerolls_done) * SHOP_REROLL_STEP
+
+
+## Shop stock prices for a list of offers: 18 / 27 / 36 by slot.
+static func shop_prices(count: int) -> Array[int]:
+	var out: Array[int] = []
+	for i in count:
+		out.append(18 + i * 9)
+	return out
 
 
 ## Offer for a versus round loser (modifier cards only).

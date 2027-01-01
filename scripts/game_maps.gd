@@ -426,8 +426,13 @@ static func modes_for_map(id: String) -> Array[String]:
 			continue
 		if GameModes.supported_by_features(mode_id, features):
 			out.append(mode_id)
+	# The Training Yard is tutorial-only: its open practice yard has no streets
+	# or rival spawn slots, so the neighborhood modes (Santa Hunt and Infinite
+	# Dungeon) cannot run on it.
+	if id == "tutorial":
+		return out
 	# Santa Hunt and Infinite Dungeon build their own neighborhood, so any
-	# installed map can host them (the map's arena scene is not loaded).
+	# other installed map can host them (the map's arena scene is not loaded).
 	if GameModes.supported_by_features(GameModes.COOP, features):
 		out.append(GameModes.COOP)
 	if GameModes.supported_by_features(GameModes.DUNGEON, features):

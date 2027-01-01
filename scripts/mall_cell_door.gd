@@ -13,7 +13,6 @@ var _body: StaticBody3D
 var _shape: CollisionShape3D
 var _left: MeshInstance3D
 var _right: MeshInstance3D
-var _label: Label3D
 var _built := false
 
 
@@ -59,18 +58,6 @@ func _build() -> void:
 	_right = GameVisuals.box(self, Vector3(WIDTH * 0.5 - 0.05, HEIGHT - 0.1, 0.18), Vector3(WIDTH * 0.25, HEIGHT * 0.5, 0.0), Color("8fd3ff"))
 	_right.name = "PanelRight"
 	_right.mesh.material = _left.mesh.material
-	_label = Label3D.new()
-	_label.name = "DoorLabel"
-	_label.text = label_text
-	_label.font_size = 48
-	_label.pixel_size = 0.006
-	_label.outline_size = 14
-	_label.modulate = Color("ffd166") if unlocked else Color("ff8fa3")
-	_label.outline_modulate = Color("0b1730")
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.no_depth_test = true
-	_label.position = Vector3(0.0, 4.15, 0.0)
-	add_child(_label)
 
 
 func is_unlocked() -> bool:
@@ -108,9 +95,6 @@ func _apply_unlocked(animated: bool, silent: bool) -> void:
 	else:
 		_left.position.x = -WIDTH * 0.86
 		_right.position.x = WIDTH * 0.86
-	if _label != null:
-		_label.text = "OPEN"
-		_label.modulate = Color("8dffb8")
 	if _left != null and _left.mesh != null and _left.mesh.material is StandardMaterial3D:
 		(_left.mesh.material as StandardMaterial3D).albedo_color = Color(0.55, 0.95, 0.72, 0.5)
 	if _right != null and _right.mesh != null and _right.mesh.material is StandardMaterial3D:

@@ -41,6 +41,9 @@ const INPUT_AIM := 64
 @export var map_id := "street"
 @export var map_name := ""
 @export var game_mode := "infinite"
+## World seed of a generated (procedural) map, e.g. the Santa Hunt /
+## Infinite Dungeon neighborhood seed; 0 for static maps.
+@export var map_seed := 0
 @export var is_multiplayer := false
 ## [{peer, name, color, team, is_local}]
 @export var players: Array = []

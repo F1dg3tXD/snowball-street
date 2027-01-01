@@ -19,7 +19,6 @@ var clue_text := ""
 var talked := false
 
 var _pawn: PlayerPawn
-var _name_label: Label3D
 var _layer: CanvasLayer
 var _bubble_root: Control
 var _speech_panel: PanelContainer
@@ -76,19 +75,6 @@ func _build() -> void:
 	_pawn.apply_palette(color_index)
 	_pawn.drive_anim(0.0, 0.0, 0.0)
 
-	_name_label = Label3D.new()
-	_name_label.name = "NameLabel"
-	_name_label.text = npc_name.to_upper()
-	_name_label.font_size = 40
-	_name_label.pixel_size = 0.0052
-	_name_label.outline_size = 14
-	_name_label.modulate = Color("ffd166")
-	_name_label.outline_modulate = Color("0b1730")
-	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_name_label.no_depth_test = true
-	_name_label.position = Vector3(0.0, 2.5, 0.0)
-	add_child(_name_label)
-
 	_ally_light = OmniLight3D.new()
 	_ally_light.name = "AllyLight"
 	_ally_light.light_color = ALLY_LIGHT_COLOR
@@ -99,7 +85,8 @@ func _build() -> void:
 
 	_layer = CanvasLayer.new()
 	_layer.name = "BubbleLayer"
-	_layer.layer = 0
+	# Game UI band: hidden from XMB save thumbnails like the HUD.
+	_layer.layer = 16
 	add_child(_layer)
 	_bubble_root = Control.new()
 	_bubble_root.name = "Bubbles"
@@ -155,6 +142,13 @@ func face_point(pos: Vector3) -> void:
 		rotation.y = atan2(-dir.x, -dir.z)
 
 
+## Flat unit vector the witness is facing (used by the dialogue camera).
+func forward_direction() -> Vector3:
+	var flat := -global_transform.basis.z
+	flat.y = 0.0
+	return flat.normalized() if flat.length() > 0.05 else Vector3(0.0, 0.0, -1.0)
+
+
 ## Show or hide the interaction prompt bubble above the head.
 func set_prompt_shown(shown: bool, action: String = "button_a", text: String = "Talk") -> void:
 	_prompt_shown = shown
@@ -180,6 +174,28 @@ func clear_speech() -> void:
 	_speech_shown = false
 	if _speech_panel != null:
 		_speech_panel.visible = false
+
+
+## Punch the Phantom Camera in on this character (and `listener`, usually the
+## kid) for a talk. Returns true when the camera accepted the shot.
+func begin_talk_shot(listener: Node3D = null) -> bool:
+	var cam := _active_camera() as FollowCamera
+	if cam != null and cam.has_method("begin_dialogue_shot"):
+		return cam.begin_dialogue_shot(self, listener)
+	return false
+
+
+## Leave the dialogue punch-in started by begin_talk_shot().
+func end_talk_shot() -> void:
+	var cam := _active_camera() as FollowCamera
+	if cam != null and cam.has_method("end_dialogue_shot"):
+		cam.end_dialogue_shot()
+
+
+## True while the talk punch-in is still on this character.
+func is_talk_shot_active() -> bool:
+	var cam := _active_camera() as FollowCamera
+	return cam != null and cam.is_dialogue_shot_active() and cam.shot_focus() == self
 
 
 func prompt_shown() -> bool:

@@ -46,14 +46,3 @@ surface_material_override/0 = SubResource("mat_pole")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.5, 2.32, 0)
 material_override = SubResource("StandardMaterial3D_ycour")
 mesh = SubResource("mesh_cloth")
-
-[node name="Label" type="Label3D" parent="." unique_id=943242063]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.05, 0)
-pixel_size = 0.006
-billboard = 1
-no_depth_test = true
-modulate = Color(0.9411765, 0.53411764, 0.5647059, 1)
-outline_modulate = Color(0.2, 0.05, 0.08, 1)
-text = "RED FLAG"
-font_size = 44
-outline_size = 10

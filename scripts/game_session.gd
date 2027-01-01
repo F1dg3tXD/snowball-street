@@ -17,6 +17,8 @@ var mode: int = Mode.SOLO
 var map_id := "street"
 ## Mode id from GameModes (infinite, arena, koth, ctf, tdm, ffa).
 var game_mode := "infinite"
+## Custom map seed chosen for a procedural mode (0 = random).
+var map_seed := 0
 var username := DEFAULT_USERNAME
 ## Replay file the ReplayViewer should open (set by goto_replay_viewer).
 var replay_path := ""
@@ -105,20 +107,27 @@ func map_name() -> String:
 
 ## Start a single-player run on the chosen map and solo mode (infinite or
 ## arena) through the loading screen.
-func start_solo(id: String = "", mode_id: String = "infinite") -> void:
+func start_solo(id: String = "", mode_id: String = "infinite", map_seed_value: int = 0) -> void:
 	mode = Mode.SOLO
 	if id != "":
 		set_last_map(id)
+	var solo_map := id if id != "" else map_id
 	game_mode = GameModes.normalize(mode_id, false)
+	if not GameMaps.supports_mode(solo_map, game_mode):
+		# Never start a map in a mode it cannot host (the Training Yard only
+		# runs the Tutorial: no rival waves, no street neighborhood).
+		game_mode = GameModes.TUTORIAL if GameMaps.supports_mode(solo_map, GameModes.TUTORIAL) else GameModes.INFINITE
+	map_seed = clampi(map_seed_value, 0, 999999999) if GameModes.uses_map_seed(game_mode) else 0
 	Net.leave_game()
 	goto_scene(GAME_SCENE, "Loading %s  •  %s" % [map_name(), GameModes.display_name(game_mode)], LOADING_MIN_TIME)
 
 
 ## Called on every peer when the host starts a multiplayer match.
-func begin_multiplayer_match(id: String, mode_id: String = "ffa") -> void:
+func begin_multiplayer_match(id: String, mode_id: String = "ffa", map_seed_value: int = 0) -> void:
 	mode = Mode.MULTIPLAYER
 	set_last_map(id)
 	game_mode = GameModes.normalize(mode_id, true)
+	map_seed = clampi(map_seed_value, 0, 999999999) if GameModes.uses_map_seed(game_mode) else 0
 	goto_scene(GAME_SCENE, "Loading %s  •  %s" % [map_name(), GameModes.display_name(game_mode)], LOADING_MIN_TIME)
 
 

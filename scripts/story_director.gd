@@ -57,6 +57,7 @@ var _busy := false
 var _santa_hits := 0
 var _finished_emitted := false
 var _overlay: CinematicOverlay
+var _credits: CreditsRoll = null
 var _icons: Node
 
 
@@ -84,6 +85,8 @@ func _exit_tree() -> void:
 	if _active_balloon != null and is_instance_valid(_active_balloon):
 		_active_balloon.queue_free()
 	_active_balloon = null
+	if _camera != null and is_instance_valid(_camera) and _camera.has_method("end_shot"):
+		_camera.end_shot()
 
 
 func _refresh_hint() -> void:
@@ -214,7 +217,14 @@ func _talk_to(npc: StoryNpc) -> void:
 	npc.set_prompt_shown(false)
 	if _player != null:
 		_player.set_active(false)
+	# Turn both toward each other before the camera punches in, so the talk
+	# frames faces instead of backs.
+	_face_towards(npc, _player)
+	_face_towards(_player, npc)
+	# Phantom Camera punch-in: frame the witness and the kid while they talk.
+	_begin_dialogue_shot(npc, _player)
 	await _say(npc.cue, false)
+	_end_dialogue_shot()
 	if _finished_emitted or not is_instance_valid(npc):
 		_busy = false
 		return
@@ -227,7 +237,10 @@ func _talk_to(npc: StoryNpc) -> void:
 		_main.call("_story_sound", "heart", 1.1)
 	if clues >= _npcs.size():
 		stage = "clues_done"
+		var narrator: Node3D = _player if _player != null and is_instance_valid(_player) else npc
+		_begin_dialogue_shot(narrator, npc)
 		await _say("clues_done", false)
+		_end_dialogue_shot()
 		if _finished_emitted:
 			_busy = false
 			return
@@ -380,6 +393,11 @@ func _on_santa_defeated(pos: Vector3) -> void:
 	await _run_cinematic(["santa_defeat"], "THE CHARITY FUND IS SAFE")
 	if _finished_emitted:
 		return
+	# The final cutscene is over: dim the boss room, roll the complete credits
+	# over the screen, and only then show the game end screen.
+	await _run_credits_roll()
+	if _finished_emitted:
+		return
 	stage = "done"
 	_busy = false
 	_finished_emitted = true
@@ -410,6 +428,68 @@ func _say(cue: String, cinematic: bool) -> bool:
 	return skipped
 
 
+## Phantom Camera punch-in helpers: frame the speakers while a dialogue
+## balloon or a letterboxed story cinematic is on screen, then hand the view
+## back to the gameplay camera.
+## Turn `actor` toward `target` for a dialogue or cutscene shot. Players expose
+## face_towards(), witnesses and Santa expose face_point().
+func _face_towards(actor: Node3D, target: Node3D) -> void:
+	if actor == null or not is_instance_valid(actor) or target == null or not is_instance_valid(target):
+		return
+	# Aim at the target's camera/focus point when it has one (a knocked-out
+	# Santa's ragdoll hip instead of his old standing spot).
+	var target_pos := target.global_position
+	if target.has_method("camera_focus_position"):
+		var focus_value: Variant = target.call("camera_focus_position")
+		if focus_value is Vector3:
+			target_pos = focus_value as Vector3
+	if actor.has_method("face_towards"):
+		actor.call("face_towards", target_pos)
+	elif actor.has_method("face_point"):
+		actor.call("face_point", target_pos)
+
+
+func _begin_dialogue_shot(speaker: Node3D, listener: Node3D = null) -> void:
+	_face_towards(speaker, listener)
+	_face_towards(listener, speaker)
+	if _camera != null and is_instance_valid(_camera) and _camera.has_method("begin_dialogue_shot"):
+		_camera.begin_dialogue_shot(speaker, listener)
+
+
+func _end_dialogue_shot() -> void:
+	if _camera != null and is_instance_valid(_camera) and _camera.has_method("end_dialogue_shot"):
+		_camera.end_dialogue_shot()
+
+
+func _begin_cinematic_shot_for(_cue: String) -> void:
+	if _camera == null or not is_instance_valid(_camera) or not _camera.has_method("begin_cinematic_shot"):
+		return
+	var player_ok := _player != null and is_instance_valid(_player)
+	var santa_ok := _santa != null and is_instance_valid(_santa)
+	# Stage the talk: the kid turns to Santa and Santa turns to the kid (once he
+	# is knocked out his ragdoll lies where it fell). The camera shots then
+	# stand in front of the faces instead of behind the actors. Santa waits
+	# inactive/frozen during the confrontation cinematic, so check is_defeated()
+	# (the real knock-out) instead of is_knocked_out(), which also reports
+	# inactive bosses.
+	var santa_fallen := santa_ok and _santa.is_defeated()
+	if player_ok and santa_ok:
+		_face_towards(_player, _santa)
+		if not santa_fallen:
+			_face_towards(_santa, _player)
+	if santa_ok and not santa_fallen:
+		_camera.begin_cinematic_shot(_santa, _player if player_ok else null, "two_shot" if player_ok else "close_up")
+	elif player_ok and santa_ok:
+		_camera.begin_cinematic_shot(_player, _santa, "two_shot")
+	elif player_ok:
+		_camera.begin_cinematic_shot(_player, null, "close_up")
+
+
+func _end_cinematic_shot() -> void:
+	if _camera != null and is_instance_valid(_camera) and _camera.has_method("end_cinematic_shot"):
+		_camera.end_cinematic_shot()
+
+
 func _run_cinematic(cues: Variant, title: String) -> void:
 	cinematic_active = true
 	if _hud != null:
@@ -418,15 +498,47 @@ func _run_cinematic(cues: Variant, title: String) -> void:
 	await get_tree().process_frame
 	var list: Array = cues as Array if cues is Array else [cues]
 	for cue_variant: Variant in list:
-		# Start skips the whole letterboxed scene, including follow-up cues
-		# such as the Mall Cops briefing after the Santa confrontation.
-		var skipped := await _say(str(cue_variant), true)
+		var cue := str(cue_variant)
+		# Phantom Camera punches in on the characters for this cue. Start
+		# skips the whole letterboxed scene, including follow-up cues such as
+		# the Mall Cops briefing after the Santa confrontation.
+		_begin_cinematic_shot_for(cue)
+		var skipped := await _say(cue, true)
+		_end_cinematic_shot()
 		if skipped:
 			break
+	_end_cinematic_shot()
 	_overlay.hide_now()
 	cinematic_active = false
 	if _hud != null:
 		_hud.visible = true
+
+
+## Dim the frozen boss room and roll the full credits. The HUD stays hidden
+## until the roll ends; StoryDirector keeps the kid inactive for the whole roll.
+func _run_credits_roll() -> void:
+	if _hud != null:
+		_hud.visible = false
+	_credits = CreditsRoll.new()
+	_credits.name = "CreditsRoll"
+	add_child(_credits)
+	_credits.start()
+	await _credits.finished
+	if _credits != null and is_instance_valid(_credits):
+		_credits.queue_free()
+	_credits = null
+	if _hud != null:
+		_hud.visible = true
+
+
+## True while the end credits overlay is rolling.
+func credits_rolling() -> bool:
+	return _credits != null and is_instance_valid(_credits) and _credits.is_rolling()
+
+
+## The active end credits overlay (null when not rolling).
+func credits_overlay() -> CreditsRoll:
+	return _credits if _credits != null and is_instance_valid(_credits) else null
 
 
 ## True while the letterbox bars and cinematic title are on screen.

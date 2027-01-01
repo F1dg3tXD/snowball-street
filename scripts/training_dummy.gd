@@ -55,31 +55,10 @@ func _build_visual() -> void:
 	_visual = Node3D.new()
 	_visual.name = "Visual"
 	add_child(_visual)
-	var snow := Color("f6faff")
-	var snow_shade := Color("d9e8f8")
-	var wood := Color("8a5a3c")
-	var wood_light := Color("a8713f")
-	var red := Color("e63946")
-	# Snow mound and post that hold the dummy upright.
-	GameVisuals.sphere(_visual, 0.4, Vector3(0.0, 0.05, 0.0), snow_shade, Vector3(1.45, 0.38, 1.45), "DummyBase")
-	GameVisuals.cylinder(_visual, 0.085, 0.11, 1.05, Vector3(0.0, 0.5, 0.0), wood, Vector3.ZERO, "DummyPost")
-	# Padded snow body with a painted bullseye on the front (local -Z).
-	GameVisuals.cylinder(_visual, 0.33, 0.40, 0.9, Vector3(0.0, 1.12, 0.0), snow, Vector3.ZERO, "DummyTorso")
-	GameVisuals.cylinder(_visual, 0.36, 0.36, 0.04, Vector3(0.0, 1.15, -0.37), red, Vector3(90.0, 0.0, 0.0), "TargetRingOuter")
-	GameVisuals.cylinder(_visual, 0.25, 0.25, 0.04, Vector3(0.0, 1.15, -0.40), snow, Vector3(90.0, 0.0, 0.0), "TargetRingInner")
-	GameVisuals.cylinder(_visual, 0.13, 0.13, 0.04, Vector3(0.0, 1.15, -0.43), red, Vector3(90.0, 0.0, 0.0), "TargetBullseye")
-	# Crossbar arms with snow mitts.
-	GameVisuals.box(_visual, Vector3(1.5, 0.09, 0.09), Vector3(0.0, 1.34, 0.0), wood_light, Vector3.ZERO, "DummyArmBar")
-	GameVisuals.sphere(_visual, 0.10, Vector3(-0.75, 1.36, 0.0), snow, Vector3.ONE, "DummyMittL")
-	GameVisuals.sphere(_visual, 0.10, Vector3(0.75, 1.36, 0.0), snow, Vector3.ONE, "DummyMittR")
-	# Snow head with a scarf, hat and carrot nose.
-	GameVisuals.sphere(_visual, 0.25, Vector3(0.0, 1.80, 0.0), snow, Vector3.ONE, "DummyHead")
-	GameVisuals.cylinder(_visual, 0.25, 0.30, 0.10, Vector3(0.0, 1.60, 0.0), red, Vector3.ZERO, "DummyScarf")
-	GameVisuals.sphere(_visual, 0.04, Vector3(-0.09, 1.86, -0.22), Color("1f2937"), Vector3.ONE, "DummyEyeL")
-	GameVisuals.sphere(_visual, 0.04, Vector3(0.09, 1.86, -0.22), Color("1f2937"), Vector3.ONE, "DummyEyeR")
-	GameVisuals.cone(_visual, 0.06, 0.30, Vector3(0.0, 1.80, -0.38), Color("ff8c1a"), Vector3(-90.0, 0.0, 0.0), "DummyNose")
-	GameVisuals.cylinder(_visual, 0.19, 0.23, 0.18, Vector3(0.0, 1.99, 0.0), Color("2b3a55"), Vector3.ZERO, "DummyHat")
-	GameVisuals.cylinder(_visual, 0.32, 0.32, 0.045, Vector3(0.0, 1.91, 0.0), Color("2b3a55"), Vector3.ZERO, "DummyHatBrim")
+	# Blender training dummy model (snow body, bullseye, arms, hat, carrot nose).
+	var model := StreetPropLibrary.spawn(_visual, "town_training_dummy", Vector3.ZERO, 0.0)
+	if model != null:
+		model.name = "DummyModel"
 	GameVisuals.flat_shadow(self, 0.5)
 
 

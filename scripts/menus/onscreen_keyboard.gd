@@ -41,11 +41,12 @@ func _ready() -> void:
 
 
 ## Open the keyboard for `edit`. mode "session" allows A-Z and 1-9 only and
-## upper-cases the text; mode "name" allows letters, digits, space, _ - . '
+## upper-cases the text; mode "seed" allows digits 0-9 only; mode "name"
+## allows letters, digits, space, _ - . '
 func open_for(edit: LineEdit, title: String, mode: String = "name", max_len: int = 16) -> void:
 	_edit = edit
 	_title = title
-	_mode = "session" if mode == "session" else "name"
+	_mode = mode if mode == "session" or mode == "seed" else "name"
 	_max_len = clampi(max_len, 1, 32)
 	_text = _sanitize(str(edit.text) if edit != null else "")
 	_title_label.text = title
@@ -165,6 +166,14 @@ func _build() -> void:
 
 func _key_specs() -> Array[Dictionary]:
 	var specs: Array[Dictionary] = []
+	if _mode == "seed":
+		for i in range(0, 10):
+			var seed_digit := str(i)
+			specs.append({"label": seed_digit, "action": "char", "value": seed_digit})
+		specs.append({"label": "DEL", "action": "del", "value": ""})
+		specs.append({"label": "CLEAR", "action": "clear", "value": ""})
+		specs.append({"label": "DONE", "action": "done", "value": ""})
+		return specs
 	for i in 26:
 		var letter := char(65 + i)
 		specs.append({"label": letter, "action": "char", "value": letter})
@@ -237,6 +246,8 @@ func _sanitize(raw: String) -> String:
 
 
 func _allowed(c: String) -> bool:
+	if _mode == "seed":
+		return c >= "0" and c <= "9"
 	if _mode == "session":
 		return (c >= "A" and c <= "Z") or (c >= "1" and c <= "9")
 	var lower := c.to_lower()

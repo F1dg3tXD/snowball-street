@@ -3,7 +3,8 @@ extends "res://menuExamples/scenes/menus/main_menu/main_menu_with_animations.gd"
 ## - the template's BackgroundTextureRect is hidden and replaced by a live 3D
 ##   AI-vs-AI snowball fight (MenuBackdrop + MenuBattle) drawn behind the menu
 ## - the menu is laid out on the left over a soft gradient scrim
-## - "Play Solo" opens the map picker; "Multiplayer" opens the WebRTC lobby menu;
+## - "Play Solo" opens the map picker; "Load Save" opens the XMB load menu for
+##   Infinite Dungeon save-house saves; "Multiplayer" opens the WebRTC lobby menu;
 ##   "Mods" opens the mods menu (list mods, play a mod map, export a mod .pck)
 ## - Options (input, audio, video) and Credits reuse the template windows.
 
@@ -19,6 +20,7 @@ var _battle: Node = null
 var _picker: Control = null
 var _mods_menu: Control = null
 var _replays_menu: Control = null
+var _load_button: Button
 var _multiplayer_button: Button
 var _mods_button: Button
 var _replays_button: Button
@@ -71,7 +73,7 @@ func _animate_entrance() -> void:
 		head.append(_subtitle_label)
 	MenuStyle.stagger_in(head, 0.02, 0.04, 0.24, 0.98)
 	var buttons: Array = []
-	for item: Variant in [new_game_button, _multiplayer_button, _mods_button, _replays_button, options_button, credits_button, exit_button]:
+	for item: Variant in [new_game_button, _load_button, _multiplayer_button, _mods_button, _replays_button, options_button, credits_button, exit_button]:
 		var button := item as Button
 		if button == null or not is_instance_valid(button) or not button.visible:
 			continue
@@ -162,9 +164,9 @@ func _layout_menu() -> void:
 	box.grow_horizontal = Control.GROW_DIRECTION_END
 	box.grow_vertical = Control.GROW_DIRECTION_END
 	box.alignment = BoxContainer.ALIGNMENT_BEGIN
-	# Seven buttons (Play Solo, Multiplayer, Mods, Replays, Options, Credits,
-	# Exit) share the column so they always stay on screen, with room for the
-	# footer hint.
+	# Eight buttons (Play Solo, Load Save, Multiplayer, Mods, Replays, Options,
+	# Credits, Exit) share the column so they always stay on screen, with room
+	# for the footer hint.
 	box.add_theme_constant_override("separation", 8)
 
 
@@ -175,6 +177,17 @@ func _style_buttons() -> void:
 	new_game_button.tooltip_text = "Pick a map and start a solo snowball run (enemies, waves, score)."
 	MenuStyle.style_button(new_game_button, MenuStyle.SUNNY, Color(0.15, 0.36, 0.74, 0.96), 23)
 
+	# XMB save load: Infinite Dungeon saves made at save houses (user://saves).
+	_load_button = Button.new()
+	_load_button.name = "LoadSaveButton"
+	_load_button.text = "Load Save"
+	_load_button.custom_minimum_size = Vector2(0.0, button_h)
+	_load_button.tooltip_text = "Open the XMB save screen and continue an Infinite Dungeon run from a save house."
+	MenuStyle.style_button(_load_button, Color("c4b5fd"), Color(0.13, 0.15, 0.42, 0.95), 23)
+	_load_button.pressed.connect(_on_load_button_pressed)
+	menu_buttons_box_container.add_child(_load_button)
+	menu_buttons_box_container.move_child(_load_button, 1)
+
 	_multiplayer_button = Button.new()
 	_multiplayer_button.name = "MultiplayerButton"
 	_multiplayer_button.text = "Multiplayer"
@@ -183,7 +196,7 @@ func _style_buttons() -> void:
 	MenuStyle.style_button(_multiplayer_button, Color("2ec4b6"), Color(0.08, 0.22, 0.42, 0.95), 23)
 	_multiplayer_button.pressed.connect(_on_multiplayer_button_pressed)
 	menu_buttons_box_container.add_child(_multiplayer_button)
-	menu_buttons_box_container.move_child(_multiplayer_button, 1)
+	menu_buttons_box_container.move_child(_multiplayer_button, 2)
 
 	_mods_button = Button.new()
 	_mods_button.name = "ModsButton"
@@ -193,7 +206,7 @@ func _style_buttons() -> void:
 	MenuStyle.style_button(_mods_button, Color("7dd3fc"), Color(0.07, 0.23, 0.34, 0.95), 23)
 	_mods_button.pressed.connect(_on_mods_button_pressed)
 	menu_buttons_box_container.add_child(_mods_button)
-	menu_buttons_box_container.move_child(_mods_button, 2)
+	menu_buttons_box_container.move_child(_mods_button, 3)
 
 	_replays_button = Button.new()
 	_replays_button.name = "ReplaysButton"
@@ -203,7 +216,7 @@ func _style_buttons() -> void:
 	MenuStyle.style_button(_replays_button, Color("a7f3d0"), Color(0.06, 0.28, 0.24, 0.95), 23)
 	_replays_button.pressed.connect(_on_replays_button_pressed)
 	menu_buttons_box_container.add_child(_replays_button)
-	menu_buttons_box_container.move_child(_replays_button, 3)
+	menu_buttons_box_container.move_child(_replays_button, 4)
 
 	options_button.custom_minimum_size = Vector2(0.0, button_h)
 	MenuStyle.style_button(options_button, MenuStyle.ICE, Color(0.09, 0.20, 0.42, 0.95), 23)
@@ -288,8 +301,21 @@ func _open_map_picker() -> void:
 		_picker.call("setup", Game.map_id)
 
 
-func _on_map_chosen(map_id: String, mode_id: String = "infinite") -> void:
-	_start_solo.call_deferred(map_id, mode_id)
+func _on_map_chosen(map_id: String, mode_id: String = "infinite", map_seed: int = 0) -> void:
+	_start_solo.call_deferred(map_id, mode_id, map_seed)
+
+
+## Open the XMB load menu. It loads a saved Infinite Dungeon run and changes
+## to main.tscn, where Main._ready builds the saved world seed and location.
+func _on_load_button_pressed() -> void:
+	if _is_in_intro():
+		intro_done()
+	var xmb := get_node_or_null("/root/XMBSave")
+	if xmb == null:
+		return
+	Game.play_ui("confirm")
+	xmb.set("default_game_scene_path", "res://main.tscn")
+	xmb.call("open_load_menu")
 
 
 func _on_mods_button_pressed() -> void:
@@ -332,12 +358,12 @@ func _open_replays_menu() -> void:
 		MenuStyle.pop_in(_replays_menu, 0.22, 0.985, false)
 
 
-func _start_solo(map_id: String, mode_id: String = "infinite") -> void:
+func _start_solo(map_id: String, mode_id: String = "infinite", map_seed: int = 0) -> void:
 	_picker = null
 	_mods_menu = null
 	_replays_menu = null
 	_close_sub_menu()
-	Game.start_solo(map_id, mode_id)
+	Game.start_solo(map_id, mode_id, map_seed)
 
 
 func _on_multiplayer_button_pressed() -> void:
@@ -360,7 +386,7 @@ func _main_ring() -> Array:
 		_collect_focusables(exit_confirmation, out)
 		if not out.is_empty():
 			return out
-	return [new_game_button, _multiplayer_button, _mods_button, _replays_button, options_button, credits_button, exit_button]
+	return [new_game_button, _load_button, _multiplayer_button, _mods_button, _replays_button, options_button, credits_button, exit_button]
 
 
 func _on_nav_back() -> void:

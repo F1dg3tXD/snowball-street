@@ -497,7 +497,8 @@ func _set_replay(data: ReplayData, path: String) -> void:
 	var kind := "MULTIPLAYER" if data.is_multiplayer else "SOLO"
 	var date := Time.get_datetime_string_from_unix_time(data.created_unix, true) if data.created_unix > 0 else ""
 	var map_title := data.map_name if data.map_name != "" else GameMaps.display_name(data.map_id)
-	_subtitle_label.text = "%s  •  %s  •  %s  •  %s  •  %.1f s" % [map_title.to_upper(), mode_title, kind, date, data.duration]
+	var seed_text := ("  •  SEED %d" % data.map_seed) if data.map_seed > 0 else ""
+	_subtitle_label.text = "%s  •  %s  •  %s  •  %s  •  %.1f s%s" % [map_title.to_upper(), mode_title, kind, date, data.duration, seed_text]
 	_title_label.text = "REPLAY VIEWER"
 	_slider.max_value = maxf(0.01, data.duration)
 	if _highlights.is_empty():
@@ -536,9 +537,22 @@ func _process(delta: float) -> void:
 			_playback.seek(_clip_end)
 			_playback.playing = false
 			_clip_playing = false
+			_stop_cinematic(false)
 			_show_toast("Clip finished", 1.2)
 	_playback.update_camera(delta, false)
 	_refresh_time_ui()
+
+
+## Leave the directed Phantom Camera cinematic shots (highlight playback) and
+## return to the manual replay camera mode.
+func _stop_cinematic(snap: bool = true) -> void:
+	if _playback != null and _playback.is_cinematic_enabled():
+		_playback.set_cinematic_enabled(false, snap)
+
+
+## Current directed Phantom Camera shot name while a highlight clip plays.
+func cinematic_shot_name() -> String:
+	return _playback.current_shot_name() if _playback != null else ""
 
 
 func _update_fly(delta: float) -> void:
@@ -653,6 +667,7 @@ func _set_playing(value: bool) -> void:
 		return
 	# Manual transport always plays the whole replay, not just the clip.
 	_clip_playing = false
+	_stop_cinematic(true)
 	if value and _playback.time >= _playback.duration() - 0.02:
 		_playback.seek(0.0)
 	_playback.playing = value
@@ -676,6 +691,7 @@ func _seek(t: float) -> void:
 	if _replay == null:
 		return
 	_clip_playing = false
+	_stop_cinematic(true)
 	_playback.seek(clampf(t, 0.0, _playback.duration()))
 	_refresh_time_ui()
 
@@ -720,6 +736,8 @@ func _on_cam_pressed() -> void:
 func _set_cam_mode(index: int, grab_focus: bool) -> void:
 	_cam_index = posmod(index, CAM_MODES.size())
 	_cam_button.text = CAM_LABELS[_cam_index]
+	# Manual camera selection leaves highlight cinematic shots.
+	_stop_cinematic(true)
 	var mode := CAM_MODES[_cam_index]
 	if mode == ReplayPlayback.CamMode.FLY:
 		_playback.set_camera_mode(mode, false)
@@ -767,6 +785,10 @@ func _apply_highlight(index: int, play_clip: bool) -> void:
 	var peer := int(h.get("focus_peer", _replay.local_peer()))
 	if _replay.player_index(peer) >= 0:
 		_playback.set_focus_peer(peer, false)
+	_stop_cinematic(true)
+	if play_clip:
+		# Highlights play with the directed Phantom Camera shots.
+		_playback.set_cinematic_enabled(true, true)
 	_playback.seek(_clip_start)
 	_playback.playing = false
 	_clip_playing = play_clip
@@ -790,8 +812,11 @@ func _on_next_highlight_pressed() -> void:
 func _on_play_highlight_pressed() -> void:
 	if _highlights.is_empty() or _replay == null:
 		return
-	if _playback.time < _clip_start - 0.05 or _playback.time >= _clip_end - 0.05:
+	var at_clip_start := _playback.time < _clip_start - 0.05 or _playback.time >= _clip_end - 0.05
+	if at_clip_start:
 		_playback.seek(_clip_start)
+	# Play the highlight with the directed Phantom Camera shots.
+	_playback.set_cinematic_enabled(true, at_clip_start)
 	_clip_playing = true
 	_playback.playing = true
 	_refresh_time_ui()

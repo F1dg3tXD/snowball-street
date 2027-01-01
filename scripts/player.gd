@@ -145,7 +145,6 @@ var _body_shape: CollisionShape3D
 var _visual: Node3D
 var _shadow: MeshInstance3D
 var _held_ball: MeshInstance3D
-var _cover_label: Label3D
 var _ally_light: OmniLight3D = null
 var _aim_dots: Array[MeshInstance3D] = []
 
@@ -164,7 +163,8 @@ var _knockdown_time := 0.0
 ## solid collider if the landing spot is inside low cover.
 var _landing_resolve_pending := false
 var _jump_start_pos := Vector3.ZERO
-var _lift_label: Label3D
+## Prompt text shown in the HUD while a liftable prop is in reach.
+var _lift_prompt := ""
 var _near_lift_prop: PhysicsProp = null
 var _shield_visual: Node3D
 var _shield_trash: Node3D
@@ -196,34 +196,6 @@ func _ready() -> void:
 	# Leg IK: the feet follow the ground under them (mall stairs/ramps, cover
 	# tops) while the walk/run clips keep their own swing and stride.
 	_pawn.set_leg_ground(Callable(self, "leg_ground_at"))
-
-	_cover_label = Label3D.new()
-	_cover_label.name = "CoverLabel"
-	_cover_label.text = "IN COVER"
-	_cover_label.font_size = 46
-	_cover_label.pixel_size = 0.0058
-	_cover_label.outline_size = 14
-	_cover_label.modulate = Color("8dffb8")
-	_cover_label.outline_modulate = Color("0f2a22")
-	_cover_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_cover_label.no_depth_test = true
-	_cover_label.position = Vector3(0.0, 2.45, 0.0)
-	_cover_label.visible = false
-	add_child(_cover_label)
-
-	_lift_label = Label3D.new()
-	_lift_label.name = "LiftLabel"
-	_lift_label.text = "A: LIFT"
-	_lift_label.font_size = 40
-	_lift_label.pixel_size = 0.0056
-	_lift_label.outline_size = 12
-	_lift_label.modulate = Color("ffd166")
-	_lift_label.outline_modulate = Color("2a1a05")
-	_lift_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_lift_label.no_depth_test = true
-	_lift_label.position = Vector3(0.0, 2.2, 0.0)
-	_lift_label.visible = false
-	add_child(_lift_label)
 
 	# Worn shield visuals follow the kid model (hidden until "Do U Lift").
 	_shield_visual = Node3D.new()
@@ -316,8 +288,7 @@ func reset_state() -> void:
 	knocked_down = false
 	_knockdown_time = 0.0
 	_clear_shield_silent()
-	if _lift_label != null:
-		_lift_label.visible = false
+	_lift_prompt = ""
 	_det_a.reset()
 	_det_b.reset()
 	position = START_POS
@@ -334,7 +305,6 @@ func reset_state() -> void:
 	_pawn.stop_ragdoll()
 	_pawn.reset_anim()
 	_held_ball.visible = false
-	_cover_label.visible = false
 	for dot in _aim_dots:
 		dot.visible = false
 
@@ -361,9 +331,7 @@ func set_active(value: bool) -> void:
 		if aim_camera != null and is_instance_valid(aim_camera):
 			aim_camera.set_strafe_active(false)
 		_held_ball.visible = false
-		_cover_label.visible = false
-		if _lift_label != null:
-			_lift_label.visible = false
+		_lift_prompt = ""
 		for dot in _aim_dots:
 			dot.visible = false
 
@@ -417,6 +385,25 @@ func set_spawn(pos: Vector3, look_dir: Vector3) -> void:
 		_visual.rotation.y = atan2(-facing.x, -facing.z)
 	if _body_shape != null:
 		_body_shape.position.y = BODY_CENTER_Y
+
+
+## Turn the kid on the spot toward a world position (story dialogue and
+## cutscenes). Unlike movement steering this also works while the kid is
+## inactive, so actors face each other during a talk.
+func face_towards(pos: Vector3) -> void:
+	var flat := Vector3(pos.x - global_position.x, 0.0, pos.z - global_position.z)
+	if flat.length() <= 0.05:
+		return
+	facing = flat.normalized()
+	aim_dir = facing
+	if _visual != null:
+		_visual.rotation.y = atan2(-facing.x, -facing.z)
+
+
+## Flat unit vector the kid is facing (used by the dialogue/cutscene camera).
+func forward_direction() -> Vector3:
+	var flat := Vector3(facing.x, 0.0, facing.z)
+	return flat.normalized() if flat.length() > 0.05 else Vector3(0.0, 0.0, -1.0)
 
 
 ## Where a thrown snowball leaves the kid: the snowball in the throw hand.
@@ -482,6 +469,16 @@ func apply_upgrade(id: String) -> void:
 	if id == "heart":
 		hearts = mini(max_hearts, hearts + 1)
 		hit_taken.emit(hearts)
+
+
+## Restore the upgrade cards from a save (rebuilds stats from the card list).
+func restore_cards(saved: Array) -> void:
+	cards.clear()
+	for id_variant: Variant in saved:
+		var id := str(id_variant)
+		if Upgrades.has_card(id):
+			cards.append(id)
+	_refresh_upgrade_stats()
 
 
 func has_upgrade(id: String) -> bool:
@@ -1019,7 +1016,6 @@ func take_hit(amount: int = 1, from_dir: Vector3 = Vector3.ZERO, knockdown: bool
 		strafe_holding = false
 		velocity = Vector3.ZERO
 		current_velocity = Vector3.ZERO
-		_cover_label.visible = false
 		for dot in _aim_dots:
 			dot.visible = false
 		standing_cover = null
@@ -1073,7 +1069,6 @@ func _start_knockdown(from_dir: Vector3) -> void:
 	standing_car = null
 	velocity = Vector3.ZERO
 	current_velocity = Vector3.ZERO
-	_cover_label.visible = false
 	for dot: MeshInstance3D in _aim_dots:
 		dot.visible = false
 	_visual.scale = Vector3.ONE
@@ -1158,7 +1153,6 @@ func _animate(delta: float) -> void:
 		if _body_shape != null:
 			_body_shape.position.y = BODY_CENTER_Y
 		_held_ball.visible = false
-		_cover_label.visible = false
 		for dot: MeshInstance3D in _aim_dots:
 			dot.visible = false
 		if is_instance_valid(_shadow):
@@ -1221,9 +1215,6 @@ func _animate(delta: float) -> void:
 	else:
 		_visual.visible = true
 
-	# "IN COVER" badge floats above the crouched kid.
-	_cover_label.visible = active and crouched and in_cover
-
 	# Dotted aim arc: dots follow the real aimed-throw flight (18 m/s, gravity
 	# 9.8 m/s^2) starting at the hand. B alone: tilting up shows a higher, longer
 	# arc. B + A: the dots trace the lob that lands at aim_distance.
@@ -1272,8 +1263,7 @@ func _wear_shield(prop: PhysicsProp) -> void:
 	shield_wetness = 0.0
 	prop.take_for_shield()
 	_near_lift_prop = null
-	if _lift_label != null:
-		_lift_label.visible = false
+	_lift_prompt = ""
 	_refresh_shield_visual()
 	shield_changed.emit(shield_kind, shield_hp, shield_max_hp, shield_wetness)
 
@@ -1320,6 +1310,7 @@ func _clear_shield_silent() -> void:
 	shield_max_hp = 0
 	shield_wetness = 0.0
 	_near_lift_prop = null
+	_lift_prompt = ""
 	_refresh_shield_visual()
 
 
@@ -1340,11 +1331,9 @@ func _update_shield(delta: float) -> void:
 
 
 func _update_lift_status() -> void:
-	if _lift_label == null:
-		return
 	_near_lift_prop = null
 	if not active or downed or not lift_enabled or has_shield():
-		_lift_label.visible = false
+		_lift_prompt = ""
 		return
 	var best := 2.0
 	for node: Node in get_tree().get_nodes_in_group(PhysicsProp.GROUP):
@@ -1358,10 +1347,18 @@ func _update_lift_status() -> void:
 			best = flat
 			_near_lift_prop = prop
 	if _near_lift_prop != null:
-		_lift_label.text = "A: LIFT TRASHCAN" if _near_lift_prop.kind == PhysicsProp.Kind.TRASHCAN else "A: LIFT BOX"
-		_lift_label.visible = true
+		_lift_prompt = "A: LIFT TRASHCAN" if _near_lift_prop.kind == PhysicsProp.Kind.TRASHCAN else "A: LIFT BOX"
 	else:
-		_lift_label.visible = false
+		_lift_prompt = ""
+
+
+## Prompt text for the HUD world prompt ("A: LIFT TRASHCAN" / "A: LIFT BOX").
+func lift_prompt_text() -> String:
+	return _lift_prompt if active and not downed and not has_shield() else ""
+
+
+func lift_prompt_visible() -> bool:
+	return lift_prompt_text() != ""
 
 
 func _cover_alive(node: Node) -> bool:

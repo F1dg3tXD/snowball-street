@@ -21,6 +21,8 @@ const SNOW_WHITE := Color("f6faff")
 
 var map_id := "street"
 var config: Dictionary = {}
+## Custom stream seed (0 = the fixed BASE_SEED street).
+var seed_override := 0
 
 var _segments: Dictionary = {}
 var _next_index := 0
@@ -41,6 +43,15 @@ func _ready() -> void:
 	_build_static_world()
 
 
+## Choose the scenery seed used by the next reset_stream() (0 = BASE_SEED).
+func set_seed(value: int) -> void:
+	seed_override = maxi(0, value)
+
+
+func stream_seed() -> int:
+	return seed_override if seed_override > 0 else BASE_SEED
+
+
 func reset_stream() -> void:
 	# Remove the old street immediately so old covers cannot grant protection.
 	for idx: Variant in _segments.keys():
@@ -53,7 +64,7 @@ func reset_stream() -> void:
 	_segments.clear()
 	_cover_positions.clear()
 	_next_index = 0
-	_rng.seed = BASE_SEED
+	_rng.seed = stream_seed()
 	update_stream(Player.START_POS.z)
 
 
@@ -243,9 +254,10 @@ func _build_street_scenery(seg: Node3D) -> void:
 			tree.position = Vector3(tree_x, 0.0, tree_z)
 			seg.add_child(tree)
 
-		# A little snow mound in the yard.
-		var mound := GameVisuals.sphere(seg, 0.55, Vector3(side * _rng.randf_range(8.3, 9.0), 0.12, _rng.randf_range(-6.8, 6.8)), SNOW_WHITE, Vector3(1.2, 0.42, 1.0), "YardSnowMound")
-		mound.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# A little snow mound in the yard (Blender GLB).
+		var mound := StreetPropLibrary.spawn(seg, "town_snow_mound", Vector3(side * _rng.randf_range(8.3, 9.0), 0.0, _rng.randf_range(-6.8, 6.8)), _rng.randf_range(0.0, TAU), _rng.randf_range(0.85, 1.15))
+		if mound != null:
+			mound.name = "YardSnowMound"
 
 
 func _build_park_scenery(seg: Node3D, index: int) -> void:
@@ -264,28 +276,20 @@ func _build_park_scenery(seg: Node3D, index: int) -> void:
 		lamp.rotation.y = side * PI * 0.5
 		seg.add_child(lamp)
 
-		# Frozen pond every third segment on alternating sides.
+		# Frozen pond every third segment on alternating sides (Blender GLB).
 		if (index + (0 if side < 0.0 else 1)) % 3 == 0:
 			var pond_x := side * _rng.randf_range(10.4, 11.4)
 			var pond_z := _rng.randf_range(-4.0, 4.0)
-			var rim := GameVisuals.sphere(seg, 1.0, Vector3(pond_x, 0.02, pond_z), SNOW_WHITE, Vector3(4.6, 0.06, 2.9), "PondSnowRim")
-			rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var pond := GameVisuals.sphere(seg, 1.0, Vector3(pond_x, 0.05, pond_z), Color("a9dcf5"), Vector3(3.9, 0.07, 2.35), "FrozenPond")
-			pond.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var shine := GameVisuals.sphere(seg, 1.0, Vector3(pond_x - 0.5 * side, 0.085, pond_z - 0.4), Color("d8f1fd"), Vector3(1.5, 0.04, 0.5), "PondShine")
-			shine.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			StreetPropLibrary.spawn(seg, "town_frozen_pond", Vector3(pond_x, 0.0, pond_z), _rng.randf_range(-0.25, 0.25), _rng.randf_range(0.85, 1.05))
 		else:
-			# Snowman or bush mound in the yard.
+			# Snowman or snowy bush in the yard.
 			if _rng.randf() < 0.55:
 				var snowman := MapProps.build_snowman(_rng.randf_range(0.85, 1.1))
 				snowman.position = Vector3(side * _rng.randf_range(8.0, 8.8), 0.0, _rng.randf_range(-6.0, 6.0))
 				snowman.rotation.y = _rng.randf_range(-0.6, 0.6) + (0.0 if side > 0.0 else PI)
 				seg.add_child(snowman)
 			else:
-				var mound := GameVisuals.sphere(seg, 0.6, Vector3(side * _rng.randf_range(7.8, 8.6), 0.10, _rng.randf_range(-6.5, 6.5)), SNOW_WHITE, Vector3(1.3, 0.45, 1.1), "BushSnowMound")
-				mound.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				var bush := GameVisuals.sphere(seg, 0.42, Vector3(side * _rng.randf_range(7.6, 8.2), 0.28, _rng.randf_range(-6.5, 6.5)), Color("2f9270"), Vector3(1.0, 0.8, 1.0), "SnowyBush")
-				bush.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				StreetPropLibrary.spawn(seg, "town_snowy_bush", Vector3(side * _rng.randf_range(7.8, 8.6), 0.0, _rng.randf_range(-6.5, 6.5)), _rng.randf_range(0.0, TAU), _rng.randf_range(0.85, 1.1))
 
 
 func _build_plaza_scenery(seg: Node3D, index: int) -> void:

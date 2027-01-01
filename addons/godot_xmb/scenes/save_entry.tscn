@@ -1,0 +1,7 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://addons/godot_xmb/scripts/save_entry.gd" id="1_entry"]
+
+[node name="save_entry" type="PanelContainer"]
+custom_minimum_size = Vector2(566, 82)
+script = ExtResource("1_entry")

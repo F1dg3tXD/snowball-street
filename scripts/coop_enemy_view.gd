@@ -16,7 +16,6 @@ var move_speed := 0.0
 
 var _pawn: PlayerPawn
 var _model: KidModel
-var _name_label: Label3D
 var _signal_light: OmniLight3D = null
 var _is_cop := false
 var _visual_root: Node3D = null
@@ -66,18 +65,6 @@ func _ready() -> void:
 	_signal_light.omni_range = Enemy.SIGNAL_LIGHT_RANGE
 	_signal_light.position = Vector3(0.0, 1.15, 0.0)
 	add_child(_signal_light)
-	_name_label = Label3D.new()
-	_name_label.name = "Tag"
-	_name_label.text = str(get_meta("display_name", "Rival"))
-	_name_label.font_size = 38
-	_name_label.pixel_size = 0.0050
-	_name_label.outline_size = 12
-	_name_label.modulate = Color("9fd8ff")
-	_name_label.outline_modulate = Color("0b1730")
-	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_name_label.no_depth_test = true
-	_name_label.position = Vector3(0.0, 2.2, 0.0)
-	add_child(_name_label)
 	global_position = target_pos
 	scale = Vector3.ONE * _spawn_scale
 

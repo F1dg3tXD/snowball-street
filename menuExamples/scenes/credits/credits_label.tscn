@@ -11,49 +11,165 @@ grow_vertical = 2
 size_flags_horizontal = 3
 size_flags_vertical = 5
 bbcode_enabled = true
-text = "[font_size=48]Collaborators[/font_size]
+text = "[font_size=48]Snowball Street[/font_size]
 
-[font_size=32]Heart model[/font_size]
+[font_size=32]A game by F1dg3t[/font_size]
 F1dg3t — [url=https://linktr.ee/F1dg3t]linktr.ee/F1dg3t[/url]
-The health heart 3D model in `ent/` (`Heart.blend`, `Heart.blend1`,
-`Heart.glb`), made by hand in Blender. The only human-made 3D model in the
-game.
-
-[font_size=32]Game icon[/font_size]
-Meta Muse.ai
-The Snowball Street icon (`icon.svg`) was made with Meta's Muse AI, the same
-tool that made the first HTML prototype of the game.
+Game design, prompts and project direction.
 
 [font_size=32]Programming[/font_size]
 F1dg3t with Freebuff
-All game code, maps, menus, tests and tools were written by the AI
-(Freebuff) in a chat with F1dg3t, round by round. See `DOCUMENTATION.md`.
+All game code, maps, menus, tests and tools were written by the AI (Freebuff) in a chat with F1dg3t, round by round. See `DOCUMENTATION.md`.
+
+[font_size=32]Heart model[/font_size]
+F1dg3t — [url=https://linktr.ee/F1dg3t]linktr.ee/F1dg3t[/url]
+The health heart 3D model in `ent/` (`Heart.blend`, `Heart.blend1`, `Heart.glb`), made by hand in Blender. The only human-made 3D model in the game.
+
+[font_size=32]Game icon[/font_size]
+Meta Muse.ai
+The Snowball Street icon (`icon.svg`) was made with Meta's Muse AI, the same tool that made the first HTML prototype of the game.
+
+[font_size=32]3D models, textures and animation[/font_size]
+Blender 5.3.0 and the Python scripts in `src/`
+The kid, Mall Santa, Mall Cop, giant keys, gates, mall sliding doors, mall props, neighborhood maps and their baked textures were built in Blender by the Python scripts in `src/` (`build_kid.py`, `build_santa.py`, `build_mall_cop.py`, `build_key.py`, `build_gate.py`, `build_mall_doors.py`, `prop_kit.py`). Background buildings, street scenery and visual effects are generated in code.
+Blender: [url=https://www.blender.org/]blender.org[/url] — GNU General Public License.
+
+[font_size=32]Music[/font_size]
+LMMS (Linux MultiMedia Studio) and ffmpeg
+The explore, combat and boss music loops were written as code in `src/lmms_music/` (`build_music.js`, `work.mmpz`, `explore.mmpz`, `combat.mmpz`, `boss.mmpz`), rendered with LMMS and trimmed with ffmpeg.
+LMMS: [url=https://lmms.io/]lmms.io[/url] — GNU General Public License.
+FFmpeg: [url=https://ffmpeg.org/]ffmpeg.org[/url] — LGPL / GPL.
+
+[font_size=32]Sound effects[/font_size]
+Snowball Street code (procedural audio)
+All sound effects are synthesized at runtime by `scripts/game_audio.gd`. No recorded samples are used, except the cursor, confirm and cancel cues bundled with the Godot XMB save menu (`addons/godot_xmb/assets/sounds/`).
+
+[font_size=32]Sky shader[/font_size]
+F1dg3t — [url=https://linktr.ee/F1dg3t]linktr.ee/F1dg3t[/url]
+`shaders/dynamic_pixel_sky.gdshader` comes from F1dg3t's own GunSword project. `shaders/mall_cutout.gdshader` and the other game shaders were written for Snowball Street with Freebuff.
+
+[font_size=32]Opening logos[/font_size]
+Godot Engine logo: Andrea Calabró — [url=https://godotengine.org/press/]godotengine.org/press[/url] — CC BY 4.0 International.
+WebRTC logo with the Godot robot: `godot-webrtc-logo.png`, used only in the opening intro.
+F1dg3t logo: F1dg3t — `F1dg3t.png`, used only in the opening intro.
+
+[font_size=48]Addons and libraries[/font_size]
+
+[font_size=32]Dialogue Manager[/font_size]
+Author: [url=https://github.com/nathanhoad]Nathan Hoad[/url] and contributors
+Source: [url=https://github.com/nathanhoad/godot_dialogue_manager]github: godot_dialogue_manager[/url]
+License: MIT License
+Every speech balloon and all files in `dialogues/` use Dialogue Manager.
+
+[font_size=32]Phantom Camera[/font_size]
+Author: [url=https://github.com/ramokz]Marcus Skov[/url]
+Source: [url=https://github.com/ramokz/phantom-camera]github: phantom-camera[/url]
+License: MIT License
+The chase and aim cameras, dialogue and cutscene punch-ins, victory cinematic, replay cameras and Play of the Game shots.
+
+[font_size=32]Maaack's Godot Menus Template[/font_size]
+Author: [url=https://github.com/Maaack/Godot-Menus-Template/graphs/contributors]Marek Belski and contributors[/url]
+Source: [url=https://github.com/Maaack/Godot-Menus-Template]github: Godot-Menus-Template[/url]
+License: MIT License
+The main menu, options windows, pause menu, credits window, opening scene and UI theme in `addons/maaacks_menus_template/` and `menuExamples/`.
+
+[font_size=32]Clean Copy Examples[/font_size]
+Author: Marek Belski
+Source: [url=https://github.com/Maaack/Godot-Menus-Template]github: Godot-Menus-Template[/url]
+License: MIT License
+Editor tool that copied the template examples into `menuExamples/`.
+
+[font_size=32]Plugin Updater[/font_size]
+Author: Marek Belski
+Source: [url=https://github.com/Maaack/Godot-Plugin-Updater]github: plugin-updater[/url]
+License: MIT License
+Editor tool used to update plugins.
+
+[font_size=32]SimpleDungeons[/font_size]
+Author: MajikayoGames
+Source: [url=https://github.com/majikayogames/SimpleDungeons]github: SimpleDungeons[/url]
+License: CC0 1.0 Universal
+Dungeon room generation helpers used by the Infinite Dungeon.
+
+[font_size=32]Tube[/font_size]
+Author: Koop Myers
+Source: [url=https://github.com/koopmyers/godot-tube]github: godot-tube[/url]
+License: MIT License
+WebRTC lobby sessions and the tracker connection for online multiplayer.
+
+[font_size=32]Godot WebRTC Native[/font_size]
+Author: Godot Engine contributors
+Source: [url=https://github.com/godotengine/webrtc-native]github: webrtc-native[/url]
+License: MIT License
+The `webrtc_native` GDExtension that gives desktop builds real WebRTC peer connections.
+Bundled libraries keep their own licenses in `addons/webrtc_native/`: libdatachannel and libjuice (MPL 2.0), mbedTLS (Apache 2.0 / GPL 2.0 / dual), libsrtp (BSD), usrsctp (BSD) and plog (MPL 2.0).
+
+[font_size=32]Godot XMB[/font_size]
+Author: F1dg3t
+License: MIT License
+The PSP-style save and load interface in `addons/godot_xmb/`, used by Infinite Dungeon save houses and the Load Save menu. Its save slots and autosave prompt use the bundled SCE-PS3 Rodin LATIN Regular font (`addons/godot_xmb/assets/fonts/`, credited below) and its cursor, confirm and cancel cues (`addons/godot_xmb/assets/sounds/`).
+
+[font_size=32]SCE-PS3 Rodin LATIN Regular font[/font_size]
+Source: [url=http://www.onlinewebfonts.com]OnlineWebFonts.com[/url]
+License: [url=https://creativecommons.org/licenses/by/4.0/]CC BY 4.0[/url]
+The PSP-style save and autosave prompt font bundled in `addons/godot_xmb/assets/fonts/` ("Fonts made from OnlineWebFonts is licensed by CC BY 4.0").
+
+[font_size=32]Kenney Input Prompts[/font_size]
+Author: Kenney — [url=https://www.kenney.nl/]www.kenney.nl[/url]
+License: CC0 1.0 Universal
+The D-pad, A, B, Start, Select, keyboard and mouse prompt icons in `menuExamples/assets/kenney_input-prompts/`.
+
+[font_size=32]Godot Editor MCP[/font_size]
+Author: Johnny D (hybridindie)
+License: MIT License
+Editor bridge used while building the game with Freebuff.
 
 [font_size=48]Sourced[/font_size]
 
-[font_size=24]Godot Engine Logo[/font_size]
-Author: Andrea Calabró  
-Source: [url=https://godotengine.org/press/]godotengine.org : press[/url]  
-License: [url=https://github.com/godotengine/godot/blob/master/LOGO_LICENSE.txt]CC BY 4.0 International[/url] 
+[font_size=32]Godot Engine Logo[/font_size]
+Author: Andrea Calabró
+Source: [url=https://godotengine.org/press/]godotengine.org : press[/url]
+License: [url=https://github.com/godotengine/godot/blob/master/LOGO_LICENSE.txt]CC BY 4.0 International[/url]
+
+[font_size=32]Git Logo[/font_size]
+Author: [url=https://bsky.app/profile/jasonlong.me]Jason Long[/url]
+Source: [url=https://git-scm.com/downloads/logos]git-scm.com : logos[/url]
+License: [url=https://creativecommons.org/licenses/by/3.0/]CC BY 3.0[/url]
 
 [font_size=48]Tools[/font_size]
-[font_size=24]Godot[/font_size]
-[img=80]res:///menuExamples/assets/godot_engine_logo/logo_vertical_color_dark.png[/img]  
-Author: [url=https://godotengine.org/contact]Juan Linietsky, Ariel Manzur, and contributors[/url]  
-Source: [url=https://godotengine.org/]godotengine.org[/url]  
-License: [url=https://github.com/godotengine/godot/blob/master/LICENSE.txt]MIT License[/url] 
 
-[font_size=24]Godot Menus Template[/font_size]
-[img=80]res:///menuExamples/assets/plugin_logo/logo.png[/img]  
-Author: [url=https://github.com/Maaack/Godot-Menus-Template/graphs/contributors]Marek Belski and contributors[/url]  
-Source: [url=https://github.com/Maaack/Godot-Menus-Template]github: Godot-Menus-Template[/url]  
-License: [url=LICENSE.txt]MIT License[/url]  
+[font_size=32]Godot[/font_size]
+Author: [url=https://godotengine.org/contact]Juan Linietsky, Ariel Manzur, and contributors[/url]
+Source: [url=https://godotengine.org/]godotengine.org[/url]
+License: [url=https://github.com/godotengine/godot/blob/master/LICENSE.txt]MIT License[/url]
+Game engine and runtime.
 
-[font_size=24]Git[/font_size]
-[img=80]res:///menuExamples/assets/git_logo/Git-Logo-2Color.png[/img]  
-Author: [url=https://github.com/torvalds]Linus Torvalds[/url]  
-Source: [url=https://git-scm.com/downloads]git-scm.com[/url]  
+[font_size=32]Git[/font_size]
+Author: [url=https://github.com/torvalds]Linus Torvalds[/url]
+Source: [url=https://git-scm.com/downloads]git-scm.com[/url]
 License: [url=https://opensource.org/licenses/GPL-2.0]GNU General Public License version 2[/url]
+Version control.
+
+[font_size=32]Blender[/font_size]
+Author: Blender Foundation and contributors
+Source: [url=https://www.blender.org/]blender.org[/url]
+License: GNU General Public License
+All 3D models, rigs, animation clips and baked textures were built with Blender.
+
+[font_size=32]LMMS[/font_size]
+Author: LMMS developers and contributors
+Source: [url=https://lmms.io/]lmms.io[/url]
+License: GNU General Public License
+The music loops were rendered with LMMS.
+
+[font_size=32]Freebuff[/font_size]
+Author: Freebuff
+Source: [url=https://freebuff.com/]freebuff.com[/url]
+The AI coding agent that wrote the game code, maps, menus, tests and tools together with F1dg3t.
+
+[font_size=32]Meta Muse.ai[/font_size]
+Source: [url=https://muse.ai/]muse.ai[/url]
+The AI tool that made the first HTML prototype and the game icon.
 "
 fit_content = true
 scroll_active = false

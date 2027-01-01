@@ -9,7 +9,6 @@ signal opened(gate: Gate)
 
 const MODEL_PATH := "res://models/gate.glb"
 const COLLIDER_SIZE := Vector3(8.4, 2.8, 0.6)
-const PROMPT_HEIGHT := 3.5
 
 var gate_id := ""
 var from_district := ""
@@ -19,8 +18,8 @@ var is_open := false
 var _model: BakedPropModel
 var _body: StaticBody3D
 var _collider: CollisionShape3D
-var _prompt: Label3D
 var _prompt_shown := false
+var _prompt_text := ""
 var _prompt_target_label := ""
 
 
@@ -56,26 +55,13 @@ func _ready() -> void:
 	_body.add_child(_collider)
 	add_child(_body)
 
-	_prompt = Label3D.new()
-	_prompt.name = "GatePrompt"
-	_prompt.font_size = 44
-	_prompt.pixel_size = 0.006
-	_prompt.outline_size = 14
-	_prompt.modulate = Color("ffd166")
-	_prompt.outline_modulate = Color("0b1730")
-	_prompt.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_prompt.no_depth_test = true
-	_prompt.position = Vector3(0.0, PROMPT_HEIGHT, 0.0)
-	_prompt.visible = false
-	add_child(_prompt)
 	_update_prompt()
 
 
+## Prompt text is drawn by the HUD world prompt (no floating world text).
 func _update_prompt() -> void:
-	if _prompt != null:
-		var target := _prompt_target_label if _prompt_target_label != "" else to_label
-		_prompt.text = "A: OPEN GATE TO %s  •  1 KEY" % target.to_upper()
-		_prompt.visible = _prompt_shown and not is_open
+	var target := _prompt_target_label if _prompt_target_label != "" else to_label
+	_prompt_text = "A: OPEN GATE TO %s  •  1 KEY" % target.to_upper()
 
 
 ## Prompt text names the district on the player's far side of the gate.
@@ -120,11 +106,11 @@ func set_prompt_shown(shown: bool) -> void:
 
 
 func prompt_shown() -> bool:
-	return _prompt != null and _prompt.visible
+	return _prompt_shown and not is_open
 
 
 func prompt_text() -> String:
-	return _prompt.text if _prompt != null else ""
+	return _prompt_text
 
 
 func collider_disabled() -> bool:

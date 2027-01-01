@@ -57,8 +57,10 @@ var map_meta: Dictionary = {"name": "", "author": ""}
 ## True right after a round returns everyone to the lobby (menu shows a note).
 var just_returned := false
 var map_id := "street"
-## Multiplayer mode chosen by the host (ffa, tdm, koth, ctf).
+## Multiplayer mode chosen by the host (ffa, tdm, koth, ctf, coop).
 var mode_id := "ffa"
+## Host-chosen custom map seed for procedural modes (0 = random).
+var match_seed := 0
 var in_lobby := false
 var in_match := false
 var is_host := false
@@ -343,6 +345,27 @@ func set_mode(id: String) -> void:
 	roster_changed.emit()
 
 
+## Host only: choose the custom map seed for procedural modes (0 = random)
+## and share it with every client right away.
+func set_match_seed(value: int) -> void:
+	if not is_host or not in_lobby or _start_busy:
+		return
+	var next_seed := clampi(value, 0, 999999999)
+	if next_seed == match_seed:
+		return
+	match_seed = next_seed
+	rpc("receive_seed", match_seed)
+	roster_changed.emit()
+
+
+@rpc("authority", "call_remote", "reliable")
+func receive_seed(new_seed: int) -> void:
+	if is_host:
+		return
+	match_seed = clampi(new_seed, 0, 999999999)
+	roster_changed.emit()
+
+
 ## Host only: begin the match on every peer. Built-in maps start at once;
 ## mod maps first send the host's .pck and a SHA-256 fingerprint of the mod
 ## files to every client (see client_mod_begin / client_mod_request /
@@ -402,7 +425,7 @@ func _launch_match() -> void:
 	in_lobby = false
 	in_match = true
 	_match_ready_peers.clear()
-	rpc("client_start_match", map_id, mode_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")))
+	rpc("client_start_match", map_id, mode_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")), match_seed)
 	start_progress_changed.emit()
 	match_started.emit(map_id, mode_id, true)
 
@@ -582,6 +605,7 @@ func _reset_local_state() -> void:
 	_pending_since_msec = 0
 	session_id = ""
 	mode_id = "ffa"
+	match_seed = 0
 
 
 func _fail_pending(was_host: bool) -> void:
@@ -744,7 +768,7 @@ func rejected(reason: String) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func receive_roster(new_players: Dictionary, new_map: String, new_mode: String = "ffa", map_name: String = "", map_author: String = "") -> void:
+func receive_roster(new_players: Dictionary, new_map: String, new_mode: String = "ffa", map_name: String = "", map_author: String = "", new_seed: int = 0) -> void:
 	if in_match or is_host:
 		return
 	var first_time := not in_lobby
@@ -752,6 +776,7 @@ func receive_roster(new_players: Dictionary, new_map: String, new_mode: String =
 	map_id = _accept_map_id(new_map)
 	_set_map_meta(map_name, map_author)
 	mode_id = _valid_mode(map_id, new_mode)
+	match_seed = clampi(new_seed, 0, 999999999)
 	in_lobby = true
 	_pending = ""
 	_pending_since_msec = 0
@@ -779,10 +804,11 @@ func receive_mode(new_mode: String) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func client_start_match(new_map: String, new_mode: String = "ffa", map_name: String = "", map_author: String = "") -> void:
+func client_start_match(new_map: String, new_mode: String = "ffa", map_name: String = "", map_author: String = "", new_seed: int = 0) -> void:
 	map_id = _accept_map_id(new_map)
 	_set_map_meta(map_name, map_author)
 	mode_id = _valid_mode(map_id, new_mode)
+	match_seed = clampi(new_seed, 0, 999999999)
 	_mod_transfer.clear()
 	in_lobby = false
 	in_match = true
@@ -928,7 +954,7 @@ func _broadcast_roster() -> void:
 	for id: int in players.keys():
 		if id == 1:
 			continue
-		rpc_id(id, "receive_roster", players, map_id, mode_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")))
+		rpc_id(id, "receive_roster", players, map_id, mode_id, str(map_meta.get("name", "")), str(map_meta.get("author", "")), match_seed)
 
 
 ## Keep a map id as sent by the host, even when this client does not have the
