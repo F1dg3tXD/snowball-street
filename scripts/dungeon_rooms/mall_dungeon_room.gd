@@ -28,6 +28,10 @@ const RAMP_THICKNESS := 0.3
 ## Decorative rugs / walkway strips sit this thick on top of the floor mesh.
 const RUNNER_THICKNESS := 0.012
 const CELL_SIGN_POS_Y := 3.55
+## Shop cell name sign box: usable wall width inside the side walls and the
+## cap height that keeps the flat text clear of the ceiling and shelves.
+const CELL_SIGN_MAX_HEIGHT := 0.62
+const CELL_SIGN_WIDTH_MARGIN := 1.0
 
 var _built := false
 var _room_size := Vector3.ZERO
@@ -270,7 +274,7 @@ func _build_shop_cell(size: Vector3, base_y: float) -> void:
 		_decor_box(self, Vector3(0.14, 1.25, size.z - 2.0), Vector3(side2 * (size.x * 0.5 - wall_in - 0.08), base_y + 0.62, 0.0), Color("c7b299"), "ShopWainscot")
 	# Placeholder 3D text sign; MallComplex swaps it for the shop's own rolled
 	# two-word name sign when it dresses the cell.
-	EnvSign.make_text(self, "CellSign", "SHOP", Vector3(0.0, base_y + CELL_SIGN_POS_Y, -size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, 0.55, Color("ffffff"), true)
+	EnvSign.make_text(self, "CellSign", "SHOP", Vector3(0.0, base_y + CELL_SIGN_POS_Y, -size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, 0.55, Color("ffffff"), true, _cell_sign_max_width(), CELL_SIGN_MAX_HEIGHT)
 
 
 func _build_upgrade_shop(size: Vector3, base_y: float) -> void:
@@ -522,12 +526,19 @@ func _replace_env_sign(node_name: String, sign_id: String, pos: Vector3, yaw: fl
 
 ## Remove an old sign node and build a flat 3D text sign with any text in its
 ## place (used for the rolled two-word shop names).
-func _replace_name_sign(node_name: String, text: String, pos: Vector3, yaw: float, letter_height: float, color: Color, with_light: bool = false) -> Node3D:
+func _replace_name_sign(node_name: String, text: String, pos: Vector3, yaw: float, letter_height: float, color: Color, with_light: bool = false, max_width: float = 0.0, max_height: float = 0.0) -> Node3D:
 	var old := get_node_or_null(node_name)
 	if old != null:
 		remove_child(old)
 		old.queue_free()
-	return EnvSign.make_text(self, node_name, text, pos, yaw, letter_height, color, with_light)
+	return EnvSign.make_text(self, node_name, text, pos, yaw, letter_height, color, with_light, max_width, max_height)
+
+
+## Usable width of the shop cell's back-wall name sign box (metres): inside
+## the side walls with a 1 m margin so long rolled names never touch a wall.
+func _cell_sign_max_width() -> float:
+	var room_w := _room_size.x if _room_size != Vector3.ZERO else float(size_in_voxels.x) * voxel_scale.x
+	return maxf(2.4, room_w - RoomGeometry.WALL_T * 2.0 - CELL_SIGN_WIDTH_MARGIN)
 
 
 ## MallComplex calls this after it picks a shop cell's rolled two-word store
@@ -539,7 +550,7 @@ func set_cell_sign(store_name: String, wave_number: int, theme: Dictionary) -> v
 	var trim: Color = theme.get("trim", Color("ffd166")) as Color
 	var chars := maxi(store_name.length(), 5)
 	var letter_h := clampf(9.0 / (float(chars) * 0.88), 0.4, 0.62)
-	_replace_name_sign("CellSign", store_name, Vector3(0.0, _room_base_y + CELL_SIGN_POS_Y, -_room_size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, letter_h, trim, true)
+	_replace_name_sign("CellSign", store_name, Vector3(0.0, _room_base_y + CELL_SIGN_POS_Y, -_room_size.z * 0.5 + RoomGeometry.WALL_T + 0.22), 0.0, letter_h, trim, true, _cell_sign_max_width(), CELL_SIGN_MAX_HEIGHT)
 
 
 func _build_elevator_shaft(size: Vector3, base_y: float) -> void:

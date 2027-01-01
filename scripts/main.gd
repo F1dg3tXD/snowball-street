@@ -152,6 +152,7 @@ var _rng := RandomNumberGenerator.new()
 var _quitting := false
 var _respawn_timer := 0.0
 var _mp_send_timer := 0.0
+var _mp_physics_timer := 0.0
 var _mp_ready_timer := 0.0
 var _mp_sync_enabled := false
 var _mp_scoreboard_timer := 0.0
@@ -228,6 +229,14 @@ var _coop_win_scores: Dictionary = {}
 var _coop_mvp := -1
 var _coop_win_sent := false
 var _coop_ended := false
+## Multiplayer physics sync: consumed prop keys (key -> "held"|"broken"),
+## destroyed cover keys, collected hidden mall pickups (keyed by rounded
+## position) and client prop shoves waiting for the next throttle tick.
+var _coop_props_removed: Dictionary = {}
+var _coop_covers_removed: Dictionary = {}
+var _coop_shop_pickups_taken: Dictionary = {}
+var _pending_prop_push: Dictionary = {}
+var _prop_push_last_msec: Dictionary = {}
 
 # Gated roguelike neighborhood run (Santa Hunt solo/co-op and Story Mode).
 var _keys := 0
@@ -417,6 +426,7 @@ func _ready() -> void:
 	player.dashed.connect(_on_player_dashed)
 	player.shield_changed.connect(_on_player_shield_changed)
 	player.shield_broken.connect(_on_player_shield_broken)
+	player.prop_pushed.connect(_on_player_prop_pushed)
 
 	camera.target = player
 	camera.set_aiming(false, player.facing)
@@ -600,6 +610,11 @@ func _reset_run_values() -> void:
 	_coop_mvp = -1
 	_coop_win_sent = false
 	_coop_ended = false
+	_coop_props_removed.clear()
+	_coop_covers_removed.clear()
+	_coop_shop_pickups_taken.clear()
+	_pending_prop_push.clear()
+	_prop_push_last_msec.clear()
 	_keys = 0
 	_hunt_global_wave = 0
 	_dungeon_break = 0.0
@@ -702,6 +717,7 @@ func _create_snow_emitter() -> void:
 
 func _process(delta: float) -> void:
 	state_time += delta
+	_flush_prop_pushes()
 	_update_snow_position()
 	if _dungeon_save_menu_open and not _xmb_menu_open():
 		_on_dungeon_save_menu_closed()
@@ -906,6 +922,8 @@ func _load_arena_scene() -> void:
 		var prop := node as PhysicsProp
 		if prop != null and prop.is_inside_tree() and not prop.broken.is_connected(_on_prop_broken):
 			prop.broken.connect(_on_prop_broken)
+		if prop != null and prop.is_inside_tree() and not prop.taken.is_connected(_on_prop_taken):
+			prop.taken.connect(_on_prop_taken)
 	_build_arena_lived_in_decor()
 
 
@@ -2081,6 +2099,8 @@ func _on_coop_shop_bought(data: Dictionary) -> void:
 
 func _on_player_shield_changed(kind: String, hp: int, max_hp: int, wetness: float) -> void:
 	hud.set_shield(kind, hp, max_hp, wetness)
+	if is_multiplayer:
+		_send_mp_state()
 
 
 func _on_player_shield_broken(kind: String) -> void:
@@ -2092,10 +2112,21 @@ func _on_player_shield_broken(kind: String) -> void:
 		_spawn_puff(player.global_position + Vector3(0.0, 1.0, 0.0))
 
 
-func _on_prop_broken(_prop: PhysicsProp, pos: Vector3) -> void:
+func _on_prop_broken(prop: PhysicsProp, pos: Vector3) -> void:
 	audio.play("crash", 1.0)
 	_spawn_puff(pos + Vector3(0.0, 0.4, 0.0))
 	hud.set_cover(player.is_protected() and state == GameState.PLAYING)
+	if is_multiplayer:
+		_mp_prop_removed_event(prop, pos, "broken")
+
+
+## Local kid lifted a prop as a shield: tell every peer to remove it and
+## render the remote kid's worn shield from the state packet.
+func _on_prop_taken(prop: PhysicsProp) -> void:
+	if not is_multiplayer or prop == null or not is_instance_valid(prop):
+		return
+	_mp_prop_removed_event(prop, prop.global_position, "held")
+	_send_mp_state()
 
 
 func _on_heart_collected(heal_amount: int) -> void:
@@ -2123,6 +2154,8 @@ func _try_collect_mall_pickup(kind: String, id: String) -> bool:
 		hud.set_hearts(player.hearts, player.max_hearts)
 		audio.play("heart")
 		hud.show_toast("HIDDEN HEART  +%d" % gained, 1.4)
+		if hud.has_method("show_pickup_card"):
+			hud.call("show_pickup_card", kind, id)
 		if is_multiplayer:
 			_send_mp_state()
 		return true
@@ -2135,10 +2168,314 @@ func _try_collect_mall_pickup(kind: String, id: String) -> bool:
 		audio.play("block", 1.15)
 		var card_name := str((Upgrades.CARDS.get(id, {}) as Dictionary).get("name", id))
 		hud.show_toast("HIDDEN CARD  •  %s" % card_name, 2.0)
+		if hud.has_method("show_pickup_card"):
+			hud.call("show_pickup_card", kind, id)
 		if is_multiplayer:
 			_send_mp_state()
 		return true
 	return false
+
+
+# -- Multiplayer physics sync -------------------------------------------------
+
+## Stable key for a prop or cover node relative to its generated world root.
+## Every peer builds the same neighborhood/map in the same order, so the tree
+## path is identical on every peer.
+func _physics_key(node: Node) -> String:
+	if node == null or not is_instance_valid(node):
+		return ""
+	if neighborhood != null and is_instance_valid(neighborhood) and neighborhood.is_ancestor_of(node):
+		return str(neighborhood.get_path_to(node))
+	if world != null and is_instance_valid(world) and world.is_ancestor_of(node):
+		return str(world.get_path_to(node))
+	if arena != null and is_instance_valid(arena) and arena.is_ancestor_of(node):
+		return str(arena.get_path_to(node))
+	if node.is_inside_tree():
+		return str(node.get_path())
+	return str(node.name)
+
+
+func _pickup_key(pos: Vector3) -> String:
+	return str(Vector3i(roundi(pos.x * 10.0), roundi(pos.y * 10.0), roundi(pos.z * 10.0)))
+
+
+func _find_prop_by_key(key: String) -> PhysicsProp:
+	if key == "" or not is_inside_tree():
+		return null
+	for node: Node in get_tree().get_nodes_in_group(PhysicsProp.GROUP):
+		var prop := node as PhysicsProp
+		if prop != null and is_instance_valid(prop) and not prop.is_queued_for_deletion() and _physics_key(prop) == key:
+			return prop
+	return null
+
+
+func _find_cover_by_key(key: String) -> Cover:
+	if key == "" or not is_inside_tree():
+		return null
+	for node: Node in get_tree().get_nodes_in_group("cover"):
+		var cover := node as Cover
+		if cover != null and is_instance_valid(cover) and not cover.is_queued_for_deletion() and cover.is_alive() and _physics_key(cover) == key:
+			return cover
+	return null
+
+
+func _mp_prop_removed_event(prop: PhysicsProp, pos: Vector3, reason: String) -> void:
+	if not is_multiplayer or match_sync == null or prop == null or not is_instance_valid(prop):
+		return
+	var key := _physics_key(prop)
+	if key == "":
+		return
+	_coop_props_removed[key] = reason
+	match_sync.broadcast_data("prop_removed", {"key": key, "pos": pos, "reason": reason, "peer": my_peer_id})
+
+
+func _mp_cover_removed_event(cover: Cover, pos: Vector3) -> void:
+	if not is_multiplayer or match_sync == null or cover == null or not is_instance_valid(cover):
+		return
+	var key := _physics_key(cover)
+	if key == "":
+		return
+	_coop_covers_removed[key] = true
+	match_sync.broadcast_data("cover_removed", {"key": key, "pos": pos, "peer": my_peer_id})
+
+
+## Hidden mall pickup consumed on this peer: remove it on every other peer
+## (and on the host's copy) without granting the card twice.
+func _on_shop_pickup_taken(kind: String, id: String, pos: Vector3) -> void:
+	_coop_apply_shop_pickup_at(pos)
+	if not is_multiplayer or match_sync == null:
+		return
+	match_sync.broadcast_data("shop_pickup_taken", {"pos": pos, "kind": kind, "id": id})
+
+
+func _coop_apply_shop_pickup_at(pos: Vector3) -> void:
+	_coop_shop_pickups_taken[_pickup_key(pos)] = pos
+	var mall := _mall_complex()
+	if mall != null and is_instance_valid(mall) and mall.has_method("remove_shop_pickup_near"):
+		mall.call("remove_shop_pickup_near", pos, 0.8)
+
+
+func _apply_remote_prop_removed(key: String, reason: String) -> void:
+	var prop := _find_prop_by_key(key)
+	if prop != null:
+		prop.apply_remote_removed(reason == "held")
+
+
+func _apply_remote_cover_removed(key: String) -> void:
+	var cover := _find_cover_by_key(key)
+	if cover != null:
+		cover.apply_remote_destroy()
+
+
+func _apply_remote_cover_damaged(key: String, hp: int) -> void:
+	var cover := _find_cover_by_key(key)
+	if cover != null:
+		cover.apply_remote_hp(hp)
+
+
+func _apply_remote_prop_push(data: Dictionary) -> void:
+	var impulse_v: Variant = data.get("impulse", null)
+	if not (impulse_v is Vector3):
+		return
+	var prop := _find_prop_by_key(str(data.get("key", "")))
+	if prop == null:
+		return
+	var impulse: Vector3 = impulse_v as Vector3
+	if impulse.length_squared() > 0.0001:
+		prop.apply_central_impulse(impulse)
+
+
+## Client walking into a prop: send the shove to the host so its simulation
+## (and the host snapshot every peer converges on) follows the local push.
+func _on_player_prop_pushed(prop: PhysicsProp, impulse: Vector3) -> void:
+	if not is_multiplayer or match_sync == null:
+		return
+	if prop == null or not is_instance_valid(prop) or prop.is_queued_for_deletion():
+		return
+	if impulse.length_squared() <= 0.0001:
+		return
+	var key := _physics_key(prop)
+	if key == "":
+		return
+	if my_peer_id == 1:
+		# The host already applied the shove to its own prop: relay it to clients.
+		match_sync.broadcast_data("prop_push", {"key": key, "impulse": impulse})
+		return
+	var acc := Vector3.ZERO
+	var pending: Variant = _pending_prop_push.get(key, null)
+	if pending is Dictionary:
+		acc = (pending as Dictionary).get("impulse", Vector3.ZERO) as Vector3
+	_pending_prop_push[key] = {"impulse": acc + impulse}
+
+
+## Flush accumulated client prop pushes at most every 80 ms per prop.
+func _flush_prop_pushes() -> void:
+	if _pending_prop_push.is_empty():
+		return
+	if not is_multiplayer or match_sync == null or my_peer_id == 1:
+		_pending_prop_push.clear()
+		return
+	var now := Time.get_ticks_msec()
+	for key_v: Variant in _pending_prop_push.keys():
+		var key := str(key_v)
+		if now - int(_prop_push_last_msec.get(key, 0)) < 80:
+			continue
+		var entry: Variant = _pending_prop_push.get(key_v, null)
+		_pending_prop_push.erase(key_v)
+		if not (entry is Dictionary):
+			continue
+		var impulse: Vector3 = (entry as Dictionary).get("impulse", Vector3.ZERO) as Vector3
+		if impulse.length_squared() <= 0.0001:
+			continue
+		_prop_push_last_msec[key] = now
+		match_sync.broadcast_data("prop_push", {"key": key, "impulse": impulse})
+
+
+## Physics-object control messages shared by versus and co-op. MatchSync relays
+## client messages to every peer, so each peer applies the event from any
+## sender except its own echo.
+func _on_mp_physics_data(sender: int, kind: String, data: Dictionary) -> void:
+	if sender == my_peer_id:
+		return
+	match kind:
+		"cover_removed":
+			var key := str(data.get("key", ""))
+			if key != "":
+				_coop_covers_removed[key] = true
+				_apply_remote_cover_removed(key)
+		"prop_removed":
+			var pkey := str(data.get("key", ""))
+			if pkey != "":
+				var reason := str(data.get("reason", "broken"))
+				_coop_props_removed[pkey] = reason
+				_apply_remote_prop_removed(pkey, reason)
+		"prop_push":
+			# Host applies a client's push; clients apply the host's relay (or
+			# another client's push relayed by the host). The origin peer ignores
+			# its own echo at the top of this function, so each shove applies once.
+			_apply_remote_prop_push(data)
+		"shop_pickup_taken":
+			var pos_v: Variant = data.get("pos", null)
+			if pos_v is Vector3:
+				_coop_apply_shop_pickup_at(pos_v as Vector3)
+
+
+## Compact physics-object state used by versus modes (co-op carries the same
+## fields in its full coop_state snapshot).
+func _mp_physics_state() -> Dictionary:
+	return {
+		"props": _coop_props_snapshot(),
+		"props_removed": _coop_props_removed.duplicate(),
+		"covers_damaged": _coop_covers_damaged_snapshot(),
+		"covers_removed": _coop_covers_removed.keys(),
+		"shop_pickups_taken": _coop_shop_pickups_taken.values(),
+	}
+
+
+func _mp_broadcast_physics_state() -> void:
+	if not is_multiplayer or match_sync == null or my_peer_id != 1:
+		return
+	match_sync.broadcast_data("physics_state", _mp_physics_state())
+
+
+func _coop_props_snapshot() -> Array:
+	var out: Array = []
+	if not is_inside_tree():
+		return out
+	for node: Node in get_tree().get_nodes_in_group(PhysicsProp.GROUP):
+		var prop := node as PhysicsProp
+		if prop == null or not is_instance_valid(prop) or not prop.is_inside_tree() or prop.is_queued_for_deletion() or not prop.is_alive():
+			continue
+		var key := _physics_key(prop)
+		if key == "" or _coop_props_removed.has(key):
+			continue
+		var q := prop.global_transform.basis.get_rotation_quaternion()
+		if q.length_squared() < 0.01:
+			q = Quaternion.IDENTITY
+		else:
+			q = q.normalized()
+		out.append({"key": key, "pos": prop.global_position, "rot": q, "vel": prop.linear_velocity, "hp": prop.hp})
+	return out
+
+
+func _coop_covers_damaged_snapshot() -> Array:
+	var out: Array = []
+	if not is_inside_tree():
+		return out
+	for node: Node in get_tree().get_nodes_in_group("cover"):
+		var cover := node as Cover
+		if cover == null or not is_instance_valid(cover) or not cover.is_inside_tree() or cover.is_queued_for_deletion() or not cover.is_alive() or not cover.is_destructible():
+			continue
+		var key := _physics_key(cover)
+		if key == "" or _coop_covers_removed.has(key):
+			continue
+		if cover.hp < cover.max_hp:
+			out.append({"key": key, "hp": cover.hp})
+	return out
+
+
+## Client: apply the host's prop/cover/pickup snapshot.
+func _apply_coop_physics(data: Dictionary) -> void:
+	var raw_taken: Variant = data.get("shop_pickups_taken", null)
+	if raw_taken is Array:
+		for pv: Variant in raw_taken as Array:
+			if pv is Vector3:
+				_coop_apply_shop_pickup_at(pv as Vector3)
+	var raw_removed: Variant = data.get("props_removed", null)
+	if raw_removed is Dictionary:
+		for key_v: Variant in (raw_removed as Dictionary).keys():
+			var key := str(key_v)
+			var reason := str((raw_removed as Dictionary)[key_v])
+			_coop_props_removed[key] = reason
+			_apply_remote_prop_removed(key, reason)
+	elif raw_removed is Array:
+		for key_v2: Variant in raw_removed as Array:
+			var key2 := str(key_v2)
+			_coop_props_removed[key2] = "broken"
+			_apply_remote_prop_removed(key2, "broken")
+	var raw_props: Variant = data.get("props", null)
+	if raw_props is Array:
+		for entry_v: Variant in raw_props as Array:
+			if not (entry_v is Dictionary):
+				continue
+			var entry := entry_v as Dictionary
+			var pkey := str(entry.get("key", ""))
+			if pkey == "" or _coop_props_removed.has(pkey):
+				continue
+			# A client shove is simulated locally first; keep that predicted
+			# transform until the push is flushed and the host has had time to
+			# include it in its snapshot (avoids rubber-banding under latency).
+			if _pending_prop_push.has(pkey) or Time.get_ticks_msec() - int(_prop_push_last_msec.get(pkey, -100000)) < 400:
+				continue
+			var prop := _find_prop_by_key(pkey)
+			if prop == null:
+				continue
+			var pos_v: Variant = entry.get("pos", prop.global_position)
+			var rot_v: Variant = entry.get("rot", Quaternion.IDENTITY)
+			var vel_v: Variant = entry.get("vel", Vector3.ZERO)
+			if not (pos_v is Vector3) or not (rot_v is Quaternion) or not (vel_v is Vector3):
+				continue
+			prop.apply_remote_state(pos_v as Vector3, rot_v as Quaternion, vel_v as Vector3, int(entry.get("hp", prop.hp)))
+	var raw_damaged: Variant = data.get("covers_damaged", null)
+	if raw_damaged is Array:
+		for dmg_v: Variant in raw_damaged as Array:
+			if not (dmg_v is Dictionary):
+				continue
+			var dmg := dmg_v as Dictionary
+			var dkey := str(dmg.get("key", ""))
+			if dkey != "" and not _coop_covers_removed.has(dkey):
+				_apply_remote_cover_damaged(dkey, int(dmg.get("hp", 1)))
+	var raw_covers_removed: Variant = data.get("covers_removed", null)
+	if raw_covers_removed is Array:
+		for ckv: Variant in raw_covers_removed as Array:
+			var ckey := str(ckv)
+			_coop_covers_removed[ckey] = true
+			_apply_remote_cover_removed(ckey)
+	elif raw_covers_removed is Dictionary:
+		for ckv2: Variant in (raw_covers_removed as Dictionary).keys():
+			var ckey2 := str(ckv2)
+			_coop_covers_removed[ckey2] = true
+			_apply_remote_cover_removed(ckey2)
 
 
 # -- Player / enemy / cover events -------------------------------------------
@@ -2213,12 +2550,14 @@ func _on_enemy_defeated(enemy: Enemy, pos: Vector3) -> void:
 		_maybe_drop_heart(pos)
 
 
-func _on_cover_destroyed(_cover: Cover, pos: Vector3) -> void:
+func _on_cover_destroyed(cover: Cover, pos: Vector3) -> void:
 	audio.play("crash", 0.9)
 	# Only clear the badge if this was the cover protecting the player; Player's
 	# cover_changed signal finishes the sync if protection is lost this frame.
 	hud.set_cover(player.is_protected() and state == GameState.PLAYING)
 	_spawn_puff(pos + Vector3(0.0, 0.55, 0.0))
+	if is_multiplayer and cover != null and is_instance_valid(cover):
+		_mp_cover_removed_event(cover, pos)
 
 
 func _spawn_puff(pos: Vector3, color: Color = Color("f6faff")) -> void:
@@ -2697,6 +3036,8 @@ func _wire_refreshed_placements() -> void:
 		var prop := node as PhysicsProp
 		if prop != null and prop.is_inside_tree() and not prop.broken.is_connected(_on_prop_broken):
 			prop.broken.connect(_on_prop_broken)
+		if prop != null and prop.is_inside_tree() and not prop.taken.is_connected(_on_prop_taken):
+			prop.taken.connect(_on_prop_taken)
 
 
 func _xmb() -> Node:
@@ -3167,6 +3508,7 @@ func _new_mp_record(player_name_text: String, node: RemotePlayer) -> Dictionary:
 		"cards": [],
 		"max_hearts": Player.MAX_HEARTS,
 		"santa_hits": 0,
+		"shield": "",
 	}
 
 
@@ -3314,6 +3656,13 @@ func _refresh_mp_frame(delta: float) -> void:
 	if _mp_send_timer <= 0.0:
 		_mp_send_timer = MP_STATE_INTERVAL
 		_send_mp_state()
+	if my_peer_id == 1 and not is_coop:
+		# Versus modes have no co-op snapshot: send the shared physics state
+		# (prop transforms/removals, cover damage, hidden pickups) at 12 Hz.
+		_mp_physics_timer -= delta
+		if _mp_physics_timer <= 0.0:
+			_mp_physics_timer = COOP_SNAP_INTERVAL
+			_mp_broadcast_physics_state()
 	_mp_scoreboard_timer -= delta
 	if scoreboard_visible and _mp_scoreboard_timer <= 0.0:
 		_mp_scoreboard_timer = MP_SCOREBOARD_INTERVAL
@@ -4167,6 +4516,11 @@ func _setup_neighborhood(seed_value: int) -> void:
 	if neighborhood != null and is_instance_valid(neighborhood):
 		_world_root.remove_child(neighborhood)
 		neighborhood.queue_free()
+	_coop_props_removed.clear()
+	_coop_covers_removed.clear()
+	_coop_shop_pickups_taken.clear()
+	_pending_prop_push.clear()
+	_prop_push_last_msec.clear()
 	neighborhood = Neighborhood.new()
 	neighborhood.name = "Neighborhood"
 	_world_root.add_child(neighborhood)
@@ -4175,6 +4529,8 @@ func _setup_neighborhood(seed_value: int) -> void:
 	var mall_setup := neighborhood.mall_complex()
 	if mall_setup != null and is_instance_valid(mall_setup):
 		mall_setup.shop_pickup_handler = Callable(self, "_try_collect_mall_pickup")
+		if mall_setup.has_signal("shop_pickup_taken") and not mall_setup.is_connected("shop_pickup_taken", Callable(self, "_on_shop_pickup_taken")):
+			mall_setup.connect("shop_pickup_taken", Callable(self, "_on_shop_pickup_taken"))
 	if player != null:
 		player.surface_provider = Callable(neighborhood, "surface_height_at")
 	if _day_night != null and is_instance_valid(_day_night):
@@ -4190,6 +4546,8 @@ func _setup_neighborhood(seed_value: int) -> void:
 		var prop := node as PhysicsProp
 		if prop != null and prop.is_inside_tree() and not prop.broken.is_connected(_on_prop_broken):
 			prop.broken.connect(_on_prop_broken)
+		if prop != null and prop.is_inside_tree() and not prop.taken.is_connected(_on_prop_taken):
+			prop.taken.connect(_on_prop_taken)
 
 
 ## Client: the host's seed arrived. Rebuild the same neighborhood and move
@@ -5036,6 +5394,11 @@ func _coop_broadcast_state() -> void:
 		"key_pickups": key_views,
 		"money": _money,
 		"money_pickups": _money_views(),
+		"props": _coop_props_snapshot(),
+		"props_removed": _coop_props_removed.duplicate(),
+		"covers_damaged": _coop_covers_damaged_snapshot(),
+		"covers_removed": _coop_covers_removed.keys(),
+		"shop_pickups_taken": _coop_shop_pickups_taken.values(),
 		"shop_offers": _shop_offers.duplicate(),
 		"shop_prices": _shop_prices.duplicate(),
 		"shop_sold": _shop_sold.duplicate(),
@@ -5064,6 +5427,7 @@ func _apply_coop_world_state(data: Dictionary) -> void:
 		_money = maxi(0, int(data.get("money", _money)))
 		hud.set_money(_money)
 	if my_peer_id != 1:
+		_apply_coop_physics(data)
 		if data.has("money_pickups") and data.get("money_pickups") is Array:
 			_sync_coop_money_views(data.get("money_pickups") as Array)
 		if data.has("shop_offers") and data.get("shop_offers") is Array:
@@ -5497,6 +5861,13 @@ func _on_mp_data(sender: int, kind: String, data: Dictionary) -> void:
 		return
 	if kind == "potg":
 		_on_potg_data(sender, data)
+		return
+	if kind == "cover_removed" or kind == "prop_removed" or kind == "prop_push" or kind == "shop_pickup_taken":
+		_on_mp_physics_data(sender, kind, data)
+		return
+	if kind == "physics_state":
+		if sender == 1 and my_peer_id != 1:
+			_apply_coop_physics(data)
 		return
 	if is_coop:
 		_coop_on_data(sender, kind, data)
@@ -6127,6 +6498,7 @@ func _send_mp_state() -> void:
 		"carrying": carrying,
 		"on_hill": on_hill,
 		"hill_points": hill_points,
+		"shield": player.shield_kind,
 		"input": _local_input_mask(),
 	}
 	match_sync.broadcast_state(state_data)
@@ -6151,6 +6523,7 @@ func _send_mp_state() -> void:
 		rec["hill_points"] = hill_points
 		rec["cards"] = player.cards.duplicate()
 		rec["max_hearts"] = player.max_hearts
+		rec["shield"] = player.shield_kind
 
 
 func _on_mp_state(peer_id: int, state: Dictionary) -> void:
@@ -6181,6 +6554,7 @@ func _on_mp_state(peer_id: int, state: Dictionary) -> void:
 	rec["carrying"] = int(state.get("carrying", -1))
 	rec["on_hill"] = bool(state.get("on_hill", false))
 	rec["hill_points"] = float(state.get("hill_points", 0.0))
+	rec["shield"] = str(state.get("shield", ""))
 	rec["input"] = int(state.get("input", 0))
 	var raw_cards: Variant = state.get("cards", null)
 	if raw_cards is Array:

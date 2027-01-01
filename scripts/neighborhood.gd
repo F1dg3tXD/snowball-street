@@ -1349,7 +1349,15 @@ func _build_street_traffic() -> void:
 	_street_traffic.name = "StreetTraffic"
 	_root.add_child(_street_traffic)
 	var focus := district_center("a0")
-	_street_traffic.setup(seed_value, _corridor_cells(), focus)
+	# The mall building sits behind its lot and can cover part of the outer
+	# ring street (the lot room itself is smaller than the 96 x 125 m mall).
+	# Never route traffic through district or mall interiors: drop those
+	# corridor cells so runs split into open street segments around them.
+	var traffic_cells: Array[Vector2i] = []
+	for cell: Vector2i in _corridor_cells():
+		if district_of(cell_center(cell)) == "":
+			traffic_cells.append(cell)
+	_street_traffic.setup(seed_value, traffic_cells, focus)
 
 
 func traffic_cars() -> Array[TrafficCar]:
@@ -1405,7 +1413,7 @@ func _sidewalk_loop(center: Vector3) -> Array[Vector3]:
 	return out
 
 
-func _add_street_pedestrian(holder: Node3D, loop: Array, rng: RandomNumberGenerator, index: int) -> void:
+func _add_street_pedestrian(holder: Node3D, loop: Array, rng: RandomNumberGenerator, index: int, start_index: int = -1) -> void:
 	var points: Array[Vector3] = []
 	for p_variant: Variant in loop:
 		points.append(p_variant as Vector3)
@@ -1416,13 +1424,16 @@ func _add_street_pedestrian(holder: Node3D, loop: Array, rng: RandomNumberGenera
 	var mood := "happy" if rng.randf() < 0.75 else "stressed"
 	var speed := rng.randf_range(MallShopper.SPEED_MIN, MallShopper.SPEED_MAX)
 	var palette: Dictionary = GameModes.player_palette(index + int(seed_value))
-	shopper.setup(mood, points, rng.randi() % points.size(), speed, rng.randi(), palette, false)
+	var wp := start_index % points.size() if start_index >= 0 else rng.randi() % points.size()
+	shopper.setup(mood, points, wp, speed, rng.randi(), palette, false)
 	holder.add_child(shopper)
 	_street_pedestrians.append(shopper)
 
 
-## More life on the sidewalks: 32+ pedestrians loop around the city blocks on
-## the sidewalk ring. Deterministic for the neighborhood seed.
+## More life on the sidewalks: 3-5 pedestrians loop around every free city
+## block whose sidewalk ring stays clear of districts and the mall (about
+## 140 walkers across the map), spaced around the loop so a block never looks
+## empty. Deterministic for the seed.
 func _build_street_pedestrians() -> void:
 	_street_pedestrians.clear()
 	_pedestrian_loops.clear()
@@ -1443,21 +1454,47 @@ func _build_street_pedestrians() -> void:
 					break
 			if taken:
 				continue
-			_pedestrian_loops.append(_sidewalk_loop(center))
+			var loop := _sidewalk_loop(center)
+			# Skip rings whose sidewalk corners reach into a district room or
+			# the mall (walkers always stay on free city sidewalks).
+			var clear := true
+			for wp: Vector3 in loop:
+				if district_of(wp) != "":
+					clear = false
+					break
+			if not clear:
+				continue
+			_pedestrian_loops.append(loop)
 	var index := 0
-	for loop: Variant in _pedestrian_loops:
-		var n := 1 if rng.randf() < 0.72 else 0
-		if rng.randf() < 0.22:
+	var per_loop: Array[int] = []
+	for li in _pedestrian_loops.size():
+		var loop: Variant = _pedestrian_loops[li]
+		var n := 3
+		if rng.randf() < 0.40:
 			n += 1
+		if rng.randf() < 0.12:
+			n += 1
+		var loop_points := (loop as Array).size()
+		var phase := rng.randi() % maxi(loop_points, 1)
 		for k in n:
-			_add_street_pedestrian(holder, loop, rng, index)
+			var start_wp := phase + (k * loop_points) / n
+			_add_street_pedestrian(holder, loop, rng, index, start_wp)
 			index += 1
-	# Guarantee a lively street even on unlucky seeds.
-	var target := 32
+		per_loop.append(n)
+	# Guarantee a lively street even on unlucky seeds: top up the emptiest
+	# loops first, never above five walkers on one block.
+	var target := 126
 	var guard := 0
-	while _street_pedestrians.size() < target and not _pedestrian_loops.is_empty() and guard < 160:
+	while _street_pedestrians.size() < target and not _pedestrian_loops.is_empty() and guard < 320:
 		guard += 1
-		_add_street_pedestrian(holder, _pedestrian_loops[rng.randi() % _pedestrian_loops.size()], rng, index)
+		var best_i := 0
+		for li2 in per_loop.size():
+			if per_loop[li2] < per_loop[best_i]:
+				best_i = li2
+		if per_loop[best_i] >= 5:
+			break
+		_add_street_pedestrian(holder, _pedestrian_loops[best_i], rng, index, int(per_loop[best_i]) * 3)
+		per_loop[best_i] = int(per_loop[best_i]) + 1
 		index += 1
 
 

@@ -22,6 +22,8 @@ var invuln := false
 var hearts := Player.MAX_HEARTS
 var team := GameModes.TEAM_NONE
 var carrying := -1
+## Worn shield from "Do U Lift" ("" = none, "trashcan" or "box").
+var shield := ""
 var on_hill := false
 var hill_points := 0.0
 var move_speed := 0.0
@@ -45,6 +47,9 @@ var _has_state := false
 var _last_pos := Vector3.ZERO
 var _last_state_msec := 0
 var _ally_light: OmniLight3D = null
+var _shield_visual: Node3D
+var _shield_trash: Node3D
+var _shield_box: Node3D
 
 
 ## Call before adding to the tree. color_index is the player's sorted peer
@@ -88,6 +93,27 @@ func _ready() -> void:
 	_ally_light.position = Vector3(0.0, 1.2, 0.0)
 	add_child(_ally_light)
 
+	# Worn shield visuals follow the remote kid model, like the local kid.
+	_shield_visual = Node3D.new()
+	_shield_visual.name = "WornShield"
+	_shield_visual.position = Vector3(0.0, 0.92, 0.0)
+	_shield_visual.visible = false
+	_visual.add_child(_shield_visual)
+	_shield_trash = Node3D.new()
+	_shield_trash.name = "WornTrashcan"
+	_shield_trash.scale = Vector3(0.82, 0.62, 0.82)
+	_shield_trash.position = Vector3(0.0, -0.34, 0.0)
+	_shield_trash.visible = false
+	_shield_visual.add_child(_shield_trash)
+	PhysicsProp.add_trashcan_visual(_shield_trash)
+	_shield_box = Node3D.new()
+	_shield_box.name = "WornBox"
+	_shield_box.scale = Vector3(0.88, 0.82, 0.88)
+	_shield_box.position = Vector3(0.0, -0.54, 0.0)
+	_shield_box.visible = false
+	_shield_visual.add_child(_shield_box)
+	PhysicsProp.add_box_visual(_shield_box)
+
 	add_to_group("remote_players")
 	name = "RemotePlayer_%d" % peer_id
 	global_position = target_pos
@@ -119,11 +145,25 @@ func apply_state(state: Dictionary) -> void:
 	if new_carrying != carrying:
 		carrying = new_carrying
 		_refresh_name_label()
+	var new_shield := str(state.get("shield", shield))
+	if new_shield != shield:
+		shield = new_shield
+		_refresh_shield_visual()
 	_has_state = true
 	if downed:
 		move_speed = 0.0
 		jumping = false
 		aiming = false
+
+
+func _refresh_shield_visual() -> void:
+	if _shield_visual == null:
+		return
+	_shield_visual.visible = shield != "" and not downed
+	if _shield_trash != null:
+		_shield_trash.visible = shield == "trashcan"
+	if _shield_box != null:
+		_shield_box.visible = shield == "box"
 
 
 ## Replay viewer/playback: place the kid exactly at a recorded pose. Unlike
@@ -138,6 +178,8 @@ func set_replay_pose(pose: Dictionary) -> void:
 	jumping = bool(pose.get("jumping", jumping))
 	jump_t = clampf(float(pose.get("jump_t", jump_t)), 0.0, 1.0)
 	downed = bool(pose.get("downed", downed))
+	shield = ""
+	_refresh_shield_visual()
 	invuln = false
 	hearts = int(pose.get("hearts", hearts))
 	move_speed = float(pose.get("move_speed", move_speed))
@@ -211,6 +253,9 @@ func _process(delta: float) -> void:
 	if _name_label != null:
 		_name_label.position = Vector3(0.0, 2.25 + (0.0 if not jumping else JUMP_HEIGHT * 4.0 * jump_t * (1.0 - jump_t)), 0.0)
 		_name_label.modulate = Color("8fa3c4") if downed else _tag_color
+
+	if _shield_visual != null:
+		_shield_visual.visible = shield != "" and not downed
 
 	if downed:
 		_visual.visible = true

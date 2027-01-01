@@ -57,14 +57,17 @@ WHAT IS IN THE GAME
   shopper gasps, grunts and screams, pushes, UI move/confirm/back, mini-map
   pings, doors, gates, bells, coins, high scores, dungeon start, boss roar
   and mall ambience.
-- Lived-in mall and street: 15 neutral shoppers (happy or stressed) wander
-  the mall walkways. A snowball hit ragdolls them; they get up and then flee
+- Lived-in mall and street: neutral shoppers (happy or stressed) wander
+  the mall walkways: 8 in the lobby and 16 / 14 / 14 on the first three floors
+  plus 10 on every extra floor (52 on a 3-floor mall, 122 on a 10-floor mall).
+  A snowball hit ragdolls them; they get up and then flee
   or shove the kid (a shove ragdolls the kid with no heart loss). The mall
   interior is a seeded grid of stores on every floor: about 25-30 small
   stores per floor in three widths (2.8 m, 5.6 m, 8.4 m on a 2.8 m module) and
   three depths, each with a real walk-in interior, a doorway in the facade,
   solid facade and wall colliders, prop dressing and its own flat 3D Label3D
-  name sign. Every storefront uses a Blender facade model: 5.6 m kits (red,
+  name sign whose font size shrinks to fit inside the sign box (long names
+  never overlap the fascia). Every storefront uses a Blender facade model: 5.6 m kits (red,
   teal, blue and plum), 2.8 m kiosks and 1.4 m wing panels for 8.4 m stores.
   The four big combat stores per mall host the rival fights.
   Street corners have benches, hydrants, mailboxes, snowmen, planters and
@@ -78,9 +81,9 @@ WHAT IS IN THE GAME
   300 buildings per seed). Every non-park block has buildings around all
   four street edges facing a shared courtyard, and every building has a
   solid collider. Lit windows glow warm at night and stay dark glass by
-  day. Sidewalks around every block carry about 37-40 shoppers in block
-  loops (hit them with a snowball and they ragdoll and react like mall
-  shoppers), and up to 12 cars drive the streets in both directions.
+  day. Sidewalks around every block carry 3-5 shoppers in block loops (about
+  140 on the test seeds; hit them with a snowball and they ragdoll and react
+  like mall shoppers), and 128 cars drive the streets in both directions.
 - Phantom Camera: the game uses the Phantom Camera plugin (addons/
   phantom_camera). The gameplay camera is driven by PhantomCamera3D nodes
   (top-down chase, over-the-shoulder aim, cinematic shot) under a
@@ -176,7 +179,9 @@ WHAT IS IN THE GAME
   several floors, a floor-1 upgrade-card shop, Santa's Grotto boss room on
   the top floor, plus stair, escalator and elevator rooms joining every
   adjacent pair of floors. Some small facade shops hide a pickup (a heart or
-  an unowned upgrade card) to reward exploring the walk-in stores. Every wall
+  an unowned upgrade card) on the floor in clear reach of the doorway; walk
+  into it to collect it and a top-centre banner names the card or heart you
+  picked up. Every wall
   has real door openings and the upper floors have real stairwell and shaft
   holes. Stairs, escalator and mall floors join edge to edge: street corridor
   cells are single full-cell tiles, district and mall forecourt floors span
@@ -218,8 +223,9 @@ WHAT IS IN THE GAME
 - Jump onto cars and cover: a descending jump that reaches the top of a car,
   snowbank, bench, gift stack or other live cover lands on top instead of
   being pushed off at ground level. Walk off to drop down.
--   Street traffic: up to 12 seeded cars drive along the paved street
-  corridors in both directions, each in its right-hand lane. A moving car that hits a kid knocks
+-   Street traffic: 128 seeded cars drive along the main street grid lines
+  (rows and columns 0, 4, 8 ... 28) in both directions, each in its right-hand
+  lane with at least 14 m of gap between cars in the same lane. A moving car that hits a kid knocks
   them into a ragdoll and costs one heart; after about 1.4 s they get back up
   with brief invulnerability and collisions restored. Jump on a car roof to
   ride it: the car carries the kid along the street and does not hurt them.
@@ -289,7 +295,10 @@ WHAT IS IN THE GAME
   road, houses, save houses, mall, cover, gates), clears every rival wave of
   a district plot to get an upgrade per wave and one giant key per wave,
   opens one gate at a time, and
-  searches for Santa's hideout (mall highest chance). In the mall, opening
+  searches for Santa's hideout (mall highest chance). Physics objects stay in
+  sync in multiplayer (co-op and versus): trash can and box lift/break, cover
+  damage/destruction, shoves and hidden shop pickups are shared, and remote
+  kids show a worn trash can or box shield. In the mall, opening
   the sliding doors starts the 4-wave mall district; clearing all four shop
   cells opens Santa's Grotto on the top floor. In solo/online Santa Hunt the last
   mall wave starts the Mall Santa and his Mall Cops there; in Story Mode the
@@ -437,6 +446,10 @@ Tests and tools are in tests/ and tools/. Run them from the project folder:
 
   godot --headless --path . res://tools/compile_check.tscn
   godot --headless --path . res://tests/acceptance_test.tscn
+  godot --headless --path . res://tests/physics_sync_check.tscn
+  godot --headless --path . res://tests/sign_fit_check.tscn
+  godot --headless --path . res://tests/street_crowd_check.tscn
+  godot --headless --path . res://tests/mall_check.tscn
   bash tests/run_mp_test.sh
   bash tests/run_mp8_test.sh
 

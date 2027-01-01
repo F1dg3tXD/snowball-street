@@ -1,0 +1,24 @@
+[gd_scene load_steps=2 format=3]
+
+[sub_resource type="GDScript" id="GDScript_street_crowd_check_launcher"]
+script/source = "extends Node
+## Scene launcher for tests/street_crowd_check.gd (which extends SceneTree and
+## cannot be attached to a scene node directly). Runs the same harness and
+## exits with its result code so
+## `godot --headless --path . res://tests/street_crowd_check.tscn` works like
+## `godot --headless --path . -s tests/street_crowd_check.gd`.
+
+func _ready() -> void:
+	await get_tree().process_frame
+	var script: Script = load(\"res://tests/street_crowd_check.gd\")
+	if script == null:
+		printerr(\"street_crowd_check: failed to load res://tests/street_crowd_check.gd\")
+		get_tree().quit(1)
+		return
+	var runner: Variant = script.call(\"make_runner\", get_tree())
+	await runner.run_all()
+	get_tree().quit(int(runner.exit_code))
+"
+
+[node name="StreetCrowdCheck" type="Node"]
+script = SubResource("GDScript_street_crowd_check_launcher")

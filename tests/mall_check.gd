@@ -887,6 +887,39 @@ class MallHarness:
 				var par2 := bs.get_parent()
 				_gcheck("E_shop_signs", "MallStoreSign is flat 3D text", false, "MallStoreSign in %s: %s" % [str(par2.name) if par2 != null else "?", str(res2["why"])])
 		_gcheck("E_shop_signs", "storefront bays carry flat 3D text signs", bay_signs.size() > 0 and bad_bays == 0, "found %d MallStoreSign nodes, %d are not flat 3D text" % [bay_signs.size(), bad_bays])
+		# Every storefront name fits its fascia box: long names use a smaller
+		# fitted Label3D font size so text never overlaps the sign border or a
+		# neighbouring sign.
+		var spec_by_node: Dictionary = {}
+		for spec_v2: Variant in mall.store_specs() as Array:
+			var sd2 := spec_v2 as Dictionary
+			spec_by_node[sd2.get("node")] = sd2
+		var fit_bad := 0
+		var shrunk := 0
+		var fit_detail := ""
+		for bv2: Variant in bay_signs:
+			var sn := bv2 as Node3D
+			var lbl2 := sn.get_node_or_null("Text") as Label3D
+			var par3 := sn.get_parent() as Node3D
+			var spec3: Dictionary = spec_by_node.get(par3, {}) as Dictionary
+			if lbl2 == null or spec3.is_empty():
+				fit_bad += 1
+				continue
+			var mods3 := int(spec3.get("modules", 1))
+			var kit3 := str(spec3.get("kit", ""))
+			var sign_box3 := MallComplex.store_sign_box(mods3, kit3, float(spec3.get("width", 5.6)))
+			var box_w := sign_box3.x
+			var box_h := sign_box3.y
+			var sw := EnvSign.text_width_px(lbl2.text, lbl2.font, lbl2.font_size, lbl2.outline_size) * lbl2.pixel_size
+			var sh := EnvSign.text_height_px(lbl2.font_size, lbl2.outline_size) * lbl2.pixel_size
+			if sw > box_w + 0.002 or sh > box_h + 0.002:
+				fit_bad += 1
+				if fit_detail == "":
+					fit_detail = "'%s' font=%d outline=%d width=%.2f/%.2f height=%.2f/%.2f" % [lbl2.text, lbl2.font_size, lbl2.outline_size, sw, box_w, sh, box_h]
+			if lbl2.font_size < EnvSign.FONT_SIZE:
+				shrunk += 1
+		_gcheck("E_shop_signs", "every MallStoreSign name is shrunk to fit inside its fascia box (no overlapping text)", bay_signs.size() > 0 and fit_bad == 0, "%d/%d storefront signs overflow their box; %s" % [fit_bad, bay_signs.size(), fit_detail])
+		_gcheck("E_shop_signs", "long storefront names change to a smaller fitted font size", shrunk > 0, "no MallStoreSign reduced its font size (all at %d)" % EnvSign.FONT_SIZE)
 		# No billboard Label3D left anywhere under the mall.
 		var all_labels: Array = mall.find_children("*", "Label3D", true, false)
 		var mall_billboards := PackedStringArray()
@@ -1469,6 +1502,44 @@ class MallHarness:
 					place_ok = false
 			_gcheck("J_scaling_pickups", "forced %d-floor mall hides hearts and cards in some (not all) small stores" % fc, hearts >= 1 and cards_n >= 1 and store_hits.size() < specs.size() and ids_ok, "hearts=%d cards=%d stores_with=%d/%d ids_ok=%s" % [hearts, cards_n, store_hits.size(), specs.size(), str(ids_ok)])
 			_gcheck("J_scaling_pickups", "forced %d-floor mall hidden pickups sit inside their store floors at pickup height" % fc, place_ok, "%d pickups checked" % picks.size())
+			# Pickups must sit clear of fixtures inside their store and carry an
+			# Area3D trigger on the player layer so walking into one picks it up.
+			var spec_by_node_j: Dictionary = {}
+			for spec_vj: Variant in specs:
+				var sdj := spec_vj as Dictionary
+				spec_by_node_j[sdj.get("node")] = sdj
+			var trigger_ok := true
+			var clear_ok := true
+			var clear_detail := ""
+			for pn_v: Variant in mall.find_children("HiddenShopPickup_*", "Node3D", true, false):
+				var pn := pn_v as Node3D
+				var trigger := pn.get_node_or_null("PickupTrigger") as Area3D
+				if trigger == null or trigger.collision_mask != 2 or not trigger.monitoring:
+					trigger_ok = false
+				var sroot := pn.get_parent() as Node3D
+				if sroot == null or not spec_by_node_j.has(sroot):
+					clear_ok = false
+					continue
+				var plocal := sroot.to_local(pn.global_position)
+				for fr_v: Variant in sroot.get_meta("fixture_rects", []) as Array:
+					if (fr_v as Rect2).grow(0.18).has_point(Vector2(plocal.x, plocal.z)):
+						clear_ok = false
+						if clear_detail == "":
+							clear_detail = "pickup at store-local (%.2f, %.2f) overlaps a fixture" % [plocal.x, plocal.z]
+						break
+			_gcheck("J_scaling_pickups", "forced %d-floor mall hidden pickups sit clear of store fixtures and have a player-contact trigger" % fc, trigger_ok and clear_ok, "trigger_ok=%s clear_ok=%s %s" % [str(trigger_ok), str(clear_ok), clear_detail])
+			var expected_shoppers := int(MallComplex.LOBBY_SHOPPER_COUNT)
+			for fi in fc:
+				expected_shoppers += int(MallComplex.FLOOR_SHOPPER_COUNTS[fi]) if fi < MallComplex.FLOOR_SHOPPER_COUNTS.size() else int(MallComplex.EXTRA_FLOOR_SHOPPER_COUNT)
+			var shoppers_j := mall.shoppers()
+			var happy_j := 0
+			var stressed_j := 0
+			for sjv: Variant in shoppers_j:
+				if (sjv as MallShopper).mood == "happy":
+					happy_j += 1
+				else:
+					stressed_j += 1
+			_gcheck("J_scaling_pickups", "forced %d-floor mall is busy with %d shoppers (happy and stressed)" % [fc, expected_shoppers], shoppers_j.size() == expected_shoppers and happy_j > 0 and stressed_j > 0, "got %d shoppers (%d happy, %d stressed), expected %d" % [shoppers_j.size(), happy_j, stressed_j, expected_shoppers])
 			holder.queue_free()
 			await tree.process_frame
 		# Collection protocol: handler accepts -> consumed + signal; rejects -> stays; no handler -> stays.
@@ -1485,8 +1556,12 @@ class MallHarness:
 			calls.append([kind, id])
 			return bool(state["accept"])
 		var collected: Array = []
+		var taken: Array = []
 		mall_p.shop_pickup_collected.connect(func(kind: String, id: String) -> void:
 			collected.append([kind, id])
+		)
+		mall_p.shop_pickup_taken.connect(func(kind: String, id: String, pos: Vector3) -> void:
+			taken.append([kind, id, pos])
 		)
 		var probe := Node3D.new()
 		probe.name = "PickupProbePlayer"
@@ -1501,6 +1576,7 @@ class MallHarness:
 		await tree.physics_frame
 		await tree.physics_frame
 		_gcheck("J_scaling_pickups", "touching a hidden pickup with an accepting handler consumes it, calls the handler and emits collected", calls.size() == 1 and str(calls[0][0]) == str(target["kind"]) and str(calls[0][1]) == str(target["card_id"]) and collected.size() == 1 and int(mall_p.hidden_pickup_count()) == before - 1, "calls=%s collected=%s count=%d/%d" % [str(calls), str(collected), int(mall_p.hidden_pickup_count()), before])
+		_gcheck("J_scaling_pickups", "consuming a hidden pickup emits shop_pickup_taken with its world position", taken.size() == 1 and str(taken[0][0]) == str(target["kind"]) and str(taken[0][1]) == str(target["card_id"]) and (taken[0][2] as Vector3).distance_to(target["position"] as Vector3) < 0.1, "taken=%s target=%s" % [str(taken), str(target)])
 		state["accept"] = false
 		var picks_r: Array = mall_p.hidden_pickups()
 		var target2: Dictionary = {}
@@ -1529,6 +1605,60 @@ class MallHarness:
 		await tree.physics_frame
 		await tree.physics_frame
 		_gcheck("J_scaling_pickups", "a hidden pickup does nothing without a handler", not target3.is_empty() and calls.is_empty() and int(mall_p.hidden_pickup_count()) == before - 1, "calls=%d count=%d" % [calls.size(), int(mall_p.hidden_pickup_count())])
+		# Real player body (CharacterBody3D on the player layer, group "player")
+		# walking into a pickup triggers it on contact.
+		var body_pickup: Node3D = null
+		for pn_v: Variant in mall_p.find_children("HiddenShopPickup_*", "Node3D", true, false):
+			var pn := pn_v as Node3D
+			if pn != null and pn.global_position.distance_to(probe.global_position) > 2.0:
+				body_pickup = pn
+				break
+		mall_p.shop_pickup_handler = func(kind: String, id: String) -> bool:
+			calls.append([kind, id])
+			return true
+		var body := CharacterBody3D.new()
+		body.name = "ContactProbePlayer"
+		body.collision_layer = 2
+		body.collision_mask = 1
+		body.add_to_group("player")
+		var cap := CapsuleShape3D.new()
+		cap.radius = 0.36
+		cap.height = 1.25
+		var body_cs := CollisionShape3D.new()
+		body_cs.shape = cap
+		body_cs.position = Vector3(0.0, 0.66, 0.0)
+		body.add_child(body_cs)
+		tree.root.add_child(body)
+		var body_target := body_pickup.global_position if body_pickup != null else Vector3.ZERO
+		var floor_pos := Vector3(body_target.x, body_target.y - 0.96, body_target.z)
+		body.global_position = floor_pos + Vector3(0.0, 0.0, 1.6)
+		calls.clear()
+		var collected_before_body := collected.size()
+		var taken_before_body := taken.size()
+		for step in 16:
+			body.global_position = body.global_position.move_toward(floor_pos, 0.12)
+			await tree.physics_frame
+			if calls.size() >= 1:
+				break
+		await tree.physics_frame
+		_gcheck("J_scaling_pickups", "a player body walking into a hidden pickup triggers it on contact", body_pickup != null and calls.size() == 1 and collected.size() == collected_before_body + 1 and taken.size() == taken_before_body + 1 and int(mall_p.hidden_pickup_count()) == before - 2, "calls=%s collected=%d->%d taken=%d->%d count=%d" % [str(calls), collected_before_body, collected.size(), taken_before_body, taken.size(), int(mall_p.hidden_pickup_count())])
+		# Removing a pickup another peer collected grants nothing and is idempotent.
+		var target_rm: Dictionary = {}
+		for pv_rm: Variant in mall_p.hidden_pickups():
+			var pd_rm := pv_rm as Dictionary
+			var ppos_rm: Vector3 = pd_rm["position"] as Vector3
+			if ppos_rm.distance_to(probe.global_position) > 2.0 and ppos_rm.distance_to(body.global_position) > 2.0:
+				target_rm = pd_rm
+				break
+		calls.clear()
+		var collected_before_rm := collected.size()
+		var taken_before_rm := taken.size()
+		var count_before_rm := int(mall_p.hidden_pickup_count())
+		var rm_pos: Vector3 = target_rm.get("position", Vector3.ZERO) as Vector3
+		var rem1 := mall_p.remove_shop_pickup_near(rm_pos, 0.5)
+		var rem2 := mall_p.remove_shop_pickup_near(rm_pos, 0.5)
+		_gcheck("J_scaling_pickups", "remove_shop_pickup_near frees a hidden pickup with no handler call, signal or reward", not target_rm.is_empty() and rem1 and not rem2 and int(mall_p.hidden_pickup_count()) == count_before_rm - 1 and calls.is_empty() and collected.size() == collected_before_rm and taken.size() == taken_before_rm, "target=%s rem=%s/%s count=%d->%d calls=%d collected_delta=%d taken_delta=%d" % [str(target_rm), str(rem1), str(rem2), count_before_rm, int(mall_p.hidden_pickup_count()), calls.size(), collected.size() - collected_before_rm, taken.size() - taken_before_rm])
+		body.queue_free()
 		probe.queue_free()
 		await tree.process_frame
 		holder_p.queue_free()

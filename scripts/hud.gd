@@ -43,6 +43,11 @@ var _homing_panel: PanelContainer
 var _homing_gauge: HomingGauge
 var _homing_state: Label
 var _toast_label: Label
+var _pickup_panel: PanelContainer
+var _pickup_kicker: Label
+var _pickup_title: Label
+var _pickup_desc: Label
+var _pickup_tween: Tween
 var _world_prompt_label: Label
 var _world_prompt_text := ""
 var _down_label: Label
@@ -106,6 +111,7 @@ func _ready() -> void:
 	_build_homing_panel()
 	_build_cover_badge()
 	_build_toast()
+	_build_pickup_card()
 	_build_world_prompt()
 	_build_down_label()
 	_build_gameover_overlay()
@@ -400,6 +406,40 @@ func _build_toast() -> void:
 	_toast_label.offset_top = -126.0
 	_toast_label.offset_bottom = -94.0
 	_toast_label.modulate.a = 0.0
+
+
+## Top-centre card banner shown when a hidden shop pickup is collected: tells
+## the player exactly which upgrade card (or heart) they picked up and what it
+## does. Replaced cleanly by another pickup card and fades after 2.6 s.
+func _build_pickup_card() -> void:
+	_pickup_panel = PanelContainer.new()
+	_pickup_panel.name = "PickupCard"
+	_pickup_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_pickup_panel)
+	_pickup_panel.anchor_left = 0.5
+	_pickup_panel.anchor_right = 0.5
+	_pickup_panel.anchor_top = 0.0
+	_pickup_panel.anchor_bottom = 0.0
+	_pickup_panel.offset_left = -300.0
+	_pickup_panel.offset_right = 300.0
+	_pickup_panel.offset_top = 78.0
+	_pickup_panel.offset_bottom = 78.0
+	_pickup_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_pickup_panel.grow_vertical = Control.GROW_DIRECTION_END
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 3)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pickup_panel.add_child(_margin(col, 18, 10))
+	_pickup_kicker = _label("", 12, ICE_BLUE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
+	col.add_child(_pickup_kicker)
+	_pickup_title = _label("", 24, SUNNY, NAVY, 6, HORIZONTAL_ALIGNMENT_CENTER)
+	col.add_child(_pickup_title)
+	_pickup_desc = _label("", 13, WHITE, NAVY, 3, HORIZONTAL_ALIGNMENT_CENTER)
+	_pickup_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pickup_desc.custom_minimum_size = Vector2(520.0, 0.0)
+	col.add_child(_pickup_desc)
+	_pickup_panel.visible = false
+	_pickup_panel.modulate.a = 0.0
 
 
 ## Bottom-strip interaction prompt (gate, mall sliding doors, liftable prop).
@@ -838,6 +878,9 @@ func flash_homing() -> void:
 
 
 func show_toast(text: String, duration: float = 2.2) -> void:
+	# A new toast replaces a visible pickup card cleanly (no stacked popups).
+	if _pickup_panel != null and _pickup_panel.visible:
+		clear_pickup_card()
 	_toast_label.text = text
 	_toast_label.modulate.a = 1.0
 	if _toast_tween != null and _toast_tween.is_valid():
@@ -845,6 +888,67 @@ func show_toast(text: String, duration: float = 2.2) -> void:
 	_toast_tween = create_tween()
 	_toast_tween.tween_interval(duration)
 	_toast_tween.tween_property(_toast_label, "modulate:a", 0.0, 0.45)
+
+
+## Show a clear card banner naming the hidden pickup the player just collected.
+## kind is "card" (id = upgrade card id) or "heart".
+func show_pickup_card(kind: String, id: String) -> void:
+	if _pickup_panel == null:
+		return
+	var title := ""
+	var desc := ""
+	var color := ICE_BLUE
+	var kicker := "UPGRADE CARD PICKED UP"
+	if kind == "heart":
+		kicker = "PICKUP COLLECTED"
+		title = "+1 HEART"
+		desc = "Restores one heart."
+		color = Color("ff8fa3")
+	else:
+		title = Upgrades.card_name(id)
+		desc = Upgrades.card_desc(id)
+		color = Upgrades.card_color(id)
+	_pickup_kicker.text = kicker
+	_pickup_kicker.add_theme_color_override("font_color", color.lerp(WHITE, 0.45))
+	_pickup_title.text = title
+	_pickup_title.add_theme_color_override("font_color", color.lerp(Color("fff7ed"), 0.25))
+	_pickup_desc.text = desc
+	_pickup_desc.visible = desc != ""
+	_pickup_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.08, 0.06, 0.21, 0.95), Color(color.r, color.g, color.b, 0.9), 3, 16))
+	# The pickup card supersedes a small bottom toast so the two never compete.
+	if _toast_tween != null and _toast_tween.is_valid():
+		_toast_tween.kill()
+	if _toast_label != null:
+		_toast_label.modulate.a = 0.0
+	_pickup_panel.visible = true
+	_pickup_panel.modulate.a = 1.0
+	if _pickup_tween != null and _pickup_tween.is_valid():
+		_pickup_tween.kill()
+	_pickup_tween = create_tween()
+	_pickup_tween.tween_interval(2.6)
+	_pickup_tween.tween_property(_pickup_panel, "modulate:a", 0.0, 0.4)
+	_pickup_tween.tween_callback(_hide_pickup_card)
+
+
+func _hide_pickup_card() -> void:
+	if _pickup_panel != null:
+		_pickup_panel.visible = false
+		_pickup_panel.modulate.a = 0.0
+
+
+## Remove the pickup card at once (new run, result screen).
+func clear_pickup_card() -> void:
+	if _pickup_tween != null and _pickup_tween.is_valid():
+		_pickup_tween.kill()
+	_hide_pickup_card()
+
+
+func pickup_card_visible() -> bool:
+	return _pickup_panel != null and _pickup_panel.visible
+
+
+func pickup_card_title() -> String:
+	return _pickup_title.text if _pickup_title != null else ""
 
 
 func set_down(active: bool, seconds_left: float = 0.0, skippable: bool = false) -> void:
@@ -926,6 +1030,7 @@ func show_playing() -> void:
 	_sound_label.visible = true
 	_scoreboard_overlay.visible = false
 	_down_label.visible = false
+	clear_pickup_card()
 	set_world_prompt("")
 	_gameover_title.text = "GAME OVER"
 	_gameover_title.add_theme_color_override("font_color", Color("ff8fa3"))
@@ -966,6 +1071,7 @@ func show_game_over(score: int, kos: int, distance: float, details_override: Str
 	_down_label.visible = false
 	_help_panel.visible = false
 	_wave_banner.visible = false
+	clear_pickup_card()
 	set_world_prompt("")
 	_gameover_title.text = "GAME OVER"
 	_gameover_title.add_theme_color_override("font_color", Color("ff8fa3"))
@@ -996,7 +1102,9 @@ func show_match_over(title: String, detail: String, score_value: int = -1, win: 
 	_down_label.visible = false
 	_help_panel.visible = false
 	_wave_banner.visible = false
+	clear_pickup_card()
 	set_world_prompt("")
+
 	_gameover_title.text = title
 	_gameover_title.add_theme_color_override("font_color", SUNNY if win else Color("ff8fa3"))
 	_gameover_title.add_theme_color_override("font_outline_color", Color("3a2a05") if win else Color("3a0d1f"))

@@ -16,6 +16,8 @@ const TRASHCAN_HALF := Vector2(0.44, 0.44)
 const BOX_HALF := Vector2(0.43, 0.43)
 
 signal broken(prop: PhysicsProp, pos: Vector3)
+## The local kid picked this prop up to wear it as a shield (Do U Lift).
+signal taken(prop: PhysicsProp)
 
 var kind: Kind = Kind.TRASHCAN
 var hp := TRASHCAN_HP
@@ -25,6 +27,7 @@ var held := false
 var _visual: Node3D
 var _punch := 0.0
 var _broken := false
+var _remote_removed := false
 
 
 func setup(p_kind: Kind) -> void:
@@ -204,4 +207,50 @@ func take_for_shield() -> void:
 	remove_from_group(GROUP)
 	collision_layer = 0
 	collision_mask = 0
+	taken.emit(self)
+	queue_free()
+
+
+## Multiplayer: apply the host's transform, velocity and hp without changing
+## local ownership. Props stay simulated locally for responsive pushing, and
+## snap toward the authoritative transform when they drift.
+func apply_remote_state(pos: Vector3, rot: Quaternion, vel: Vector3, new_hp: int) -> void:
+	if _broken or held or _remote_removed or is_queued_for_deletion():
+		return
+	if new_hp <= 0:
+		apply_remote_removed(false)
+		return
+	hp = clampi(new_hp, 1, max_hp)
+	var safe_rot := rot
+	if safe_rot.length_squared() < 0.01:
+		safe_rot = Quaternion.IDENTITY
+	else:
+		safe_rot = safe_rot.normalized()
+	var cur_q := global_transform.basis.get_rotation_quaternion()
+	if cur_q.length_squared() < 0.01:
+		cur_q = Quaternion.IDENTITY
+	var dist := global_position.distance_to(pos)
+	var rot_diff := cur_q.angle_to(safe_rot)
+	if dist > 0.12 or rot_diff > 0.15 or linear_velocity.distance_to(vel) > 1.5:
+		global_transform = Transform3D(Basis(safe_rot), pos)
+		linear_velocity = vel
+		angular_velocity = Vector3.ZERO
+		sleeping = vel.length() < 0.2
+
+
+## Multiplayer: remove the prop because another peer broke it or wore it as a
+## shield. Does not emit `broken` or `taken`, so sync code never loops.
+func apply_remote_removed(as_shield: bool = false) -> void:
+	if _remote_removed:
+		return
+	_remote_removed = true
+	_broken = true
+	held = as_shield
+	alive = false
+	remove_from_group("cover")
+	remove_from_group(GROUP)
+	collision_layer = 0
+	collision_mask = 0
+	if _visual != null:
+		_visual.visible = false
 	queue_free()

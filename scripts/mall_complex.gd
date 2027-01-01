@@ -125,9 +125,12 @@ const STORE_FLOOR_PALETTE: Array[Color] = [
 const STORE_BACK_PROPS: Array[String] = ["shop_shelf", "shop_counter", "shop_display_table", "shop_rack", "shop_fridge", "mall_vending", "mall_arcade", "mall_gift_stack"]
 const STORE_SIDE_PROPS: Array[String] = ["shop_display_table", "shop_rack", "shop_mannequin", "mall_gift_stack", "mall_bin", "shop_shelf", "mall_planter", "mall_stool"]
 const FLOOR_SIGN_COLORS: Array[Color] = [Color("ffd166"), Color("9fd8ff"), Color("f9a8d4")]
-## Walkable mall shoppers on the open floor cells and in the lobby.
-const LOBBY_SHOPPER_COUNT := 2
-const FLOOR_SHOPPER_COUNTS: Array[int] = [5, 4, 4]
+## Walkable mall shoppers on the open floor cells and in the lobby. A busy
+## mall: 52 shoppers on the classic 3-floor layout (was 15) and 10 per extra
+## upper floor (122 on a 10-floor mall).
+const LOBBY_SHOPPER_COUNT := 8
+const FLOOR_SHOPPER_COUNTS: Array[int] = [16, 14, 14]
+const EXTRA_FLOOR_SHOPPER_COUNT := 10
 const WALL_PALETTE: Array[Color] = [
 	Color("d7e3f0"), Color("e8d5c4"), Color("cde7df"), Color("f1ddc0"),
 	Color("dccfe8"), Color("f3c9c9"), Color("c9d8f0"),
@@ -229,6 +232,9 @@ var _bay_cells: Dictionary = {}
 ## `shop_pickup_handler` to a Callable(kind, id) -> bool that applies the
 ## effect (heart heal / upgrade card) and returns true when consumed.
 signal shop_pickup_collected(kind: String, id: String)
+## Emitted when a hidden pickup is consumed, with its world position so
+## multiplayer peers can remove the same pickup on every screen.
+signal shop_pickup_taken(kind: String, id: String, pos: Vector3)
 var shop_pickup_handler: Callable = Callable()
 var _shop_pickups: Array[Node3D] = []
 var _hidden_cards: Array[String] = []
@@ -1434,7 +1440,7 @@ func _spawn_shoppers() -> void:
 			shopper_i += 1
 	# Open walkway cells on each floor.
 	for f in _floor_count:
-		var wanted := int(FLOOR_SHOPPER_COUNTS[f]) if f < FLOOR_SHOPPER_COUNTS.size() else 3
+		var wanted := int(FLOOR_SHOPPER_COUNTS[f]) if f < FLOOR_SHOPPER_COUNTS.size() else EXTRA_FLOOR_SHOPPER_COUNT
 		for i in wanted:
 			var pts := _floor_walk_loop(f, _rng)
 			var pts_floor := f
@@ -1779,9 +1785,17 @@ func _spawn_store(fr: Node3D, f: int, gx: int, gz: int, dir: Vector2i, mods: int
 	var letter_h := _storefront_letter_height(store_name)
 	if mods == 1:
 		letter_h = minf(letter_h, 0.32)
-	EnvSign.make_text(root, "MallStoreSign", store_name, Vector3(0.0, sign_y, sign_z), PI, letter_h, trim_col.lerp(Color("ffd166"), 0.35), false)
+	# Usable sign band box in metres: EnvSign.make_text() shrinks the Label3D
+	# font size (and its outline) so the rolled name's full outlined width and
+	# height always stay inside the fascia box. Kit fascia boards are 0.72 m
+	# tall (y 3.20..3.92), leaving 0.62 m for the text; the 8.4 m store keeps
+	# the 5.6 m kit in the middle (wings have no fascia) and shares the 5.0 m
+	# box. Fallback bands are 0.92 m tall (0.8 m kiosks).
+	var sign_box := store_sign_box(mods, kit_id, width)
+	EnvSign.make_text(root, "MallStoreSign", store_name, Vector3(0.0, sign_y, sign_z), PI, letter_h, trim_col.lerp(Color("ffd166"), 0.35), false, sign_box.x, sign_box.y)
 	# -- Interior dressing: soffit over the back wall, door mat and props.
-	_dress_store_interior(root, mods, width, depth, door_x, accent, wall_col, trim_col)
+	var fixture_rects := _dress_store_interior(root, mods, width, depth, door_x, accent, wall_col, trim_col)
+	root.set_meta("fixture_rects", fixture_rects)
 	# Some small stores hide a collectible inside (heart or upgrade card) so
 	# exploring the facade shops is rewarded.
 	var pickup_roll := _rng.randf()
@@ -1804,9 +1818,11 @@ func _spawn_store(fr: Node3D, f: int, gx: int, gz: int, dir: Vector2i, mods: int
 	}
 
 
-## Put a hidden ShopPickup inside a store root at a back-corner spot behind
-## the doorway line. Returns {kind, card_id, node} or {} when no card id is
-## available. Card ids cycle through a shuffled pool so hidden cards vary.
+## Put a hidden ShopPickup inside a store root at a clear, reachable spot on
+## the shop floor: near a back corner or side wall, away from the back/side
+## fixtures, the walls and the doorway path. Returns {kind, card_id, node} or
+## {} when no card id is available. Card ids cycle through a shuffled pool so
+## hidden cards vary.
 func _place_shop_pickup(root: Node3D, f: int, kind: String, mods: int, width: float, depth: float, door_x: float) -> Dictionary:
 	if root == null or not is_instance_valid(root):
 		return {}
@@ -1822,19 +1838,62 @@ func _place_shop_pickup(root: Node3D, f: int, kind: String, mods: int, width: fl
 		_hidden_cards.append(card_id)
 	else:
 		_hidden_heart_count += 1
-	var side := 1.0 if _rng.randf() < 0.5 else -1.0
-	var px := side * maxf(0.45, width * 0.5 - 0.72)
-	var pz := maxf(1.3, depth - (0.85 if mods == 1 else 1.05))
+	var preferred_side := 1.0 if _rng.randf() < 0.5 else -1.0
 	if mods >= 2:
-		# Wide stores: keep the pickup in the corner opposite the doorway.
-		px = -side * maxf(0.75, width * 0.5 - 0.8) if door_x >= 0.0 else side * maxf(0.75, width * 0.5 - 0.8)
+		# Wide stores: prefer the corner opposite the doorway.
+		preferred_side = -1.0 if door_x >= 0.0 else 1.0
+	var fixtures: Array = root.get_meta("fixture_rects", []) as Array
+	var spot := _pickup_spot(mods, width, depth, door_x, fixtures, preferred_side)
 	var pickup: Node3D = SHOP_PICKUP_SCRIPT.new()
 	pickup.name = "HiddenShopPickup_%d" % _shop_pickups.size()
 	pickup.setup(kind, card_id, self, f)
-	pickup.position = Vector3(px, 0.96, pz)
+	pickup.position = Vector3(spot.x, 0.96, spot.y)
 	root.add_child(pickup)
 	_shop_pickups.append(pickup)
 	return {"kind": kind, "card_id": card_id, "node": pickup}
+
+
+## Clear store-local XZ spot for a pickup: inside the walkable interior with
+## enough room for the kid capsule (0.36 m) to touch it, clear of all fixture
+## footprints (card visual radius + margin) and off the doorway path. Prefers
+## back-half spots so the pickup stays a little hidden.
+func _pickup_spot(mods: int, width: float, depth: float, door_x: float, fixtures: Array, preferred_side: float) -> Vector2:
+	var x_edge := maxf(0.3, width * 0.5 - STORE_WALL_T - 0.46)
+	var z_front := 1.25
+	var z_back := maxf(z_front + 0.25, depth - STORE_WALL_T - 0.62)
+	var z_mid := clampf(depth * 0.55, z_front, z_back)
+	var sides: Array[float] = [preferred_side, -preferred_side]
+	var candidates: Array[Vector2] = []
+	for s: float in sides:
+		candidates.append(Vector2(s * x_edge, z_back))
+		candidates.append(Vector2(s * maxf(0.3, x_edge * 0.55), z_back))
+		candidates.append(Vector2(s * x_edge, z_mid))
+		candidates.append(Vector2(s * x_edge, z_front))
+	candidates.append(Vector2(clampf(door_x, -x_edge, x_edge), z_mid))
+	var back_valid: Array[Vector2] = []
+	var front_valid: Array[Vector2] = []
+	for c: Vector2 in candidates:
+		if absf(c.x) > x_edge + 0.001 or c.y < z_front - 0.001 or c.y > z_back + 0.001:
+			continue
+		if absf(c.x - door_x) < 0.75 and c.y < z_front + 0.45:
+			continue
+		var blocked := false
+		for fv: Variant in fixtures:
+			var rect := fv as Rect2
+			if rect.grow(0.36).has_point(c):
+				blocked = true
+				break
+		if blocked:
+			continue
+		if c.y >= z_mid * 0.82:
+			back_valid.append(c)
+		else:
+			front_valid.append(c)
+	var pool: Array[Vector2] = back_valid if not back_valid.is_empty() else front_valid
+	if not pool.is_empty():
+		return pool[_rng.randi() % pool.size()]
+	# Extremely cramped store (should not happen): a safe interior spot.
+	return Vector2(preferred_side * maxf(0.45, width * 0.5 - 0.72), maxf(1.3, depth * 0.5))
 
 
 ## Guarantee at least one hidden heart and one hidden upgrade card somewhere
@@ -1877,9 +1936,35 @@ func request_shop_pickup(pickup: Node3D, kind: String, id: String) -> bool:
 		return false
 	if not bool(shop_pickup_handler.call(kind, id)):
 		return false
+	var pickup_pos := pickup.global_position if pickup.is_inside_tree() else pickup.position
 	_shop_pickups.erase(pickup)
 	shop_pickup_collected.emit(kind, id)
+	shop_pickup_taken.emit(kind, id, pickup_pos)
 	return true
+
+
+## Multiplayer: remove a hidden pickup another peer already collected, matched
+## by its world position. Grants nothing, calls no handler and emits no signal.
+## Returns true when a live pickup was removed.
+func remove_shop_pickup_near(pos: Vector3, radius: float = 0.8) -> bool:
+	for i in range(_shop_pickups.size() - 1, -1, -1):
+		var pickup := _shop_pickups[i]
+		if pickup == null or not is_instance_valid(pickup) or pickup.is_queued_for_deletion():
+			_shop_pickups.remove_at(i)
+			continue
+		var ppos := pickup.global_position if pickup.is_inside_tree() else pickup.position
+		if Vector2(ppos.x - pos.x, ppos.z - pos.z).length() > radius:
+			continue
+		# Same XZ spot on another floor is a different pickup.
+		if absf(ppos.y - pos.y) > 1.0:
+			continue
+		_shop_pickups.remove_at(i)
+		if pickup.has_method("despawn_remote"):
+			pickup.call("despawn_remote")
+		else:
+			pickup.queue_free()
+		return true
+	return false
 
 
 ## Live hidden collectibles in the mall as {kind, card_id, floor, position}.
@@ -1963,11 +2048,12 @@ func _build_store_facade_visual(panel: Node3D, mods: int, width: float, door_x: 
 ## Dress a small store interior with a back-wall soffit, an inner door mat
 ## and a seeded set of MallPropLibrary merchandise fixtures. The centre of the
 ## interior stays open so the kid can walk in from the doorway.
-func _dress_store_interior(root: Node3D, mods: int, width: float, depth: float, door_x: float, accent: Color, wall_col: Color, trim_col: Color) -> void:
+func _dress_store_interior(root: Node3D, mods: int, width: float, depth: float, door_x: float, accent: Color, wall_col: Color, trim_col: Color) -> Array[Rect2]:
 	var world_i := _store_specs.size()
 	var interior := Node3D.new()
 	interior.name = "StoreInterior"
 	root.add_child(interior)
+	var fixtures: Array[Rect2] = []
 	var interior_z1 := depth - STORE_WALL_T
 	var clear_w := width - STORE_WALL_T * 2.0
 	# Partial soffit over the back shelving only: keeps the top-down camera
@@ -1986,6 +2072,7 @@ func _dress_store_interior(root: Node3D, mods: int, width: float, depth: float, 
 	var back_z := interior_z1 - 0.1 - bsize.z * 0.5
 	var back_x := clampf(door_x * 0.25, -(clear_w * 0.5 - bsize.x * 0.5), clear_w * 0.5 - bsize.x * 0.5)
 	MallPropLibrary.spawn(interior, back_id, Vector3(back_x, 0.043, back_z), 0.0)
+	fixtures.append(Rect2(back_x - bsize.x * 0.5, back_z - bsize.z * 0.5, bsize.x, bsize.z))
 	if mods >= 2:
 		# Side fixture along the wall opposite the doorway (door on +X side).
 		var side_id: String = STORE_SIDE_PROPS[(world_i * 2 + 1) % STORE_SIDE_PROPS.size()]
@@ -1997,11 +2084,16 @@ func _dress_store_interior(root: Node3D, mods: int, width: float, depth: float, 
 		var back_front := back_z - bsize.z * 0.5
 		var side_z := maxf(1.35, back_front - ssize.x * 0.5 - 0.25)
 		MallPropLibrary.spawn(interior, side_id, Vector3(side_x, 0.043, side_z), -PI * 0.5)
+		# The side fixture is yawed -90 degrees: its length (size.x) runs along Z.
+		fixtures.append(Rect2(side_x - ssize.z * 0.5, side_z - ssize.x * 0.5, ssize.z, ssize.x))
 	if mods == 3:
 		# Wide store: a centre display table behind the doorway line.
 		var table_id := "shop_display_table"
 		var tz := maxf(1.9, (interior_z1 - 0.9) * 0.5 + 0.6)
 		MallPropLibrary.spawn(interior, table_id, Vector3(0.9, 0.043, tz), 0.0)
+		var tsize := MallPropLibrary.size_of(table_id)
+		fixtures.append(Rect2(0.9 - tsize.x * 0.5, tz - tsize.z * 0.5, tsize.x, tsize.z))
+	return fixtures
 
 
 ## Free walkway test for furniture: inside the mall, clear of every store
@@ -2204,6 +2296,16 @@ func _roll_theme_name(kind: String) -> String:
 static func _storefront_letter_height(store_name: String) -> float:
 	var chars := maxi(store_name.length(), 5)
 	return clampf(5.0 / (float(chars) * 0.70), 0.28, 0.5)
+
+
+## Sign box (width, height in metres) for a storefront fascia. EnvSign fits
+## the full outlined text (width and cap+outline height) inside this box.
+static func store_sign_box(modules: int, kit_id: String, width: float) -> Vector2:
+	if kit_id != "":
+		return Vector2(2.0, 0.62) if modules == 1 else Vector2(5.0, 0.62)
+	if modules == 1:
+		return Vector2(2.0, 0.48)
+	return Vector2(minf(width - 0.5, 5.5) - 0.2, 0.58)
 
 
 func _shuffle(arr: Array) -> void:

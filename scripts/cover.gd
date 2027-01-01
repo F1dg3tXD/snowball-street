@@ -177,13 +177,38 @@ func _process(delta: float) -> void:
 			_visual.scale = Vector3.ONE
 
 
-func _destroy() -> void:
+## Multiplayer: apply a remote hp change (host snapshot) without emitting
+## `destroyed` when it breaks, so sync handling cannot loop.
+func apply_remote_hp(new_hp: int) -> void:
+	if _destroyed or not is_destructible():
+		return
+	var clamped := clampi(new_hp, 0, max_hp)
+	if clamped < hp:
+		_punch = 1.0
+	hp = clamped
+	if hp <= 0:
+		apply_remote_destroy()
+
+
+## Multiplayer: another peer broke or synced away this cover. Plays the local
+## break fade but emits no destroyed signal (the local event already fired on
+## the peer that owned the hit).
+func apply_remote_destroy() -> void:
+	if _destroyed:
+		return
+	_destroy(false)
+
+
+func _destroy(emit_signal: bool = true) -> void:
+	if _destroyed:
+		return
 	_destroyed = true
 	remove_from_group("cover")
 	collision_layer = 0
 	collision_mask = 0
 	_col_shape.set_deferred("disabled", true)
-	destroyed.emit(self, global_position)
+	if emit_signal:
+		destroyed.emit(self, global_position)
 	var tw := create_tween()
 	tw.set_parallel(true)
 	tw.tween_property(_visual, "scale", Vector3(1.18, 0.12, 1.18), 0.24).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)

@@ -19,6 +19,10 @@ signal victim_hit(kind: String)
 const HALF_EXTENTS := Vector3(0.95, 0.78, 1.75)
 ## Highest point of the car visible model (snow on the roof).
 const TOP_Y := 1.56
+## A car body plus one crossing car width is 1.75 + 0.95 = 2.7 m; with a
+## little margin a car yields while a perpendicular car is inside 3.1 m of
+## the crossing.
+const CROSS_CLEAR := 3.1
 ## Extra reach around the car footprint for the run-over check (player radius).
 const HIT_PAD := 0.46
 const WHEEL_RADIUS := 0.34
@@ -113,15 +117,18 @@ func _physics_process(delta: float) -> void:
 ## Simple right-of-way so cars do not drive through each other:
 ## - Same-direction cars in one lane wait behind the car ahead (4.2 m gap).
 ##   Opposite lanes are 4.8 m apart and never block each other.
-## - Perpendicular cars at a crossing let the car that is nearest to (or
-##   already through) the crossing go first; an exact tie goes to the lower
-##   scene index. Only one of the two cars can win a tie, so crossings never
-##   deadlock, and the rule is stateless and deterministic for co-op peers.
+## - Perpendicular cars only enter a crossing while no car in the crossing
+##   lane is inside CROSS_CLEAR of it; when both are close, the car that is
+##   nearer to (or already through) the crossing goes first and an exact tie
+##   goes to the lower scene index. Only one of the two cars can win a tie, so
+##   crossings never deadlock, and the rule is stateless and deterministic for
+##   co-op peers.
 func _should_yield() -> bool:
 	if not is_inside_tree():
 		return false
 	var right := direction.cross(Vector3.UP).normalized()
 	var my_id := get_index()
+	var my_x := absf(direction.x) > 0.5
 	for node: Node in get_tree().get_nodes_in_group("traffic_cars"):
 		var other := node as TrafficCar
 		if other == null or other == self or not is_instance_valid(other):
@@ -141,14 +148,22 @@ func _should_yield() -> bool:
 			if ahead >= -0.6 and my_id > other.get_index():
 				return true
 		else:
-			# Perpendicular: signed distance of each car to the crossing of
-			# their centre lines. Positive = crossing still ahead, negative =
-			# already past it.
-			var other_dist := -rel.dot(other.direction)
-			if ahead < -3.2 or ahead > 5.0 or other_dist < -3.2 or other_dist > 5.0:
+			# Perpendicular: the crossing is where this car's lane line meets
+			# the other car's lane line. da/db are the signed distances from
+			# each car centre to that crossing along its travel direction
+			# (positive = crossing still ahead, negative = already past it).
+			var cross: Vector3
+			if my_x:
+				cross = Vector3(other.global_position.x, global_position.y, global_position.z)
+			else:
+				cross = Vector3(global_position.x, global_position.y, other.global_position.z)
+			var da := (cross - global_position).dot(direction)
+			var db := (cross - other.global_position).dot(other.direction)
+			if absf(da) >= CROSS_CLEAR or absf(db) >= CROSS_CLEAR:
 				continue
-			var self_progress := -ahead
-			var other_progress := -other_dist
+			# Larger progress (further past the crossing) goes first.
+			var self_progress := -da
+			var other_progress := -db
 			if other_progress > self_progress + 0.05:
 				return true
 			if absf(other_progress - self_progress) <= 0.05 and my_id > other.get_index():

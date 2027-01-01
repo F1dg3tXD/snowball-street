@@ -27,6 +27,8 @@ signal hit_taken(hearts_left: int)
 signal cover_changed(in_cover: bool)
 signal shield_changed(kind: String, hp: int, max_hp: int, wetness: float)
 signal shield_broken(kind: String)
+## Walking into a physics prop applied an impulse (Main relays it in co-op).
+signal prop_pushed(prop: PhysicsProp, impulse: Vector3)
 
 const WALK_SPEED := 6.2
 const RUN_SPEED := 9.5
@@ -758,7 +760,10 @@ func _push_ragdolls(delta: float, walk_velocity: Vector3) -> void:
 		if along >= target_want:
 			continue
 		var dv := minf(target_want - along, 6.0 * delta)
-		body.apply_impulse(dir * body.mass * dv)
+		var impulse := dir * body.mass * dv
+		body.apply_impulse(impulse)
+		if is_prop and body is PhysicsProp:
+			prop_pushed.emit(body as PhysicsProp, impulse)
 
 
 func _update_cover_status() -> void:

@@ -304,6 +304,7 @@ class AcceptanceDriver extends Node:
 		await _test_round28()
 		await _test_round29()
 		await _test_round31()
+		await _test_round32()
 		# Restore the saved settings the tests changed.
 		ReplayStore.dir_override = ""
 		ReplayStore.highlights_dir_override = ""
@@ -9387,6 +9388,188 @@ class AcceptanceDriver extends Node:
 			check(sw_inf != null and sw_inf.stream_seed() == 555123, "restarting Infinite Run keeps the custom stream seed")
 		Game.map_seed = 0
 		get_tree().paused = false
+
+
+	func _test_round32() -> void:
+		print("== round 32: multiplayer physics sync, shop pickups, street/mall crowds, fitted signs ==")
+		# ---- Multiplayer physics-object sync primitives -------------------------
+		var prop := PhysicsProp.new()
+		prop.setup(PhysicsProp.Kind.TRASHCAN)
+		add_child(prop)
+		await frames(1)
+		var taken_events := [0]
+		var broken_events := [0]
+		prop.taken.connect(func(_p: PhysicsProp) -> void: taken_events[0] += 1)
+		prop.broken.connect(func(_p2: PhysicsProp, _pos: Vector3) -> void: broken_events[0] += 1)
+		var prop_target := prop.global_position + Vector3(2.0, 0.0, -1.0)
+		prop.apply_remote_state(prop_target, Quaternion.IDENTITY, Vector3.ZERO, 2)
+		check(prop.global_position.distance_to(prop_target) < 0.05 and prop.hp == 2, "remote prop state syncs transform and hp")
+		prop.apply_remote_removed(true)
+		check(not prop.is_alive() and prop.is_queued_for_deletion() and taken_events[0] == 0 and broken_events[0] == 0, "remote prop removal applies without re-emitting local sync signals")
+		await frames(1)
+		var cover32 := Cover.new()
+		cover32.kind = Cover.Kind.SNOWBANK
+		add_child(cover32)
+		await frames(1)
+		var cover_events := [0]
+		cover32.destroyed.connect(func(_c: Cover, _p3: Vector3) -> void: cover_events[0] += 1)
+		var cover_hp0 := cover32.hp
+		cover32.apply_remote_hp(maxi(1, cover_hp0 - 1))
+		check(cover32.hp == maxi(1, cover_hp0 - 1) and cover32.is_alive() and cover_events[0] == 0, "remote cover damage lowers hp without emitting destroyed")
+		cover32.apply_remote_destroy()
+		check(not cover32.is_alive() and cover_events[0] == 0, "remote cover destroy plays out without a local sync loop")
+		await frames(1)
+		var remote32 := RemotePlayer.new()
+		remote32.setup(2, "Buddy", 1)
+		add_child(remote32)
+		await frames(2)
+		remote32.apply_state({"pos": Vector3(1.0, 0.0, 2.0), "yaw": 0.0, "shield": "trashcan"})
+		var shield_node := remote32.get("_shield_visual") as Node3D
+		var trash_node := remote32.get("_shield_trash") as Node3D
+		var box_node := remote32.get("_shield_box") as Node3D
+		check(remote32.shield == "trashcan" and shield_node != null and shield_node.visible and trash_node != null and trash_node.visible and box_node != null and not box_node.visible, "remote player state shows a worn trashcan shield")
+		remote32.apply_state({"pos": Vector3(1.0, 0.0, 2.0), "yaw": 0.0, "shield": "box"})
+		check(remote32.shield == "box" and shield_node.visible and box_node.visible and not trash_node.visible, "remote player state swaps to a worn box shield")
+		remote32.apply_state({"pos": Vector3(1.0, 0.0, 2.0), "yaw": 0.0, "shield": ""})
+		check(remote32.shield == "" and shield_node != null and not shield_node.visible, "remote player state hides the shield when it is gone")
+		remote32.queue_free()
+		var main_src32 := FileAccess.get_file_as_string("res://scripts/main.gd")
+		check(main_src32.contains("_coop_props_snapshot") and main_src32.contains("covers_damaged") and main_src32.contains("covers_removed") and main_src32.contains("props_removed") and main_src32.contains("shop_pickups_taken"), "co-op snapshots carry props, covers and hidden pickups for sync")
+		check(main_src32.contains("prop_removed") and main_src32.contains("cover_removed") and main_src32.contains("prop_push") and main_src32.contains("_on_player_prop_pushed") and main_src32.contains("\"shield\": player.shield_kind") and main_src32.contains("_mp_broadcast_physics_state") and main_src32.contains("physics_state"), "prop lift/break/shove, cover breaks, versus physics state and worn shields sync over multiplayer messages")
+		await frames(1)
+
+		# ---- Facade sign text fits its box -------------------------------------
+		var sign_holder := Node3D.new()
+		sign_holder.name = "Round32SignHolder"
+		add_child(sign_holder)
+		var long_root := EnvSign.make_text(sign_holder, "LongFit", "CHRISTMAS CANDLE EMPORIUM", Vector3.ZERO, 0.0, 0.5, Color("ffd166"), false, 2.3, 0.5)
+		var short_root := EnvSign.make_text(sign_holder, "ShortFit", "CAFE", Vector3.ZERO, 0.0, 0.5, Color("ffd166"), false, 5.0, 0.9)
+		await frames(2)
+		var long_label := long_root.get_node_or_null("Text") as Label3D
+		var short_label := short_root.get_node_or_null("Text") as Label3D
+		check(long_label != null and long_label.font_size < EnvSign.FONT_SIZE, "a long shop name shrinks its Label3D font size to fit a 2.3 m sign box (fs %d)" % (long_label.font_size if long_label != null else -1))
+		if long_label != null:
+			check(long_label.get_aabb().size.x <= 2.3 + 0.001, "the fitted long shop name fits the sign box width (%.3f <= 2.30)" % long_label.get_aabb().size.x)
+			var fitted_h := EnvSign.text_height_px(long_label.font_size, long_label.outline_size) * long_label.pixel_size
+			check(fitted_h <= 0.5 + 0.001, "the fitted long shop name fits the sign box height including its outline (%.3f <= 0.50)" % fitted_h)
+			check(long_label.outline_size == EnvSign.fitted_outline_size(long_label.font_size), "the fitted long shop name shrinks its outline with the font size")
+		check(short_label != null and short_label.font_size == EnvSign.FONT_SIZE and short_label.text == "CAFE", "a short shop name keeps the full font size in a wide, tall sign box")
+		sign_holder.queue_free()
+		await frames(1)
+
+		# ---- Mall hidden pickups, feedback banner, shoppers and signs -----------
+		var mall_holder := Node3D.new()
+		mall_holder.name = "Round32Mall"
+		add_child(mall_holder)
+		var mall32 := MallComplex.new()
+		mall_holder.add_child(mall32)
+		mall32.build(9001, 3)
+		await frames(2)
+		check(mall32.shoppers().size() >= 48, "the mall is busy with shoppers (%d on a 3-floor mall)" % mall32.shoppers().size())
+		var store_signs32 := mall32.find_children("MallStoreSign", "Node3D", true, false)
+		var shrunk_signs := 0
+		var signs_valid := not store_signs32.is_empty()
+		for sn: Node in store_signs32:
+			var sl := sn.get_node_or_null("Text") as Label3D
+			if sl == null or sl.font_size <= 0 or sl.font_size > EnvSign.FONT_SIZE:
+				signs_valid = false
+			elif sl.font_size < EnvSign.FONT_SIZE:
+				shrunk_signs += 1
+		check(signs_valid and shrunk_signs >= 1, "facade shop names resize their font size to fit their sign boxes (%d of %d shrunk)" % [shrunk_signs, store_signs32.size()])
+		var pickup_nodes := mall32.find_children("HiddenShopPickup_*", "Node3D", true, false)
+		var trigger_ok := not pickup_nodes.is_empty()
+		for pn: Node in pickup_nodes:
+			var trig := pn.get_node_or_null("PickupTrigger") as Area3D
+			if trig == null or trig.collision_mask != 2:
+				trigger_ok = false
+		check(trigger_ok, "hidden shop pickups have a player-layer contact trigger (%d pickups)" % pickup_nodes.size())
+		var handler_calls32: Array = []
+		var taken_signals32: Array = []
+		mall32.shop_pickup_handler = func(kind: String, id: String) -> bool:
+			handler_calls32.append([kind, id])
+			return true
+		mall32.shop_pickup_taken.connect(func(kind: String, id: String, pos: Vector3) -> void:
+			taken_signals32.append({"kind": kind, "id": id, "pos": pos})
+		)
+		var picks32 := mall32.hidden_pickups()
+		check(picks32.size() >= 2, "the mall hides heart and card pickups in its small stores (%d)" % picks32.size())
+		var probe32 := Node3D.new()
+		probe32.name = "Round32PickupProbe"
+		add_child(probe32)
+		probe32.add_to_group("player")
+		var before32 := mall32.hidden_pickup_count()
+		var target32: Dictionary = picks32[0] if not picks32.is_empty() else {}
+		probe32.global_position = target32.get("position", Vector3.ZERO) as Vector3
+		await physics_frames(3)
+		check(not target32.is_empty() and handler_calls32.size() == 1 and taken_signals32.size() == 1 and mall32.hidden_pickup_count() == before32 - 1, "colliding with a hidden shop pickup consumes it and emits shop_pickup_taken with its position")
+		var taken32: Dictionary = taken_signals32[0] as Dictionary if not taken_signals32.is_empty() else {}
+		check(str(taken32.get("kind", "")) == str(target32.get("kind", "?")) and str(taken32.get("id", "")) == str(target32.get("card_id", "?")) and (taken32.get("pos", Vector3.ZERO) as Vector3).distance_to(target32.get("position", Vector3.ZERO) as Vector3) < 0.2, "the pickup sync signal carries the kind, card id and world position")
+		probe32.queue_free()
+		await frames(1)
+		var picks_after32 := mall32.hidden_pickups()
+		var calls_before_remove := handler_calls32.size()
+		var signals_before_remove := taken_signals32.size()
+		var count_before_remove := mall32.hidden_pickup_count()
+		var remove_ok := false
+		if not picks_after32.is_empty():
+			var target_remove: Dictionary = picks_after32[0] as Dictionary
+			var remove_pos: Vector3 = target_remove.get("position", Vector3.ZERO) as Vector3
+			remove_ok = bool(mall32.call("remove_shop_pickup_near", remove_pos, 0.8))
+			remove_ok = remove_ok and not bool(mall32.call("remove_shop_pickup_near", remove_pos, 0.8))
+		check(remove_ok and mall32.hidden_pickup_count() == count_before_remove - 1 and handler_calls32.size() == calls_before_remove and taken_signals32.size() == signals_before_remove, "remote pickup removal frees the pickup without granting a second reward")
+		var hud32 := GameHUD.new()
+		add_child(hud32)
+		await frames(1)
+		hud32.show_pickup_card("card", "big_homing")
+		var desc32 := hud32.get("_pickup_desc") as Label
+		check(hud32.pickup_card_visible() and hud32.pickup_card_title() == Upgrades.card_name("big_homing") and desc32 != null and desc32.text == Upgrades.card_desc("big_homing"), "collecting a hidden card shows a banner with the card name and description")
+		hud32.show_pickup_card("heart", "")
+		check(hud32.pickup_card_visible() and hud32.pickup_card_title() == "+1 HEART", "collecting a hidden heart shows its own pickup banner")
+		hud32.show_toast("next", 0.1)
+		check(not hud32.pickup_card_visible(), "a new toast clears the pickup card cleanly")
+		hud32.queue_free()
+		mall_holder.queue_free()
+		await frames(1)
+
+		# ---- Street traffic and sidewalk crowd volume ---------------------------
+		var street_holder := Node3D.new()
+		street_holder.name = "Round32Street"
+		add_child(street_holder)
+		var nb32 := Neighborhood.new()
+		street_holder.add_child(nb32)
+		nb32.build(12345)
+		await frames(2)
+		var cars32 := nb32.traffic_cars()
+		check(cars32.size() >= 100 and cars32.size() <= StreetTraffic.MAX_CARS, "neighborhood streets carry many cars (%d / %d)" % [cars32.size(), StreetTraffic.MAX_CARS])
+		var on_grid32 := 0
+		var fwd32 := 0
+		var back32 := 0
+		for car32: TrafficCar in cars32:
+			var gx32 := int(round(car32.global_position.x / StreetTraffic.CELL_SIZE + StreetTraffic.GRID_HALF_CELLS))
+			var gz32 := int(round(car32.global_position.z / StreetTraffic.CELL_SIZE + StreetTraffic.GRID_HALF_CELLS))
+			if (absf(car32.direction.x) > 0.5 and gz32 % 4 == 0) or (absf(car32.direction.z) > 0.5 and gx32 % 4 == 0):
+				on_grid32 += 1
+			if car32.direction.x > 0.5 or car32.direction.z > 0.5:
+				fwd32 += 1
+			else:
+				back32 += 1
+		check(on_grid32 == cars32.size() and cars32.size() > 0, "every car drives along a main street grid line (%d/%d)" % [on_grid32, cars32.size()])
+		check(fwd32 > 0 and back32 > 0, "dense traffic drives in both directions (%d forward, %d backward)" % [fwd32, back32])
+		var peds32 := nb32.pedestrians()
+		var loops32 := nb32.pedestrian_loops()
+		check(peds32.size() >= 120 and loops32.size() >= 30, "sidewalks carry a dense crowd (%d pedestrians on %d block loops)" % [peds32.size(), loops32.size()])
+		var per_loop32: Dictionary = {}
+		for ped32: MallShopper in peds32:
+			var key32 := str(ped32.waypoints[0]) if not ped32.waypoints.is_empty() else ""
+			per_loop32[key32] = int(per_loop32.get(key32, 0)) + 1
+		var spread_ok32 := per_loop32.size() == loops32.size()
+		for lk: Variant in per_loop32.keys():
+			var n32 := int(per_loop32[lk])
+			if n32 < 3 or n32 > 5:
+				spread_ok32 = false
+		check(spread_ok32, "every block loop carries 3-5 pedestrians (%d loops)" % per_loop32.size())
+		street_holder.queue_free()
+		await frames(1)
 
 
 	func control_tab_labels(node: Node) -> Array[Node]:
