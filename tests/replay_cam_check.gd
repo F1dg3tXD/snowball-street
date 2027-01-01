@@ -139,6 +139,11 @@ class ReplayCamHarness:
 				if int(pc.host_layers) != int(host.host_layers):
 					layer_ok = false
 		_check("A_rig rig uses its own Phantom Camera host layer (not layer 1)", layer_ok, "host_layers=%d rig_layer=%d" % [int(host.host_layers) if host != null else -1, rig.host_layer() if rig != null else -1])
+		var look_targets_ok := pcams.size() == 7
+		for pc: PhantomCamera3D in pcams:
+			if pc.look_at_target == null or not bool(pc.get("_should_look_at")):
+				look_targets_ok = false
+		_check("A_rig every replay PhantomCamera3D has a live look_at_target", look_targets_ok)
 		var active := host.get_active_pcam() as PhantomCamera3D if host != null else null
 		_check("A_rig host drives a PhantomCamera3D after load", active != null and active.is_active() and active.name == "PCam_player", "active=%s" % (str(active.name) if active != null else "null"))
 		_check("A_rig default replay camera mode is PLAYER", playback.camera_mode == ReplayPlayback.CamMode.PLAYER)
@@ -203,6 +208,13 @@ class ReplayCamHarness:
 		var close_pos := cam.global_position
 		var close_focus := playback.focus_position()
 		_check("C_cinematic close-up shot sits near the star", close_pos.distance_to(close_focus) < 6.0, "dist=%.2f" % close_pos.distance_to(close_focus))
+		await tree.create_timer(0.75).timeout
+		var close_pcam := host.get_active_pcam() as PhantomCamera3D
+		var close_look_ok := false
+		if close_pcam != null and close_pcam.look_at_target != null:
+			var to_look := (close_pcam.look_at_target.global_position - cam.global_position).normalized()
+			close_look_ok = (-cam.global_transform.basis.z).dot(to_look) > 0.95
+		_check("C_cinematic close-up camera aims at its look anchor", close_look_ok, "forward=%s cam=%s" % [str(-cam.global_transform.basis.z), str(cam.global_position)])
 		playback.seek(6.6)
 		await _frames(3)
 		check_cine(playback, host, cam, "time 6.6 switches to the action two-shot", "action", "PCam_cinematic_action")
@@ -268,7 +280,11 @@ class ReplayCamHarness:
 		await _frames(5)
 		var vc_pcams := _pcams_of(vc)
 		var vc_host := _host_of(vc)
-		_check("E_victory VictoryCinematic builds a PhantomCameraHost + 2 PhantomCamera3D shots", vc_host != null and vc_pcams.size() == 2, "host=%s pcams=%d" % [str(vc_host != null), vc_pcams.size()])
+		var vc_looks_ok := vc_pcams.size() == 2
+		for pc: PhantomCamera3D in vc_pcams:
+			if pc.look_at_target == null or not bool(pc.get("_should_look_at")):
+				vc_looks_ok = false
+		_check("E_victory VictoryCinematic builds a PhantomCameraHost + 2 PhantomCamera3D shots", vc_host != null and vc_pcams.size() == 2 and vc_looks_ok, "host=%s pcams=%d looks=%s" % [str(vc_host != null), vc_pcams.size(), str(vc_looks_ok)])
 		var vc_active := vc_host.get_active_pcam() as PhantomCamera3D if vc_host != null else null
 		_check("E_victory victory rig starts on the orbit PhantomCamera3D", vc_active != null and vc_active.name == "PCam_VictoryOrbit" and vc.active_shot_name() == "wide", "active=%s shot=%s" % [str(vc_active.name) if vc_active != null else "null", vc.active_shot_name()])
 		var vc_cam := vc.find_child("CinematicCamera", true, false) as Camera3D

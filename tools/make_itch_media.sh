@@ -3,7 +3,7 @@
 #
 #   bash tools/make_itch_media.sh
 #
-# Requirements: Godot 4.7.2, ffmpeg + ffprobe, python3 with Pillow (PIL), and
+# Requirements: Godot 4.8, ffmpeg + ffprobe, python3 with Pillow (PIL), and
 # ideally gamescope (Linux). gamescope gives the game a clean 1920x1080 display
 # with no window manager, so desktop tiling rules cannot resize the window.
 # Without gamescope the game runs on the current display and must be able to

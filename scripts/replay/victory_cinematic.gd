@@ -298,8 +298,10 @@ func _make_stage_pcam(pcam_name: String, anchor: Node3D, layer: int, tween_durat
 	pcam.host_layers = layer
 	pcam.follow_mode = PhantomCamera3D.FollowMode.GLUED
 	pcam.follow_target = anchor
-	pcam.look_at_target = _look_anchor
+	# Set the mode before the target: the target setter ignores assignments
+	# while look_at_mode is still NONE.
 	pcam.look_at_mode = PhantomCamera3D.LookAtMode.SIMPLE
+	pcam.look_at_target = _look_anchor
 	pcam.tween_on_load = false
 	var tw := PhantomCameraTween.new()
 	tw.duration = tween_duration

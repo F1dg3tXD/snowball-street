@@ -34,17 +34,20 @@ MARK_RE = re.compile(r"ITCH MEDIA MARK (\w+) frame=(\d+)")
 SCREENSHOTS = [
     ("01_main_menu", "main_menu"),
     ("02_map_picker", "map_picker"),
-    ("03_arena_aim", "arena_aim"),
-    ("04_homing_shot", "arena_homing"),
-    ("05_tutorial", "tutorial"),
-    ("06_play_of_the_game", "play_of_the_game"),
-    ("07_replay_viewer", "replay_viewer"),
-    ("08_fly_camera", "replay_viewer_fly"),
-    ("09_render_clip", "render_clip_options"),
-    ("10_multiplayer_lobby", "multiplayer_lobby"),
-    ("11_snowball_street", "street_gameplay"),
-    ("12_festival_plaza", "plaza_gameplay"),
-    ("13_mobile_touch_controls", "mobile_touch_controls"),
+    ("03_infinite_dungeon", "dungeon_aim"),
+    ("04_homing_snowball", "dungeon_homing"),
+    ("05_snowball_mall", "mall_interior"),
+    ("06_hidden_shop_pickup", "mall_pickup"),
+    ("07_santa_hunt_story", "santa_hunt_intro"),
+    ("08_tutorial", "tutorial"),
+    ("09_play_of_the_game", "play_of_the_game"),
+    ("10_replay_viewer", "replay_viewer"),
+    ("11_fly_camera", "replay_viewer_fly"),
+    ("12_render_clip", "render_clip_options"),
+    ("13_multiplayer_setup", "multiplayer_setup"),
+    ("14_multiplayer_lobby", "multiplayer_lobby"),
+    ("15_festival_plaza", "plaza_gameplay"),
+    ("16_mobile_touch_controls", "mobile_touch_controls"),
 ]
 
 FONT_DIRS = [
@@ -64,7 +67,6 @@ NAVY = (11, 23, 48)
 SUNNY = (255, 209, 102)
 WHITE = (248, 251, 255)
 ICE = (159, 216, 255)
-SOFT = (207, 227, 255)
 
 
 def run(cmd, **kw):
@@ -132,15 +134,17 @@ def trailer_segments(m, total_frames):
 
     segs = [
         ("title", cut("title_start"), cut("title_end")),
-        ("menu", cut("menu_start") + 8, cut("arena_start")),
-        ("arena", cut("arena_start"), cut("arena_end")),
+        ("menu", cut("menu_start") + 8, cut("menu_end")),
+        ("picker", cut("picker_start"), cut("picker_end")),
+        ("dungeon", cut("dungeon_start"), cut("dungeon_end")),
+        ("mall", cut("mall_start"), cut("mall_end")),
+        ("story", cut("story_start"), cut("story_end")),
         ("play_of_the_game", cut("potg_start"), cut("potg_skip") - 18),
         ("replays", cut("replays_start") - 6, cut("replays_end")),
         ("replay_viewer", cut("viewer_start"), cut("viewer_end")),
         ("multiplayer", cut("mp_start"), cut("mp_lobby_end") - 40),
         ("tutorial", cut("tutorial_start"), cut("tutorial_end")),
-        # Skip the loading screens at the start of the two solo runs.
-        ("snowball_street", cut("street_start") + 120, cut("street_end")),
+        # Skip the loading screen at the start of the plaza run.
         ("festival_plaza", cut("plaza_start") + 120, cut("plaza_end")),
         ("end_card", cut("endcard_start"), cut("trailer_end")),
     ]
@@ -149,10 +153,11 @@ def trailer_segments(m, total_frames):
 
 def build_trailer(raw, log_path, out_mp4):
     marks = parse_markers(log_path)
-    need = ["title_start", "title_end", "menu_start", "arena_start", "arena_end", "potg_start", "potg_skip",
-            "replays_start", "replays_end", "viewer_start", "viewer_end", "mp_start",
-            "mp_lobby_end", "tutorial_start", "tutorial_end", "street_start", "street_end",
-            "plaza_start", "plaza_end", "endcard_start", "trailer_end"]
+    need = ["title_start", "title_end", "menu_start", "menu_end", "picker_start", "picker_end",
+            "dungeon_start", "dungeon_end", "mall_start", "mall_end", "story_start", "story_end",
+            "potg_start", "potg_skip", "replays_start", "replays_end", "viewer_start", "viewer_end",
+            "mp_start", "mp_lobby_end", "tutorial_start", "tutorial_end", "plaza_start", "plaza_end",
+            "endcard_start", "trailer_end"]
     missing = [n for n in need if n not in marks]
     if not os.path.isfile(raw) or missing:
         print("trailer: skipped (missing raw video or markers:", ", ".join(missing) or "no raw", ")")
@@ -211,12 +216,16 @@ def build_trailer(raw, log_path, out_mp4):
 
 def build_gif(raw, log_path, out_gif):
     marks = parse_markers(log_path)
-    if not os.path.isfile(raw) or "arena_start" not in marks:
-        print("gif: skipped (missing raw video or arena marker)")
+    need = ["plaza_start", "plaza_end"]
+    if not os.path.isfile(raw) or any(n not in marks for n in need):
+        print("gif: skipped (missing raw video or plaza markers)")
         return False
     total = probe_frames(raw)
-    start = marks["arena_start"] + 180  # over-the-shoulder aim, throw and homing throw
-    length_s = min(5.4, max(2.0, (total - start) / FPS))
+    # Festival Plaza Infinite Run chapter: continuous top-down gameplay with
+    # snowballs, rivals and powerups (the trailer captions stay in the loop).
+    start = marks["plaza_start"] + 120
+    end = min(marks["plaza_end"], total)
+    length_s = min(5.4, max(2.0, (end - start) / FPS))
     tmp_pal = out_gif + ".pal.png"
     base = ["-ss", "%.3f" % (start / FPS), "-t", "%.3f" % length_s, "-i", raw]
     run(["ffmpeg", "-v", "error", "-y"] + base + [
@@ -316,11 +325,12 @@ def build_cover(shot_path, out_png):
     f_tag = find_font("semibold", 27)
     draw_centered(d, "A small 3D snowball fight for 1 to 8 players", f_tag, 222, WHITE, (18, 42, 92), 5, W)
 
-    # Framed gameplay crop (no HUD in the crop: keep the player, rival kid and pond).
+    # Framed gameplay crop from the Infinite Dungeon street shot: keeps the
+    # throwing kid, the rival and the street while cropping out the HUD.
     if shot_path and os.path.isfile(shot_path):
         shot = Image.open(shot_path).convert("RGB")
         sw, sh = shot.size
-        box = (int(sw * 0.12), int(sh * 0.405), int(sw * 0.705), int(sh * 1.0))
+        box = (int(sw * 0.286458), int(sh * 0.444444), int(sw * 0.779167), int(sh * 0.944444))
         crop = shot.crop(box)
     else:
         crop = Image.new("RGB", (1120, 640), (40, 80, 150))
@@ -374,9 +384,9 @@ def main():
     if not args.no_gif and not build_gif(raw, log, os.path.join(out, "gameplay.gif")):
         failed.append("gameplay.gif")
 
-    cover_src = os.path.join(shots, "arena_aim.png")
+    cover_src = os.path.join(shots, "dungeon_aim.png")
     if not os.path.isfile(cover_src):
-        cover_src = os.path.join(out, "screenshots", "03_arena_aim.png")
+        cover_src = os.path.join(out, "screenshots", "03_infinite_dungeon.png")
     if not build_cover(cover_src, os.path.join(out, "cover.png")):
         failed.append("cover.png")
     if failed:
